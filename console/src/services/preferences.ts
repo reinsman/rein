@@ -99,6 +99,19 @@ export const preferencesService = {
   setTaskTab(id: string, value: number) {
     storage.write(`rein.task-tab.${id}`, value)
   },
+  legacyAgentPersonalization(id: string): string | undefined {
+    const value = storage.read(`rein.agent-personalization.${id}`)
+    return typeof value === 'string' && value !== '' ? value : undefined
+  },
+  clearLegacyAgentPersonalization(id: string, migrated: string) {
+    const key = `rein.agent-personalization.${id}`
+    if (storage.read(key) !== migrated) return
+    try {
+      localStorage.removeItem(key)
+    } catch {
+      // The saved configuration takes precedence even if browser storage cannot be cleaned up.
+    }
+  },
   readNodeNotices,
   clearMigratedMentionReads(keys: string[]) {
     const saved = readNodeNotices()

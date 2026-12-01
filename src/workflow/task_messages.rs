@@ -181,12 +181,16 @@ impl Workflow {
             );
             match self
                 .local
-                .start_in_directory(
+                .start_with_context(
                     agent.clone(),
                     None,
                     prompt,
                     request_id.clone(),
-                    Some(directory),
+                    RunContext {
+                        directory: Some(directory),
+                        custom_instructions: project.custom_instructions,
+                        ..Default::default()
+                    },
                 )
                 .await
             {

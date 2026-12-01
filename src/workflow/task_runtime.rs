@@ -28,23 +28,36 @@ impl Workflow {
             terminal(&record.run.state),
             "task execution has not stopped"
         );
-        let directory = match record.run.working_directory {
-            Some(directory) => directory,
-            None => {
-                let (project, _) = self.requirement(&task.requirement_id)?;
+        let (directory, custom_instructions) = match (
+            record.run.working_directory,
+            self.requirement(&task.requirement_id),
+        ) {
+            (Some(directory), project) => (
+                directory,
                 project
+                    .map(|(project, _)| project.custom_instructions)
+                    .unwrap_or_default(),
+            ),
+            (None, project) => {
+                let (project, _) = project?;
+                let directory = project
                     .preferred_directory
                     .or_else(|| project.directories.into_iter().next())
-                    .context("configure a project working directory first")?
+                    .context("configure a project working directory first")?;
+                (directory, project.custom_instructions)
             }
         };
         self.local
-            .start_in_directory(
+            .start_with_context(
                 record.agent_id,
                 Some(record.run.session_id),
                 prompt,
                 request_id,
-                Some(directory),
+                RunContext {
+                    directory: Some(directory),
+                    custom_instructions,
+                    ..Default::default()
+                },
             )
             .await
     }
@@ -294,12 +307,15 @@ impl Workflow {
                     match cwd {
                         Some(cwd) => {
                             self.local
-                                .start_in_directory(
+                                .start_with_context(
                                     agent,
                                     None,
                                     self.task_prompt(t, &next, &cwd)?,
                                     t.request_id.clone().unwrap(),
-                                    Some(cwd),
+                                    RunContext {
+                                        directory: Some(cwd),
+                                        custom_instructions: project.custom_instructions,
+                                    },
                                 )
                                 .await
                         }

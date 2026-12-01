@@ -20,9 +20,15 @@ import {
 } from '../services/agentConfigService'
 import { reinService } from '../services/reinService'
 import { localService } from '../services/localService'
+import { preferencesService } from '../services/preferences'
 import { Row } from './Settings'
 import { Action, Icon } from './shared'
 
+const personalizationCategory = {
+  name: '个性化设置',
+  icon: 'tune',
+  description: '记录此 Agent 的回复风格或个人偏好，内容保存在此 Agent 的配置中。',
+}
 const categories = [
   { name: '基本设置', icon: 'settings', description: '设置此 Agent 的身份与运行类型。' },
   {
@@ -38,6 +44,7 @@ const categories = [
   { name: 'SKILL 配置', icon: 'doc', description: '管理此 Agent 的技能启停和附加技能目录。' },
   { name: '本地配置', icon: 'computer', description: '配置此 Agent 的工作目录与原生运行环境。' },
   { name: 'A2A 配置', icon: 'flow', description: '连接由远端管理的 Agent。' },
+  personalizationCategory,
 ]
 export function AgentSettings({
   agent,
@@ -49,9 +56,19 @@ export function AgentSettings({
   onSaved: (agent: Agent) => void
 }) {
   const creating = !agent
-  const [value, setValue] = useState(() => agentConfigService.get(agent))
+  const [legacyPersonalization] = useState(() =>
+    agent && agent.personalization === undefined
+      ? preferencesService.legacyAgentPersonalization(agent.id)
+      : undefined,
+  )
+  const [value, setValue] = useState<AgentConfiguration>(() => ({
+    ...agentConfigService.get(agent),
+    personalization: agent?.personalization ?? legacyPersonalization,
+  }))
   const [category, setCategory] = useState(0)
   const [dirty, setDirty] = useState(false)
+  const hasChanges = dirty || legacyPersonalization !== undefined
+  const activeCategory = categories[category]
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [discarding, setDiscarding] = useState(false)
@@ -146,8 +163,8 @@ export function AgentSettings({
           disabled_skills: [],
         })
       const saved = await reinService.saveAgent(configuration, agent?.id)
-      setValue(agentConfigService.get(saved))
-      setDirty(false)
+      if (agent && legacyPersonalization !== undefined)
+        preferencesService.clearLegacyAgentPersonalization(agent.id, legacyPersonalization)
       onSaved(saved)
       onClose()
     } catch (err) {
@@ -246,7 +263,7 @@ export function AgentSettings({
       </DialogTitle>
       <div className="settings-body">
         <nav className="settings-nav" aria-label="Agent 配置分类" ref={navRef}>
-          {categories.map((item, i) => (
+          {(creating ? categories.slice(0, -1) : categories).map((item, i) => (
             <ListItemButton
               component="button"
               key={item.name}
@@ -263,9 +280,11 @@ export function AgentSettings({
             {creating ? '新建 Agent' : agent.name} · {value.provider === 'codex' ? 'Codex' : 'Pi'}
           </small>
         </nav>
-        <section className="settings-content" aria-label={categories[category].name}>
-          <h2>{categories[category].name}</h2>
-          <p className="settings-description">{categories[category].description}</p>
+        <section className="settings-content" aria-label={activeCategory.name}>
+          <h2 id="agent-settings-category">{activeCategory.name}</h2>
+          <p className="settings-description" id="agent-settings-description">
+            {activeCategory.description}
+          </p>
           {error && (
             <Alert severity="error" className="agent-config-error">
               {error}
@@ -593,6 +612,23 @@ export function AgentSettings({
                 )}
               </>
             )}
+            {activeCategory === personalizationCategory && (
+              <TextField
+                fullWidth
+                multiline
+                minRows={6}
+                maxRows={10}
+                value={value.personalization ?? ''}
+                disabled={saving}
+                onChange={(e) => update({ personalization: e.target.value })}
+                slotProps={{
+                  htmlInput: {
+                    'aria-labelledby': 'agent-settings-category',
+                    'aria-describedby': 'agent-settings-description',
+                  },
+                }}
+              />
+            )}
           </div>
           {discarding && (
             <Alert
@@ -607,13 +643,13 @@ export function AgentSettings({
             <span>
               {creating
                 ? '创建后使用 rein agent up 上线'
-                : dirty
-                  ? '更改待保存 · 下次运行时读取配置'
-                  : '配置保存到本机 · 下次运行时读取配置'}
+                : hasChanges
+                  ? '更改待保存'
+                  : '配置保存到本机'}
             </span>
             <Button
               variant="contained"
-              disabled={saving || installing || !value.name.trim() || (!creating && !dirty)}
+              disabled={saving || installing || !value.name.trim() || (!creating && !hasChanges)}
               onClick={() => void save()}
             >
               {saving ? '正在保存…' : creating ? '创建 Agent' : '保存配置'}

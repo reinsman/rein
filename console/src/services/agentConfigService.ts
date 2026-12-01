@@ -48,6 +48,7 @@ export const agentConfigService = {
       native_config: agent?.native_config ?? null,
       model: agent?.model ?? null,
       prepare: agent?.prepare ?? null,
+      personalization: agent?.personalization,
       permissions: agent?.permissions ?? null,
       reasoning_effort: agent?.reasoning_effort ?? null,
       skill_directories: [...(agent?.skill_directories ?? [])],

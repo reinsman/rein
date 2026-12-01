@@ -10,6 +10,7 @@ export interface AgentConfig {
   native_config?: string | null
   model?: string | null
   prepare?: string | null
+  personalization?: string
   permissions?: AgentPermissions | null
   reasoning_effort?: string | null
   skill_directories?: string[]
@@ -76,5 +77,6 @@ export interface Project {
   directories: string[]
   preferred_directory: string | null
   description: string
+  custom_instructions?: string
   requirements: Requirement[]
 }

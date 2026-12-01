@@ -64,6 +64,7 @@ function applyProjects(values: StoredProject[]) {
     id: p.id,
     name: p.name,
     description: p.description,
+    custom_instructions: p.custom_instructions,
     directories: p.directories ?? [],
     preferred_directory: p.preferred_directory ?? p.directories?.[0] ?? null,
     requirementIds: p.requirements.map((r) => r.id),
@@ -279,6 +280,7 @@ export const reinService = {
     id?: string
     name: string
     description: string
+    custom_instructions: string
     directories: string[]
     preferred_directory: string | null
   }): Promise<Project> {
@@ -289,6 +291,7 @@ export const reinService = {
       id: input.id ?? crypto.randomUUID(),
       name: input.name.trim(),
       description: input.description.trim(),
+      custom_instructions: input.custom_instructions,
       directories: input.directories.map((directory) => directory.trim()),
       preferred_directory: input.preferred_directory?.trim() ?? null,
       requirements: previous?.requirements ?? [],

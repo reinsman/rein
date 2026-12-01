@@ -147,6 +147,10 @@ test('Spec build and verification use the shared queue and real handoff artifact
   page.on('pageerror', (error) => errors.push(error.message))
   const { project, requirement } = await projectWithSpec(request, 'Spec 编排')
   await select(page, project.name, requirement.title)
+  await expect(page.getByRole('button', { name: `项目知识库 ${project.name}` })).toHaveCount(0)
+  const todoPanel = page.getByRole('region', { name: '任务栏' })
+  await expect(todoPanel.getByRole('heading', { name: 'Todo', exact: true })).toBeVisible()
+  await expect(todoPanel.getByRole('button', { name: '知识库', exact: true })).toHaveCount(0)
   await expect(page.locator('.task-card')).toHaveCount(0)
   await page.getByRole('button', { name: `新建 Spec ${requirement.title}`, exact: true }).click()
   await page.getByRole('textbox', { name: 'Spec 名称', exact: true }).fill('首选目录回退')
@@ -157,6 +161,9 @@ test('Spec build and verification use the shared queue and real handoff artifact
   await expect(
     page.getByRole('heading', { name: `${requirement.title} - 首选目录回退`, exact: true }),
   ).toBeVisible()
+  const specPanel = page.getByRole('region', { name: 'Spec 工作区' })
+  await expect(specPanel.getByRole('heading', { name: 'Spec', exact: true })).toBeVisible()
+  await expect(specPanel.getByRole('button', { name: '知识库', exact: true })).toHaveCount(0)
   await expect(page.locator('.spec-tree .lucide-waypoints')).toHaveCount(1)
   await expect(page.getByText('Hello 1', { exact: true })).toBeVisible()
   const snapshot = await (await request.get('/api/workflow')).json()

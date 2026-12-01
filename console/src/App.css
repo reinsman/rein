@@ -2230,8 +2230,7 @@ textarea {
   display: grid;
   gap: 12px;
 }
-.agent-config-dialog .setting-control,
-.project-config-dialog .setting-control {
+.agent-config-dialog .setting-control {
   width: 252px;
   max-width: 100%;
 }
@@ -2325,8 +2324,7 @@ textarea {
   box-shadow: inset 0 0 0 1px var(--waiting-border);
 }
 @media (max-width: 560px) {
-  .agent-config-dialog .setting-control,
-  .project-config-dialog .setting-control {
+  .agent-config-dialog .setting-control {
     width: 100%;
   }
 }
@@ -3233,6 +3231,23 @@ textarea {
 }
 .project-config-dialog .settings-content {
   padding: 24px 28px 20px;
+}
+.project-config-dialog .setting-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 14px 0;
+}
+.project-config-dialog .project-name-row {
+  min-height: 0;
+}
+@media (min-width: 900px) {
+  .project-config-dialog .project-name-row {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 280px);
+    align-items: center;
+    gap: 16px;
+  }
 }
 .project-config-actions > span {
   margin-right: auto;

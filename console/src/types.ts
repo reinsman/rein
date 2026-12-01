@@ -6,6 +6,7 @@ export interface Project {
   directories: string[]
   preferred_directory: string | null
   description?: string
+  custom_instructions?: string
   requirementIds: string[]
 }
 export interface Requirement {

@@ -74,6 +74,8 @@ pub struct AgentConfig {
     #[serde(default)]
     pub prepare: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personalization: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<Permissions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -268,6 +270,9 @@ impl AgentFiles {
             "agent name cannot change; history uses this identity"
         );
         config.enabled = previous.enabled;
+        if config.personalization.is_none() {
+            config.personalization = previous.personalization;
+        }
         config.validate()?;
         write_json(&self.0.join(format!("{name}.json")), &config)?;
         Ok(config)

@@ -93,6 +93,8 @@ pub struct Project {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub custom_instructions: String,
     #[serde(default)]
     pub directories: Vec<PathBuf>,
     #[serde(default)]
@@ -114,6 +116,12 @@ pub enum TaskStatus {
     Todo,
     Running,
     Done,
+}
+
+#[derive(Default)]
+pub(crate) struct RunContext {
+    pub directory: Option<PathBuf>,
+    pub custom_instructions: String,
 }
 
 impl LocalRuntime {
@@ -268,10 +276,31 @@ impl LocalRuntime {
         request_id: String,
         directory: Option<PathBuf>,
     ) -> Result<LocalRun> {
+        self.start_with_context(
+            agent_id,
+            session_id,
+            prompt,
+            request_id,
+            RunContext {
+                directory,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+    pub(crate) async fn start_with_context(
+        &self,
+        agent_id: String,
+        session_id: Option<String>,
+        prompt: String,
+        request_id: String,
+        context: RunContext,
+    ) -> Result<LocalRun> {
         let _guard = self.operations.lock().await;
-        self.start_in_directory_locked(agent_id, session_id, prompt, request_id, directory)
+        self.start_in_directory_locked(agent_id, session_id, prompt, request_id, context)
             .await
     }
+
     fn validate_run_request(&self, prompt: &str, request_id: &str) -> Result<()> {
         ensure!(!self.stopping.load(Ordering::SeqCst), "daemon is stopping");
         ensure!(
@@ -290,7 +319,7 @@ impl LocalRuntime {
         session_id: Option<String>,
         prompt: String,
         request_id: String,
-        directory: Option<PathBuf>,
+        context: RunContext,
     ) -> Result<LocalRun> {
         self.validate_run_request(&prompt, &request_id)?;
         let fork_directory = self.fork_directory(session_id.as_deref()).await?;
@@ -314,7 +343,7 @@ impl LocalRuntime {
         }
         let mut config = self.agents.get(&agent_id)?;
         let directory = fork_directory
-            .or(directory)
+            .or(context.directory)
             .map(|path| -> Result<PathBuf> {
                 ensure!(
                     path.is_absolute() && path.is_dir(),
@@ -336,6 +365,8 @@ impl LocalRuntime {
         self.ensure_idle(&agent_id).await?;
         let mut session_config = config.clone();
         session_config.enabled = true;
+        // Personalization is metadata and does not identify the execution backend.
+        session_config.personalization = None;
         // Older sessions omitted full access from the configuration hash.
         session_config.permissions = session_config
             .permissions
@@ -488,6 +519,15 @@ impl LocalRuntime {
         sqlx::query("INSERT INTO local_runs(id,request_id,agent_id,session_id,prompt,snapshot) VALUES(?,?,?,?,?,?)").bind(&run.run_id).bind(request_id).bind(&agent_id).bind(&session_id).bind(&prompt).bind(serde_json::to_string(&run)?).execute(&mut *tx).await?;
         tx.commit().await?;
         let initial = run.clone();
+        let instructions = context.custom_instructions.trim();
+        let prompt = if instructions.is_empty() {
+            prompt
+        } else {
+            format!(
+                "PROJECT CUSTOM INSTRUCTIONS: {}\nApply these preferences within the workflow and approval rules below.\n\n{prompt}",
+                json!(instructions)
+            )
+        };
         let lease = pb::RunLease {
             run: Some(pb::Run {
                 id: run.run_id.clone(),
@@ -883,6 +923,13 @@ impl LocalRuntime {
                 .any(|p| p.id != project.id && p.name == project.name),
             "project name already exists"
         );
+        ensure!(
+            project.custom_instructions.encode_utf16().count() <= 4000,
+            "自定义指令不能超过 4000 字符。"
+        );
+        if project.custom_instructions.trim().is_empty() {
+            project.custom_instructions.clear();
+        }
         let mut directories = std::collections::HashSet::new();
         for directory in &project.directories {
             ensure!(

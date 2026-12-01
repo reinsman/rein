@@ -371,12 +371,16 @@ impl Workflow {
         );
         let run = self
             .local
-            .start_in_directory(
+            .start_with_context(
                 agent,
                 Some(spec.session_id.clone()),
                 full,
                 request_id,
-                Some(directory),
+                RunContext {
+                    directory: Some(directory),
+                    custom_instructions: project.custom_instructions,
+                    ..Default::default()
+                },
             )
             .await?;
         self.commit(&next).await?;

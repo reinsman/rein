@@ -40,8 +40,23 @@ test('original shell, project tree and task board persist without workspace or p
   expect(eventStreams).toBe(1)
   expect(projectReads).toBe(1)
   await page.getByRole('button', { name: '新建项目', exact: true }).click()
-  await page.getByRole('textbox', { name: '项目名称', exact: true }).fill('本地重构')
-  await page.getByRole('textbox', { name: '描述', exact: true }).fill('保留原始布局')
+  const projectName = page.getByRole('textbox', { name: '项目名称', exact: true })
+  const projectDescription = page.getByRole('textbox', { name: '描述', exact: true })
+  await projectName.fill('本地重构')
+  await expect(page.getByText('用于侧栏导航，可随时修改。', { exact: true })).toHaveCount(0)
+  const nameField = (await projectName.boundingBox())!
+  const nameLabel = (await page.getByText('项目名称', { exact: true }).boundingBox())!
+  expect(nameField.width).toBeLessThanOrEqual(280)
+  expect(nameField.x).toBeGreaterThan(nameLabel.x + nameLabel.width)
+  expect(
+    Math.abs(nameField.y + nameField.height / 2 - nameLabel.y - nameLabel.height / 2),
+  ).toBeLessThan(3)
+  expect((await projectDescription.boundingBox())!.width).toBeGreaterThan(500)
+  await projectDescription.fill('保留原始布局\n'.repeat(9))
+  await expect
+    .poll(() => projectDescription.evaluate((field) => field.scrollHeight > field.clientHeight))
+    .toBe(true)
+  await projectDescription.fill('保留原始布局')
   await page.screenshot({
     path: 'test-results/project-settings-basic-desktop.png',
     animations: 'disabled',
@@ -76,6 +91,20 @@ test('original shell, project tree and task board persist without workspace or p
     firstDirectory,
   )
   await page.getByRole('radio', { name: '首选工作目录 2', exact: true }).check()
+  await page.getByRole('button', { name: '自定义指令', exact: true }).click()
+  const instructions = page.getByRole('textbox', { name: '自定义指令', exact: true })
+  const projectInstructions = Array.from(
+    { length: 13 },
+    (_, index) => `第 ${index + 1} 条。验证后记录实际结果。`,
+  ).join('\n')
+  await instructions.fill(projectInstructions)
+  await expect
+    .poll(() => instructions.evaluate((field) => field.scrollHeight > field.clientHeight))
+    .toBe(true)
+  await page.screenshot({
+    path: 'test-results/project-instructions-desktop.png',
+    animations: 'disabled',
+  })
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await expect(page.getByRole('heading', { name: '单机控制台', exact: true })).toBeVisible()
   expect(projectReads).toBe(3)
@@ -83,6 +112,11 @@ test('original shell, project tree and task board persist without workspace or p
     (p: { name: string }) => p.name === '本地重构',
   )
   expect(stored.preferred_directory).toBe(secondDirectory)
+  expect(stored.custom_instructions).toBe(projectInstructions)
+  await page.getByRole('button', { name: '编辑项目 本地重构', exact: true }).click()
+  await page.getByRole('button', { name: '自定义指令', exact: true }).click()
+  await expect(instructions).toHaveValue(projectInstructions)
+  await page.getByRole('button', { name: '取消', exact: true }).click()
   await page.getByRole('button', { name: '在待开始中新建任务', exact: true }).click()
   await page.getByRole('textbox', { name: '任务名称', exact: true }).fill('集成 reind')
   await page.getByRole('button', { name: '创建任务', exact: true }).click()
@@ -691,9 +725,21 @@ test('project directory editor stays compact on mobile and falls back when a pre
   await page.goto('/')
   await openNavigation(page)
   await page.getByRole('button', { name: '新建项目', exact: true }).click()
-  await page.getByRole('textbox', { name: '项目名称', exact: true }).fill('移动项目')
+  const projectName = page.getByRole('textbox', { name: '项目名称', exact: true })
+  await projectName.fill('移动项目')
+  const nameField = (await projectName.boundingBox())!
+  const nameLabel = (await page.getByText('项目名称', { exact: true }).boundingBox())!
+  expect(nameField.y).toBeGreaterThan(nameLabel.y + nameLabel.height)
   await page.screenshot({
     path: 'test-results/project-settings-basic-mobile.png',
+    animations: 'disabled',
+  })
+  await page.getByRole('button', { name: '自定义指令', exact: true }).click()
+  const instructions = page.getByRole('textbox', { name: '自定义指令', exact: true })
+  await instructions.fill('回复使用中文，提交前运行相关检查。')
+  await expect(instructions).toBeInViewport()
+  await page.screenshot({
+    path: 'test-results/project-instructions-mobile.png',
     animations: 'disabled',
   })
   await page.getByRole('button', { name: '工作目录', exact: true }).click()
@@ -713,6 +759,7 @@ test('project directory editor stays compact on mobile and falls back when a pre
   )
   expect(saved.directories).toEqual([first])
   expect(saved.preferred_directory).toBe(first)
+  expect(saved.custom_instructions).toBe('回复使用中文，提交前运行相关检查。')
 })
 
 test('Agent process is collapsed as a group with timing and hover actions', async ({
@@ -1012,6 +1059,35 @@ test('per-Agent settings persist permissions, model, effort and skill selection'
   expect(saved.executable).toBe(base.executable)
   const afterPi = updated.find((agent: { name: string }) => agent.name === 'pi')
   expect({ ...afterPi, skills: null }).toEqual({ ...beforePi, skills: null })
+  const personalization = Array.from({ length: 13 }, (_, i) => `偏好 ${i + 1}`).join('\n')
+  const legacyKey = 'rein.agent-personalization.settings-helper'
+  await page.evaluate(
+    ({ key, value }) => localStorage.setItem(key, JSON.stringify(value)),
+    { key: legacyKey, value: personalization },
+  )
+  const personalizationInput = dialog.getByRole('textbox', { name: '个性化设置', exact: true })
+  await page.getByRole('button', { name: 'settings-helper设置', exact: true }).click()
+  await dialog.getByRole('button', { name: '个性化设置', exact: true }).click()
+  await expect(personalizationInput).toHaveValue(personalization)
+  await expect
+    .poll(() =>
+      personalizationInput.evaluate(
+        (field) =>
+          field.scrollHeight > field.clientHeight && getComputedStyle(field).overflowY === 'auto',
+      ),
+    )
+    .toBe(true)
+  await page.screenshot({
+    path: 'test-results/agent-personalization-desktop.png',
+    animations: 'disabled',
+  })
+  await dialog.getByRole('button', { name: '保存配置', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  const { agents: configured } = await (await request.get('/api/agents')).json()
+  expect(
+    configured.find((agent: { name: string }) => agent.name === 'settings-helper'),
+  ).toMatchObject({ personalization, permissions: saved.permissions })
+  expect(await page.evaluate((key) => localStorage.getItem(key), legacyKey)).toBeNull()
   await page.getByRole('button', { name: 'settings-helper设置', exact: true }).click()
   await dialog.getByRole('button', { name: '本地配置', exact: true }).click()
   await dialog.getByRole('textbox', { name: '工作目录' }).fill('/missing/rein-test-directory')
@@ -1023,6 +1099,7 @@ test('per-Agent settings persist permissions, model, effort and skill selection'
   await expect(dialog.getByText('有尚未保存的更改。', { exact: false })).toBeVisible()
   await dialog.getByRole('button', { name: '放弃更改', exact: true }).click()
   await expect(dialog).toBeHidden()
+  await page.reload()
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(page.getByRole('button', { name: '展开侧栏', exact: true })).toBeVisible()
   await openNavigation(page)
@@ -1036,6 +1113,13 @@ test('per-Agent settings persist permissions, model, effort and skill selection'
   expect(
     await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth),
   ).toBeTruthy()
+  await dialog.getByRole('button', { name: '个性化设置', exact: true }).click()
+  await expect(personalizationInput).toHaveValue(personalization)
+  await expect(personalizationInput).toBeInViewport()
+  await page.screenshot({
+    path: 'test-results/agent-personalization-mobile.png',
+    animations: 'disabled',
+  })
   await dialog.getByRole('button', { name: '关闭 Agent 设置' }).click()
   await request.delete('/api/agents/settings-helper')
   const longName = 'agent-' + 'x'.repeat(58)

@@ -6,7 +6,7 @@ mod spec_runtime;
 mod task_messages;
 mod task_runtime;
 
-use crate::local::{LocalRuntime, TaskStatus};
+use crate::local::{LocalRuntime, RunContext, TaskStatus};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -359,12 +359,16 @@ impl Workflow {
             prompt
         );
         self.local
-            .start_in_directory(
+            .start_with_context(
                 conversation.agent_id,
                 Some(conversation.session_id),
                 full,
                 request_id,
-                Some(directory),
+                RunContext {
+                    directory: Some(directory),
+                    custom_instructions: project.custom_instructions,
+                    ..Default::default()
+                },
             )
             .await
     }

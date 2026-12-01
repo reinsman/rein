@@ -46,6 +46,9 @@ export function EntityDialog({
       ? ''
       : (editor.project?.description ?? editor.requirement?.description ?? ''),
   )
+  const [customInstructions, setCustomInstructions] = useState(
+    editor.project?.custom_instructions ?? '',
+  )
   const [directories, setDirectories] = useState(editor.project?.directories ?? [])
   const [preferred, setPreferred] = useState(() =>
     Math.max(
@@ -56,11 +59,28 @@ export function EntityDialog({
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [specKind, setSpecKind] = useState<SpecKind>('feature')
-  const [category, setCategory] = useState(0)
+  const [category, setCategory] = useState<'basic' | 'directories' | 'instructions'>('basic')
   const fieldId = useId()
   const project = editor.kind === 'project'
   const editing = editor.kind !== 'spec' && !!(editor.project || editor.requirement)
   const title = `${editing ? '编辑' : '新建'}${project ? '项目' : editor.kind === 'spec' ? 'Spec' : '需求'}`
+  const projectCategories = {
+    basic: {
+      label: '基本设置',
+      icon: 'settings',
+      description: '设置项目名称与目标，需求和任务归属于此项目。',
+    },
+    directories: {
+      label: '工作目录',
+      icon: 'computer',
+      description: '管理项目可用的本机目录，并指定任务执行时优先使用的目录。',
+    },
+    instructions: {
+      label: '自定义指令',
+      icon: 'doc',
+      description: '保存后应用于此项目的需求讨论、Spec 与任务执行。可填写回复语言、代码约定或验证要求。',
+    },
+  } as const
   return (
     <Dialog
       open
@@ -95,7 +115,7 @@ export function EntityDialog({
         onSubmit={async (e) => {
           e.preventDefault()
           if (project && directories.some((directory) => !directory.trim())) {
-            setCategory(1)
+            setCategory('directories')
             setError('请填写工作目录，或移除空白目录。')
             return
           }
@@ -116,6 +136,7 @@ export function EntityDialog({
                 id: editor.project?.id,
                 name,
                 description,
+                custom_instructions: customInstructions,
                 directories,
                 preferred_directory: directories[preferred] ?? null,
               })
@@ -150,20 +171,17 @@ export function EntityDialog({
         <div className={project ? 'settings-body' : undefined}>
           {project && (
             <nav className="settings-nav" aria-label="项目配置分类">
-              {[
-                ['基本设置', 'settings'],
-                ['工作目录', 'computer'],
-              ].map(([label, icon], index) => (
+              {(['basic', 'directories', 'instructions'] as const).map((key) => (
                 <ListItemButton
-                  key={label}
+                  key={key}
                   component="button"
                   type="button"
-                  selected={category === index}
-                  aria-current={category === index ? 'true' : undefined}
-                  onClick={() => setCategory(index)}
+                  selected={category === key}
+                  aria-current={category === key ? 'true' : undefined}
+                  onClick={() => setCategory(key)}
                 >
-                  <Icon name={icon} />
-                  {label}
+                  <Icon name={projectCategories[key].icon} />
+                  {projectCategories[key].label}
                 </ListItemButton>
               ))}
               <span className="spacer" />
@@ -173,11 +191,9 @@ export function EntityDialog({
           <DialogContent className={project ? 'settings-content' : 'entity-fields'}>
             {project && (
               <>
-                <h2>{category === 0 ? '基本设置' : '工作目录'}</h2>
-                <p className="settings-description">
-                  {category === 0
-                    ? '设置项目名称与目标，需求和任务归属于此项目。'
-                    : '管理项目可用的本机目录，并指定任务执行时优先使用的目录。'}
+                <h2 id={`${fieldId}-category`}>{projectCategories[category].label}</h2>
+                <p id={`${fieldId}-category-description`} className="settings-description">
+                  {projectCategories[category].description}
                 </p>
               </>
             )}
@@ -187,15 +203,14 @@ export function EntityDialog({
               </p>
             )}
             <div
-              hidden={project && category !== 0}
+              hidden={project && category !== 'basic'}
               className={project ? 'settings-fields' : 'entity-basic-fields'}
             >
-              <div className={project ? 'setting-row' : 'entity-field'}>
+              <div className={project ? 'setting-row project-name-row' : 'entity-field'}>
                 <div>
                   <label htmlFor={`${fieldId}-name`}>
                     {project ? '项目名称' : editor.kind === 'spec' ? 'Spec 名称' : '需求名称'}
                   </label>
-                  {project && <p>用于侧栏导航，可随时修改。</p>}
                 </div>
                 <div className={project ? 'setting-control' : undefined}>
                   <TextField
@@ -210,6 +225,7 @@ export function EntityDialog({
                     autoFocus
                     required
                     fullWidth
+                    sx={project ? { maxWidth: 280, marginRight: 'auto' } : undefined}
                     value={name}
                     disabled={saving}
                     onChange={(e) => setName(e.target.value)}
@@ -236,6 +252,7 @@ export function EntityDialog({
                     }
                     multiline
                     minRows={editor.kind === 'spec' ? 4 : 3}
+                    maxRows={project ? 6 : undefined}
                     required={editor.kind === 'spec'}
                     disabled={saving}
                     fullWidth
@@ -276,7 +293,7 @@ export function EntityDialog({
               </fieldset>
             )}
             {project && (
-              <div className="entity-field" hidden={category !== 1}>
+              <div className="entity-field" hidden={category !== 'directories'}>
                 <div className="project-directory-heading">
                   <label id={`${fieldId}-directories`}>工作目录</label>
                   <Button
@@ -334,6 +351,24 @@ export function EntityDialog({
                   ))}
                 </div>
               </div>
+            )}
+            {project && category === 'instructions' && (
+              <TextField
+                fullWidth
+                multiline
+                minRows={6}
+                maxRows={10}
+                value={customInstructions}
+                disabled={saving}
+                onChange={(e) => setCustomInstructions(e.target.value)}
+                slotProps={{
+                  htmlInput: {
+                    'aria-labelledby': `${fieldId}-category`,
+                    'aria-describedby': `${fieldId}-category-description`,
+                    maxLength: 4000,
+                  },
+                }}
+              />
             )}
             {error && <Alert severity="error">{error}</Alert>}
           </DialogContent>

@@ -1,4 +1,4 @@
-use super::{LocalRuntime, RunRecord};
+use super::{LocalRuntime, RunContext, RunRecord};
 use crate::execution::{
     LocalRun,
     fork::{self, ForkPoint},
@@ -79,7 +79,13 @@ impl LocalRuntime {
             None => self.create_chat_fork(&record).await?,
         };
         let run = self
-            .start_in_directory_locked(record.agent_id, Some(id.clone()), prompt, request_id, None)
+            .start_in_directory_locked(
+                record.agent_id,
+                Some(id.clone()),
+                prompt,
+                request_id,
+                RunContext::default(),
+            )
             .await;
         if run.is_err() && new {
             self.delete_chat_fork_locked(&id).await?;

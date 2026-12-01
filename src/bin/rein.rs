@@ -135,6 +135,7 @@ fn main() -> Result<()> {
                             .context("resolve native config")?,
                         model: options.model,
                         prepare: options.prepare,
+                        personalization: None,
                         permissions: Default::default(),
                         reasoning_effort: None,
                         skill_directories: vec![],

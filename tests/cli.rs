@@ -325,7 +325,8 @@ fn native_workspace_defaults_to_type_directory_and_projects_use_their_preferred_
     let requirement = Uuid::new_v4();
     h.api("POST", "/api/projects", json!({"previous":null,"project":{
         "id":Uuid::new_v4(),"name":"Two workspaces","directories":[first,preferred],
-        "preferred_directory":preferred,"requirements":[{"id":requirement,"title":"Workspace test"}]
+        "preferred_directory":preferred,"requirements":[{"id":requirement,"title":"Workspace test"}],
+        "custom_instructions":"Use the project glossary.\nReport test results."
     }}));
     h.api(
         "POST",
@@ -355,6 +356,26 @@ fn native_workspace_defaults_to_type_directory_and_projects_use_their_preferred_
         h.api("GET", &format!("/api/runs/{run_id}"), Value::Null)["run"]["working_directory"],
         expected
     );
+    let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
+    let prompts: Vec<String> = trace
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter_map(|line| {
+            let request = &line["request"];
+            match request["method"].as_str() {
+                Some("turn/start") => request["params"]["input"][0]["text"].as_str(),
+                _ => request["message"].as_str(),
+            }
+            .map(str::to_owned)
+        })
+        .collect();
+    for expected_start in ["You are the main Agent", "REIN TASK RUNTIME"] {
+        assert!(prompts.iter().any(|prompt| {
+            prompt.starts_with(
+                r#"PROJECT CUSTOM INSTRUCTIONS: "Use the project glossary.\nReport test results.""#,
+            ) && prompt.contains(&format!("\n\n{expected_start}"))
+        }));
+    }
 }
 
 #[test]
@@ -1078,7 +1099,11 @@ fn spec_state_from_agent_controls_phases_without_matching_confirmation_words() {
     h.api("POST", "/api/workflow/settings", json!({"main_agent":"planner","coding_agents":["planner"],"review_agents":["planner"],"automatic":false}));
     let project = Uuid::new_v4();
     let requirement = Uuid::new_v4();
-    h.api("POST", "/api/projects", json!({"previous":null,"project":{"id":project,"name":"Spec Builder","description":"","directories":[h.0.path()],"requirements":[{"id":requirement,"title":"Export","description":""}]}}));
+    h.api("POST", "/api/projects", json!({"previous":null,"project":{
+        "id":project,"name":"Spec Builder","description":"","directories":[h.0.path()],
+        "requirements":[{"id":requirement,"title":"Export","description":""}],
+        "custom_instructions":"Use the product's public terms."
+    }}));
     h.ok(&["agent", "down", "planner"]);
     let spec = h.api("POST", "/api/specs", json!({"requirement_id":requirement,"title":"Export repair","description":"大文件导出崩溃","kind":"bugfix","start":true}))["spec"].clone();
     let id = spec["id"].as_str().unwrap();
@@ -1089,6 +1114,15 @@ fn spec_state_from_agent_controls_phases_without_matching_confirmation_words() {
     let initial = h.api("POST", &format!("/api/specs/{id}/start"), Value::Null)["run"].clone();
     let record = h.wait(&initial, &["completed"]);
     assert!(record["prompt"].as_str().unwrap().contains("BUGFIX:"));
+    assert!(!record["prompt"].as_str().unwrap().contains("PROJECT CUSTOM INSTRUCTIONS"));
+    let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
+    assert!(trace.lines().any(|line| {
+        let entry: Value = serde_json::from_str(line).unwrap();
+        entry["request"]["message"].as_str().is_some_and(|prompt| {
+            prompt.starts_with(r#"PROJECT CUSTOM INSTRUCTIONS: "Use the product's public terms.""#)
+                && prompt.contains("\n\nUse the installed rein-spec skill.")
+        })
+    }));
     assert!(
         record["prompt"]
             .as_str()
@@ -2356,6 +2390,7 @@ fn projects_are_files_conflicting_edits_are_rejected_and_origins_are_checked() {
     );
     let mut changed = project.clone();
     changed["name"] = json!("changed");
+    changed["custom_instructions"] = json!("回复使用中文。\n验证后记录结果。");
     h.api(
         "POST",
         "/api/projects",
@@ -2370,11 +2405,15 @@ fn projects_are_files_conflicting_edits_are_rejected_and_origins_are_checked() {
         .0,
         400
     );
-    assert!(h.0.path().join(format!("projects/{id}.json")).exists());
+    let disk: Value = serde_json::from_slice(
+        &std::fs::read(h.0.path().join(format!("projects/{id}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(disk["custom_instructions"], changed["custom_instructions"]);
     h.ok(&["daemon", "restart"]);
     assert_eq!(
-        h.api("GET", "/api/projects", Value::Null)["projects"][0]["name"],
-        "changed"
+        h.api("GET", "/api/projects", Value::Null)["projects"][0],
+        changed
     );
     let url = h.url();
     tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -2741,12 +2780,20 @@ fn agent_settings_persist_validate_isolate_and_reach_native_launch() {
     next["permissions"] = json!("full_access");
     next["reasoning_effort"] = json!("high");
     next["model"] = json!("test-model");
+    let personalization = "回复简洁。\n附上验证结果。";
+    next["personalization"] = json!(personalization);
     next["skill_directories"] = json!([skill_root]);
     next["disabled_skills"] = json!([manifest]);
     next["enabled"] = json!(false);
     let saved = h.api("PUT", "/api/agents/settings-codex", next.clone());
     assert_eq!(saved["agent"]["enabled"], true);
     assert_eq!(saved["agent"]["reasoning_effort"], "high");
+    assert_eq!(saved["agent"]["personalization"], personalization);
+    let disk: Value = serde_json::from_slice(
+        &std::fs::read(h.0.path().join("agents/settings-codex.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(disk["personalization"], personalization);
     assert_eq!(
         serde_json::from_str::<Value>(&h.ok(&["agent", "inspect", "settings-pi"])).unwrap(),
         pi
@@ -2784,16 +2831,24 @@ fn agent_settings_persist_validate_isolate_and_reach_native_launch() {
     h.control(&run, "cancel", json!({}));
     h.wait(&run, &["cancelled"]);
     next["permissions"] = json!("read_only");
+    next.as_object_mut().unwrap().remove("personalization");
     h.api("PUT", "/api/agents/settings-codex", next);
     h.ok(&["daemon", "restart"]);
     let persisted: Value =
         serde_json::from_str(&h.ok(&["agent", "inspect", "settings-codex"])).unwrap();
     assert_eq!(persisted["permissions"], "read_only");
     assert_eq!(persisted["model"], "test-model");
+    assert_eq!(persisted["personalization"], personalization);
     let run = h.start("settings-codex", "normal", None);
     h.wait(&run, &["completed"]);
     let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
     assert!(trace.contains("\"sandbox\": \"read-only\""), "{trace}");
+    let mut cleared = persisted;
+    cleared["personalization"] = json!("");
+    assert_eq!(
+        h.api("PUT", "/api/agents/settings-codex", cleared)["agent"]["personalization"],
+        ""
+    );
     let mut invalid_pi = pi.clone();
     invalid_pi["permissions"] = json!("read_only");
     assert!(h.http("PUT", "/api/agents/settings-pi", invalid_pi).0 >= 400);
