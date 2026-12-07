@@ -578,6 +578,9 @@ textarea {
 .own .message-content {
   align-items: flex-end;
 }
+.own .message-author {
+  flex-direction: row-reverse;
+}
 .own .message-bubble-row {
   justify-content: flex-end;
 }

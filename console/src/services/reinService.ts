@@ -330,10 +330,16 @@ export const reinService = {
     return structuredClone(data.requirements.find((r) => r.id === id)!)
   },
   async saveAgent(value: AgentConfiguration, id?: string): Promise<Agent> {
-    await request(id ? `/api/agents/${encodeURIComponent(id)}` : '/api/agents', {
-      method: id ? 'PUT' : 'POST',
-      body: JSON.stringify(value),
-    })
+    const { agent } = await request<{ agent: AgentConfig }>(
+      id ? `/api/agents/${encodeURIComponent(id)}` : '/api/agents',
+      {
+        method: id ? 'PUT' : 'POST',
+        body: JSON.stringify(value),
+      },
+    )
+    if (agent?.name !== value.name) throw new Error('无法确认 Agent 配置已保存，请重试。')
+    if (value.personalization !== undefined && agent.personalization !== value.personalization)
+      throw new Error('无法确认个性化设置已写入配置，请重试。')
     if (refresh) await refresh
     await refreshAgents()
     const saved = data.agents.find((a) => a.name === value.name)

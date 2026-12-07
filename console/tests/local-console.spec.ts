@@ -326,6 +326,14 @@ test('original Agent chat supports streaming, history and approval', async ({ pa
     await page.setViewportSize(viewport)
     const bubble = page.locator('.message.own .message-bubble')
     await expect(bubble.locator('span')).toHaveText('hello')
+    await expect(page.locator('.message.own .message-author')).toHaveCSS(
+      'flex-direction',
+      'row-reverse',
+    )
+    await expect(page.locator('.message.agent-message .message-author')).toHaveCSS(
+      'flex-direction',
+      'row',
+    )
     const insets = await page.getByRole('log').evaluate((log) => {
       const edges = (message: string, body: string, own: boolean) => {
         const row = log.querySelector(message)!
@@ -1081,7 +1089,21 @@ test('per-Agent settings persist permissions, model, effort and skill selection'
     path: 'test-results/agent-personalization-desktop.png',
     animations: 'disabled',
   })
-  await dialog.getByRole('button', { name: '保存配置', exact: true }).click()
+  const agentEndpoint = '**/api/agents/settings-helper'
+  await page.route(agentEndpoint, async (route) => {
+    const config = route.request().postDataJSON()
+    delete config.personalization
+    await route.fulfill({ response: await route.fetch({ postData: config }) })
+  })
+  const saveConfiguration = dialog.getByRole('button', { name: '保存配置', exact: true })
+  await saveConfiguration.click()
+  await expect(dialog.getByRole('alert')).toContainText('无法确认个性化设置已写入配置')
+  await expect(personalizationInput).toHaveValue(personalization)
+  expect(await page.evaluate((key) => localStorage.getItem(key), legacyKey)).toBe(
+    JSON.stringify(personalization),
+  )
+  await page.unroute(agentEndpoint)
+  await saveConfiguration.click()
   await expect(dialog).toBeHidden()
   const { agents: configured } = await (await request.get('/api/agents')).json()
   expect(
@@ -1120,7 +1142,14 @@ test('per-Agent settings persist permissions, model, effort and skill selection'
     path: 'test-results/agent-personalization-mobile.png',
     animations: 'disabled',
   })
-  await dialog.getByRole('button', { name: '关闭 Agent 设置' }).click()
+  const editedPersonalization = `${personalization}\n提交前记录验证结果。1`
+  await personalizationInput.fill(editedPersonalization)
+  await saveConfiguration.click()
+  await expect(dialog).toBeHidden()
+  const { agents: edited } = await (await request.get('/api/agents')).json()
+  expect(edited.find((agent: { name: string }) => agent.name === 'settings-helper')).toMatchObject({
+    personalization: editedPersonalization,
+  })
   await request.delete('/api/agents/settings-helper')
   const longName = 'agent-' + 'x'.repeat(58)
   expect(

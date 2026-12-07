@@ -499,6 +499,8 @@ test('Spec conversations stay isolated and requirement chat creates direct tasks
   await expect(composer).toHaveValue('需求讨论草稿')
   await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('添加任务：补充配置文档')
   await page.getByRole('button', { name: '发送消息按钮', exact: true }).click()
+  const ownAuthor = page.locator('.message.own').filter({ hasText: '添加任务：补充配置文档' })
+  await expect(ownAuthor.locator('.message-author')).toHaveCSS('flex-direction', 'row-reverse')
   await expect(page.locator('.task-card').filter({ hasText: '补充配置文档' })).toContainText(
     '直接任务',
   )

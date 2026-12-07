@@ -218,7 +218,7 @@ export function Chat({
           </div>
         )}
         {messages.map((message) => {
-          const own = message.authorId === 'me'
+          const own = message.kind === undefined && message.authorId === 'user'
           const agent = data.agents.find((a) => a.id === message.authorId)
           return (
             <article
