@@ -1975,39 +1975,232 @@ textarea {
   min-height: 0;
   background: #fff;
 }
-.memory-planning {
-  font-size: 11px;
-  color: var(--secondary);
+.memory-tabs.MuiTabs-root {
+  flex-shrink: 0;
+  padding-inline: 16px;
+  border-bottom: 1px solid var(--border);
 }
-.memory-body {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
+.memory-tab-panel:not([hidden]) {
   display: flex;
+  flex: 1;
   flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.memory-activity-panel {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  background: #f7f8fa;
+}
+.memory-activity-panel:focus-visible {
+  outline-offset: -2px;
+}
+.memory-activity-list {
+  display: grid;
+  gap: 14px;
+  list-style: none;
+  margin: 0;
+  padding: 18px 20px;
+}
+.memory-activity-entry {
+  --activity-tone: #596273;
+  position: relative;
+  min-width: 0;
+  padding-inline-start: 22px;
+}
+.memory-activity-entry[data-tone='active'] {
+  --activity-tone: #064caf;
+}
+.memory-activity-entry[data-tone='waiting'] {
+  --activity-tone: #8a5600;
+}
+.memory-activity-entry[data-tone='success'] {
+  --activity-tone: #14734e;
+}
+.memory-activity-entry[data-tone='error'] {
+  --activity-tone: #ae2430;
+}
+.memory-activity-entry:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  top: 20px;
+  bottom: -34px;
+  left: 4px;
+  width: 1px;
+  background: #d7dee8;
+}
+.memory-activity-entry::after {
+  content: '';
+  position: absolute;
+  top: 15px;
+  left: 0;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--activity-tone);
+  border-radius: 50%;
+  background: #fff;
+}
+.memory-activity-card {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+}
+.memory-activity-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 2px 8px;
+  color: var(--activity-tone);
+  font-size: 12px;
+}
+.memory-activity-meta time,
+.memory-activity-scope {
+  color: #596273;
+  font-size: 12px;
+}
+.memory-activity-meta time {
+  font-variant-numeric: tabular-nums;
+}
+.memory-activity-task {
+  display: flex;
   align-items: center;
-  padding: 28px 24px 20px;
-}
-.memory-intro {
-  align-self: stretch;
-}
-.memory-intro p {
-  font-size: 11px;
-  color: var(--secondary);
-  margin-top: 4px;
-}
-.memory-graph {
+  justify-content: space-between;
+  gap: 8px;
   width: 100%;
-  max-width: 520px;
-  flex: 0 0 auto;
-  margin: auto 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  text-align: start;
 }
-.memory-placeholder-note {
-  margin-top: 16px;
-  color: var(--secondary);
-  text-align: center;
-  font-size: 11px;
-  line-height: 18px;
+.memory-activity-task:hover {
+  color: var(--primary);
+}
+.memory-activity-task svg {
+  flex: none;
+}
+.memory-activity-card p {
+  overflow-wrap: anywhere;
+}
+.memory-activity-summary {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.memory-canvas {
+  flex: 1;
+  min-height: 120px;
+  position: relative;
+  overflow: hidden;
+}
+.memory-canvas-host {
+  position: absolute;
+  inset: 0;
+}
+.memory-canvas-host canvas {
+  display: block;
+  touch-action: none;
+}
+.memory-zoom {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+}
+.memory-branches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+.memory-branches button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  white-space: nowrap;
+}
+.memory-branches button[aria-pressed='true'] {
+  background: #eaf2ff;
+  color: #064caf;
+}
+.memory-branches button:hover {
+  border-color: #c8d6eb;
+}
+.memory-branches span {
+  color: #5d687a;
+  font-variant-numeric: tabular-nums;
+}
+.memory-records {
+  border-top: 1px solid var(--border);
+}
+.memory-records-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 36px;
+  padding: 0 12px 0 20px;
+}
+.memory-status,
+.memory-records p {
+  padding: 8px 20px;
+  color: #5d687a;
+}
+.memory-canvas > .memory-status {
+  position: relative;
+}
+.memory-records ul {
+  max-height: min(192px, 25vh);
+  overflow: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0 12px 8px;
+}
+.memory-records li {
+  padding: 6px 8px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.memory-record-selected {
+  background: #eaf2ff;
+}
+.memory-record-button {
+  padding: 0;
+  color: var(--primary);
+  background: none;
+  border: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.memory-record-button:hover {
+  text-decoration: underline;
+}
+.memory-record-content {
+  max-height: min(192px, 25vh);
+  overflow: auto;
+  margin: 0 12px 8px;
+  padding: 8px;
+  background: var(--muted);
+  border-radius: 6px;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 @media (max-width: 899px) {
   .split-layout > .memory-panel {
@@ -2017,11 +2210,16 @@ textarea {
   .mobile-show-chat > .memory-panel {
     display: none;
   }
-  .memory-body {
-    padding: 20px 16px;
+  .memory-branches {
+    column-gap: 2px;
+    padding-inline: 6px;
   }
-  .memory-graph text {
-    font-size: 17px;
+  .memory-branches button {
+    gap: 4px;
+    padding-inline: 4px;
+  }
+  .memory-activity-list {
+    padding-inline: 12px;
   }
   .chat-header .header-members {
     display: none;
@@ -2234,6 +2432,27 @@ textarea {
   width: 252px;
   max-width: 100%;
 }
+.agent-config-dialog .setting-control:has(.agent-memory-path) {
+  width: min(344px, 50%);
+}
+.agent-memory-option,
+.agent-memory-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.agent-memory-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.agent-memory-actions > span {
+  font-size: 12px;
+}
+.agent-memory-settings .settings-description,
+.agent-memory-settings .setting-row p,
+.agent-memory-actions > span {
+  color: #5d687a;
+}
 .agent-config-dialog .setting-row p {
   overflow-wrap: anywhere;
 }
@@ -2324,7 +2543,8 @@ textarea {
   box-shadow: inset 0 0 0 1px var(--waiting-border);
 }
 @media (max-width: 560px) {
-  .agent-config-dialog .setting-control {
+  .agent-config-dialog .setting-control,
+  .agent-config-dialog .setting-control:has(.agent-memory-path) {
     width: 100%;
   }
 }

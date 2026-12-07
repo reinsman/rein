@@ -237,7 +237,7 @@ export default function App() {
     setNavigationReady(true)
     taskOpenerRef.current = document.activeElement as HTMLElement
     const titleRight = splitRef.current
-      ?.querySelector('.task-panel h2')
+      ?.querySelector('.task-panel h2, .memory-panel h2')
       ?.getBoundingClientRect().right
     setDetailDefaultWidth(
       !mobile && titleRight ? window.innerWidth - titleRight : window.innerWidth,
@@ -352,7 +352,7 @@ export default function App() {
                   variant={mobilePanel === 'chat' ? 'contained' : 'text'}
                   onClick={() => setMobilePanel('chat')}
                 >
-                  {selectedSpec ? '主 Agent' : '群聊'}
+                  {selectedAgent ? '私聊' : selectedSpec ? '主 Agent' : '群聊'}
                 </Button>
                 <Button
                   variant={mobilePanel === 'tasks' ? 'contained' : 'text'}
@@ -461,7 +461,17 @@ export default function App() {
             </span>
           </div>
           {selectedAgent ? (
-            <MemoryPanel agent={selectedAgent} />
+            <MemoryPanel
+              key={JSON.stringify([
+                selectedAgent.id,
+                selectedAgent.memory?.provider === 'openviking'
+                  ? selectedAgent.memory.base_path
+                  : null,
+              ])}
+              agent={selectedAgent}
+              data={data}
+              onTask={showTask}
+            />
           ) : selectedSpec ? (
             <SpecPanel
               key={selectedSpec.id}
@@ -516,8 +526,8 @@ export default function App() {
         expanded={expanded}
         defaultWidth={detailDefaultWidth}
         todoWidth={mobile ? viewportWidth : Math.max(minimumPaneWidth, workspaceWidth - chatWidth)}
-        panelLabel={selectedSpec ? 'Spec' : 'Todo'}
-        chatLabel={selectedSpec ? '对话' : '群聊'}
+        panelLabel={selectedAgent ? 'Memory' : selectedSpec ? 'Spec' : 'Todo'}
+        chatLabel={selectedAgent ? '私聊' : selectedSpec ? '对话' : '群聊'}
         widthRatio={detailWidthRatio}
         onWidthRatioChange={(ratio) => {
           setDetailWidthRatio(ratio)

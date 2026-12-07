@@ -24,6 +24,9 @@ impl LocalStore {
         sqlx::raw_sql(include_str!("../migrations/0004_local.sql"))
             .execute(&pool)
             .await?;
+        sqlx::raw_sql(include_str!("../migrations/0005_knowledge.sql"))
+            .execute(&pool)
+            .await?;
         Ok(Self { pool })
     }
 }

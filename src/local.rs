@@ -5,6 +5,7 @@ mod forks;
 use crate::{
     agents::{
         AgentConfig, AgentFiles, AgentType, Permissions,
+        memory::{self, MemoryConfig, MemoryEntry},
         type_config::{TypeConfiguration, TypeDefaults},
     },
     execution::{
@@ -12,6 +13,7 @@ use crate::{
         a2a::{A2aBackend, A2aControl},
         native::{NativeBackend, NativeControl},
     },
+    knowledge::{self, Knowledge, Recall},
     store::LocalStore,
 };
 use anyhow::{Context, Result, ensure};
@@ -70,6 +72,7 @@ struct Active {
 pub struct LocalRuntime {
     pub agents: AgentFiles,
     pub store: LocalStore,
+    pub(crate) knowledge: Knowledge,
     pub directory: PathBuf,
     execution: ExecutionManager,
     active: Arc<Mutex<HashMap<String, Active>>>,
@@ -122,6 +125,7 @@ pub enum TaskStatus {
 pub(crate) struct RunContext {
     pub directory: Option<PathBuf>,
     pub custom_instructions: String,
+    pub recall: Option<Recall>,
 }
 
 impl LocalRuntime {
@@ -134,6 +138,7 @@ impl LocalRuntime {
         }
         let runtime = Self {
             agents: AgentFiles(directory.join("agents")),
+            knowledge: Knowledge::open(store.pool.clone(), &directory)?,
             directory,
             store,
             execution: ExecutionManager::default(),
@@ -165,6 +170,7 @@ impl LocalRuntime {
     pub async fn add_agent(&self, mut config: AgentConfig) -> Result<AgentConfig> {
         let _guard = self.operations.lock().await;
         config.enabled = false;
+        config.memory = memory::configure(&config.name, config.memory, None);
         config.validate()?;
         if config.a2a.is_none() {
             self.agents.prepare_type_directory(config.provider)?;
@@ -250,6 +256,25 @@ impl LocalRuntime {
         let _guard = self.operations.lock().await;
         self.ensure_idle(name).await?;
         self.agents.remove(name)
+    }
+    pub(crate) async fn openviking_memory(&self, name: &str) -> Result<Option<Vec<MemoryEntry>>> {
+        let _guard = self.operations.lock().await;
+        self.agents.memory_snapshot(&self.agents.get(name)?)
+    }
+
+    pub(crate) async fn sync_agent_memory(&self, name: &str) -> Result<AgentConfig> {
+        let config = self.agents.get(name)?;
+        let Some(MemoryConfig::Openviking { base_path, .. }) = &config.memory else {
+            anyhow::bail!("请先为此 Agent 保存 OpenViking 托管配置");
+        };
+        let entries = memory::sync(base_path).await?;
+        let _guard = self.operations.lock().await;
+        let current = self.agents.get(name)?;
+        ensure!(
+            current.memory == config.memory,
+            "记忆配置或同步记录已更新，请重试"
+        );
+        self.agents.publish_memory_snapshot(current, entries)
     }
     async fn ensure_idle(&self, name: &str) -> Result<()> {
         ensure!(
@@ -367,6 +392,7 @@ impl LocalRuntime {
         session_config.enabled = true;
         // Personalization is metadata and does not identify the execution backend.
         session_config.personalization = None;
+        session_config.memory = None;
         // Older sessions omitted full access from the configuration hash.
         session_config.permissions = session_config
             .permissions
@@ -472,6 +498,7 @@ impl LocalRuntime {
             finished_at: None,
             error: None,
             mentions: Default::default(),
+            knowledge: Vec::new(),
         };
         let attempt = pb::AttemptRef {
             run_id: run.run_id.clone(),
@@ -528,7 +555,7 @@ impl LocalRuntime {
                 json!(instructions)
             )
         };
-        let lease = pb::RunLease {
+        let mut lease = pb::RunLease {
             run: Some(pb::Run {
                 id: run.run_id.clone(),
                 attempt_id: run.attempt_id.clone(),
@@ -552,6 +579,21 @@ impl LocalRuntime {
         let id = run.run_id.clone();
         let task = tokio::spawn(async move {
             let _permit = permit;
+            if let (Some(recall), Control::Native(native)) = (context.recall, &control)
+                && runtime.knowledge.configured()
+            {
+                let stop = native.cancellation_token();
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => {}
+                    result = runtime.knowledge.search(&recall) => {
+                        match result {
+                            Ok(notes) => run.knowledge = knowledge::augment(&mut lease.prompt, notes),
+                            Err(error) => eprintln!("reind: knowledge recall skipped for {}: {error:#}", run.run_id),
+                        }
+                    }
+                }
+            }
             if let Err(error) = runtime.execute(&mut run, backend, control, lease).await {
                 eprintln!("reind: persistence/execution failure: {error:#}");
                 run.state = "failed".into();
@@ -901,9 +943,10 @@ impl LocalRuntime {
         previous: Option<Project>,
     ) -> Result<Project> {
         let _guard = self.operations.lock().await;
-        let current = self.projects()?.into_iter().find(|p| p.id == project.id);
+        let projects = self.projects()?;
+        let current = projects.iter().find(|p| p.id == project.id);
         ensure!(
-            current == previous,
+            current == previous.as_ref(),
             "project changed on disk; reload before saving"
         );
         ensure!(
@@ -917,8 +960,7 @@ impl LocalRuntime {
             "invalid project name or description"
         );
         ensure!(
-            !self
-                .projects()?
+            !projects
                 .iter()
                 .any(|p| p.id != project.id && p.name == project.name),
             "project name already exists"
@@ -963,6 +1005,15 @@ impl LocalRuntime {
                     && ids.insert(&requirement.id),
                 "invalid or duplicate requirement"
             );
+            if current.is_none_or(|p| !p.requirements.iter().any(|r| r.id == requirement.id)) {
+                ensure!(
+                    !projects
+                        .iter()
+                        .filter(|p| p.id != project.id)
+                        .any(|p| p.requirements.iter().any(|r| r.id == requirement.id)),
+                    "requirement id already belongs to another project"
+                );
+            }
         }
         crate::agents::write_json(
             &self

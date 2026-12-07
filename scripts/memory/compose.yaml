@@ -1,0 +1,9 @@
+services:
+  openviking:
+    image: ghcr.io/volcengine/openviking:v0.5.5
+    command: [--without-bot]
+    ports:
+      - "127.0.0.1:${REIN_MEMORY_PORT:-1933}:1933"
+    volumes:
+      - "${REIN_MEMORY_DIR:?run setup.py}/ov.conf:/app/.openviking/ov.conf:ro"
+      - "${REIN_MEMORY_DIR:?run setup.py}/data:/app/.openviking/data"

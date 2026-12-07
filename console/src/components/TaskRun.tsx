@@ -55,6 +55,7 @@ export function TaskRun({
   const { sendMode } = preferencesService.load()
   const id = task.run_id ?? task.last_run_id
   const current = records.at(-1)
+  const knowledge = records.find((record) => record.run.id === id)?.run.knowledge
   const agent = agents.find((agent) => agent.id === current?.run.agentId)
   useEffect(() => {
     if (!id) return
@@ -308,6 +309,19 @@ export function TaskRun({
         {historyError}
         {current && agent ? (
           <>
+            {knowledge?.length ? (
+              <details className="muted">
+                <summary>本次引用的知识</summary>
+                <ul>
+                  {knowledge.map((note) => (
+                    <li key={note.id}>
+                      {note.title}
+                      {note.source ? ` · ${note.source}` : ''} · v{note.revision}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
             {older}
             {records.map((record) => {
               const execution = record.run.id === id

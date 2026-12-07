@@ -476,12 +476,20 @@ impl Workflow {
         &self,
         id: &str,
     ) -> Result<(crate::local::Project, crate::local::Requirement)> {
-        for project in self.local.projects()? {
-            if let Some(r) = project.requirements.iter().find(|r| r.id == id) {
-                return Ok((project.clone(), r.clone()));
-            }
-        }
-        bail!("requirement not found")
+        let projects = self.local.projects()?;
+        let mut matches = projects.iter().filter_map(|project| {
+            project
+                .requirements
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| (project, r))
+        });
+        let (project, requirement) = matches.next().context("requirement not found")?;
+        ensure!(
+            matches.next().is_none(),
+            "requirement id is ambiguous across projects"
+        );
+        Ok((project.clone(), requirement.clone()))
     }
     pub async fn create_spec(
         &self,
@@ -1105,6 +1113,7 @@ mod deletion_tests {
                 fork: false,
                 working_directory: None,
                 mentions: Default::default(),
+                knowledge: Vec::new(),
                 last_sequence: 0,
                 finished_at: None,
                 error: None,

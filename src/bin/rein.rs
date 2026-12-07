@@ -136,6 +136,7 @@ fn main() -> Result<()> {
                         model: options.model,
                         prepare: options.prepare,
                         personalization: None,
+                        memory: None,
                         permissions: Default::default(),
                         reasoning_effort: None,
                         skill_directories: vec![],

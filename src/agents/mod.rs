@@ -1,5 +1,6 @@
 //! Small, editable agent configurations. Execution history belongs in SQLite.
 pub mod codex;
+pub mod memory;
 pub mod pi;
 pub mod skills;
 pub mod type_config;
@@ -76,6 +77,8 @@ pub struct AgentConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personalization: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<memory::MemoryConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<Permissions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -97,6 +100,9 @@ impl AgentConfig {
                     .all(|c| c.is_alphanumeric() || c == '-' || c == '_'),
             "agent name must contain 1–64 letters, digits, '-' or '_'"
         );
+        if let Some(memory::MemoryConfig::Openviking { base_path, .. }) = &self.memory {
+            memory::validate_base_path(base_path)?;
+        }
         if let Some(remote) = &self.a2a {
             remote.validate()?;
             ensure!(
@@ -260,7 +266,7 @@ impl AgentFiles {
     pub fn set_enabled(&self, name: &str, enabled: bool) -> Result<AgentConfig> {
         let mut config = self.get(name)?;
         config.enabled = enabled;
-        write_json(&self.0.join(format!("{}.json", name)), &config)?;
+        self.write(&config)?;
         Ok(config)
     }
     pub fn update(&self, name: &str, mut config: AgentConfig) -> Result<AgentConfig> {
@@ -273,13 +279,22 @@ impl AgentFiles {
         if config.personalization.is_none() {
             config.personalization = previous.personalization;
         }
+        config.memory = memory::configure(&config.name, config.memory, previous.memory.as_ref());
         config.validate()?;
-        write_json(&self.0.join(format!("{name}.json")), &config)?;
+        self.write(&config)?;
+        if memory::synced_at(previous.memory.as_ref()) != memory::synced_at(config.memory.as_ref())
+        {
+            self.remove_memory_snapshot(name, previous.memory.as_ref());
+        }
         Ok(config)
     }
+    fn write(&self, config: &AgentConfig) -> Result<()> {
+        write_json(&self.0.join(format!("{}.json", config.name)), config)
+    }
     pub fn remove(&self, name: &str) -> Result<()> {
-        self.get(name)?;
+        let config = self.get(name)?;
         fs::remove_file(self.0.join(format!("{}.json", name)))?;
+        self.remove_memory_snapshot(name, config.memory.as_ref());
         Ok(())
     }
 }

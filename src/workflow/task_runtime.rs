@@ -315,6 +315,15 @@ impl Workflow {
                                     RunContext {
                                         directory: Some(cwd),
                                         custom_instructions: project.custom_instructions,
+                                        recall: Some(crate::knowledge::Recall {
+                                            project: project.id,
+                                            requirement: t.requirement_id.clone(),
+                                            query: format!(
+                                                "{}\n{}",
+                                                t.title,
+                                                t.description.chars().take(512).collect::<String>()
+                                            ),
+                                        }),
                                     },
                                 )
                                 .await

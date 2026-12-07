@@ -1,4 +1,6 @@
 export type AgentPermissions = 'full_access' | 'workspace_write' | 'approve_for_me' | 'read_only'
+export type AgentMemoryConfig =
+  { provider: 'disabled' } | { provider: 'openviking'; base_path?: string; last_synced_at?: number }
 
 export interface AgentConfig {
   name: string
@@ -11,6 +13,7 @@ export interface AgentConfig {
   model?: string | null
   prepare?: string | null
   personalization?: string
+  memory?: AgentMemoryConfig
   permissions?: AgentPermissions | null
   reasoning_effort?: string | null
   skill_directories?: string[]

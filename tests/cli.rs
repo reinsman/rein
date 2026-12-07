@@ -2923,3 +2923,266 @@ fn spec_next_phase_status_requires_review_ready_documents_even_when_automatic_ex
             .is_empty()
     );
 }
+
+fn knowledge_project(h: &Harness, name: &str) -> (Uuid, Uuid) {
+    let (project, requirement) = (Uuid::new_v4(), Uuid::new_v4());
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"previous":null,"project":{
+            "id":project,"name":name,"directories":[h.0.path()],
+            "requirements":[{"id":requirement,"title":"部署","description":""}]
+        }}),
+    );
+    (project, requirement)
+}
+
+#[test]
+fn knowledge_crud_works_without_index_and_checks_ownership_and_revision() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let (project, requirement) = knowledge_project(&h, "Primary");
+    let (other, _) = knowledge_project(&h, "Other");
+    let path = format!("/api/projects/{project}/knowledge");
+    let scope = format!("requirement_id={requirement}");
+    let draft = json!({"title":"回滚","body":"恢复上一个镜像。","source":"上线手册"});
+    let note = h.api("POST", &format!("{path}?{scope}"), draft.clone())["note"].clone();
+    let id = note["id"].as_str().unwrap();
+    let entry = format!("{path}/{id}?{scope}");
+    assert_eq!(note["indexed"], false);
+    assert_eq!(h.api("GET", &path, Value::Null)["notes"], json!([]));
+    assert_eq!(
+        h.http(
+            "GET",
+            &format!("/api/projects/{other}/knowledge?{scope}"),
+            Value::Null
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        h.http("PUT", &entry, json!({"revision":0,"note":draft})).0,
+        400
+    );
+    let updated = h.api(
+        "PUT",
+        &entry,
+        json!({"revision":1,"note":{"title":"回滚","body":"恢复基线版本。"}}),
+    );
+    assert_eq!(updated["note"]["revision"], 2);
+    // Simulate an index that accepts TCP connections but never replies.
+    let stalled = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let configuration = h.0.path().join("openviking");
+    std::fs::create_dir(&configuration).unwrap();
+    std::fs::write(
+        configuration.join("client.json"),
+        json!({"url":format!("http://{}", stalled.local_addr().unwrap()),"api_key":"fixture"})
+            .to_string(),
+    )
+    .unwrap();
+    h.sql("UPDATE knowledge SET indexed_revision=revision");
+    h.ok(&["daemon", "stop"]);
+    h.ok(&["daemon", "start"]);
+    assert_eq!(
+        h.api("GET", &format!("{path}?{scope}"), Value::Null)["notes"][0]["body"],
+        "恢复基线版本。"
+    );
+    h.workflow_agent("pi", "knowledge-coder");
+    h.api(
+        "POST",
+        "/api/workflow/settings",
+        json!({"coding_agents":["knowledge-coder"],"automatic":false}),
+    );
+    let task = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":requirement,"title":"回滚演练","role":"coding"}),
+    );
+    let task = task["task"]["id"].as_str().unwrap();
+    h.api(
+        "POST",
+        &format!("/api/tasks/{task}/action"),
+        json!({"action":"start"}),
+    );
+    h.wait_workflow(|state| state["tasks"][0]["status"] == "done");
+    let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
+    assert!(!trace.contains("恢复基线版本") && !trace.contains("REIN KNOWLEDGE REFERENCES"));
+    h.api("DELETE", &format!("{entry}&revision=2"), Value::Null);
+    assert_eq!(
+        h.api("GET", &format!("{path}?{scope}"), Value::Null)["notes"],
+        json!([])
+    );
+}
+
+#[test]
+#[ignore = "requires local OpenViking and both Qwen model endpoints"]
+fn knowledge_openviking_recall_reaches_native_task() {
+    let h = Harness::new();
+    let source = std::env::var_os("REIN_TEST_OPENVIKING_CONFIG")
+        .expect("set REIN_TEST_OPENVIKING_CONFIG to OpenViking client.json");
+    std::fs::create_dir(h.0.path().join("openviking")).unwrap();
+    std::fs::copy(source, h.0.path().join("openviking/client.json")).unwrap();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("pi", "coder");
+    h.api(
+        "POST",
+        "/api/workflow/settings",
+        json!({"coding_agents":["coder"],"automatic":false}),
+    );
+    let (project, requirement) = knowledge_project(&h, "Knowledge rollout");
+    let (other, _) = knowledge_project(&h, "Unrelated rollout");
+    let project_path = format!("/api/projects/{project}/knowledge");
+    let requirement_scope = format!("requirement_id={requirement}");
+    let requirement_path = format!("{project_path}?{requirement_scope}");
+    let other_path = format!("/api/projects/{other}/knowledge");
+    let secret_marker = "NEIGHBOR-ONLY-FIXTURE";
+    let project_note = h.api(
+        "POST",
+        &project_path,
+        json!({"title":"回滚项目版本","body":"发布失败使用预留的蓝色环境执行应用回滚。"}),
+    )["note"]
+        .clone();
+    let requirement_note = h.api("POST", &requirement_path, json!({"title":"支付功能回滚","body":"支付功能回滚期间使用实际演练标志 ROLLBACK-BLUE-742。","source":"发布演练记录"}))["note"].clone();
+    let other_note = h.api("POST", &other_path, json!({"title":"支付功能回滚","body":format!("支付功能回滚期间使用实际演练标志 {secret_marker}。")}))["note"].clone();
+    let unrelated_in_project = h.api(
+        "POST",
+        &project_path,
+        json!({
+            "title":"春季徒步","body":"周末徒步请携带地图和饮用水。测试标记 SAME-SCOPE-HIKING。"
+        }),
+    )["note"]
+        .clone();
+    let wait_index = |path: &str, revision| {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        loop {
+            let notes = h.api("GET", path, Value::Null)["notes"].clone();
+            if notes.as_array().is_some_and(|entries| {
+                !entries.is_empty()
+                    && entries
+                        .iter()
+                        .all(|note| note["indexed"] == true && note["revision"] == revision)
+            }) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "index did not settle: {notes}");
+            thread::sleep(Duration::from_millis(300));
+        }
+    };
+    wait_index(&project_path, 1);
+    wait_index(&requirement_path, 1);
+    wait_index(&other_path, 1);
+    let search = format!(
+        "{requirement_path}&q={}",
+        url::form_urlencoded::byte_serialize("支付功能上线失败后怎么回退？".as_bytes())
+            .collect::<String>()
+    );
+    let hits = h.api("GET", &search, Value::Null);
+    assert!(
+        hits["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["id"] == requirement_note["id"]),
+        "{hits}"
+    );
+    assert!(
+        hits["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["id"] == project_note["id"]),
+        "{hits}"
+    );
+    assert!(!hits.to_string().contains(secret_marker));
+    assert!(!hits.to_string().contains("SAME-SCOPE-HIKING"), "{hits}");
+    let task = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":requirement,"title":"确认支付功能回滚","role":"coding"}),
+    )["task"]
+        .clone();
+    let task_id = task["id"].as_str().unwrap();
+    h.api(
+        "POST",
+        &format!("/api/tasks/{task_id}/action"),
+        json!({"action":"start"}),
+    );
+    let state = h.wait_workflow(|state| state["tasks"][0]["status"] == "done");
+    let run = h.api(
+        "GET",
+        &format!(
+            "/api/runs/{}",
+            state["tasks"][0]["last_run_id"].as_str().unwrap()
+        ),
+        Value::Null,
+    );
+    assert!(
+        run["run"]["knowledge"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["id"] == requirement_note["id"]),
+        "{run}"
+    );
+    assert!(
+        !run["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("REIN KNOWLEDGE REFERENCES")
+    );
+    let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
+    assert!(trace.contains("ROLLBACK-BLUE-742") && !trace.contains(secret_marker));
+    let requirement_id = requirement_note["id"].as_str().unwrap();
+    let entry = format!("{project_path}/{requirement_id}?{requirement_scope}");
+    h.api(
+        "PUT",
+        &entry,
+        json!({"revision":1,"note":{"title":"支付功能回滚","body":"支付回滚使用绿色环境。"}}),
+    );
+    wait_index(&requirement_path, 2);
+    let hits = h.api("GET", &search, Value::Null);
+    assert!(
+        hits.to_string().contains("绿色环境") && !hits.to_string().contains("ROLLBACK-BLUE-742")
+    );
+    h.api("DELETE", &format!("{entry}&revision=2"), Value::Null);
+    assert!(
+        !h.api("GET", &search, Value::Null)
+            .to_string()
+            .contains(requirement_id)
+    );
+    for (path, note) in [
+        (&project_path, project_note),
+        (&project_path, unrelated_in_project),
+        (&other_path, other_note),
+    ] {
+        h.api(
+            "DELETE",
+            &format!("{path}/{}?revision=1", note["id"].as_str().unwrap()),
+            Value::Null,
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let database = h.0.path().join("reind.sqlite");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        use sqlx::Connection;
+        let mut connection = sqlx::SqliteConnection::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new().filename(database),
+        )
+        .await
+        .unwrap();
+        loop {
+            let remaining = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM knowledge WHERE indexed_revision<>revision",
+            )
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+            if remaining == 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "indexed copies were not removed");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+}

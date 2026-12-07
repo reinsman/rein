@@ -4,6 +4,7 @@ pub mod agents;
 mod chat;
 pub mod daemon;
 pub mod execution;
+mod knowledge;
 pub mod local;
 pub mod store;
 pub mod web;

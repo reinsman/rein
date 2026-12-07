@@ -8,7 +8,12 @@ import type {
   Task,
   TaskStatus,
 } from '../types'
-import type { AgentConfig, Project as StoredProject, Task as StoredTask } from '../localTypes'
+import type {
+  AgentConfig,
+  AgentMemoryConfig,
+  Project as StoredProject,
+  Task as StoredTask,
+} from '../localTypes'
 import { localService, request, toAgent } from './localService'
 import { workflowService, type QueueRole, type WorkflowSnapshot } from './workflow'
 
@@ -334,6 +339,15 @@ export const reinService = {
     const saved = data.agents.find((a) => a.name === value.name)
     if (!saved) throw new Error('Agent 已保存，但列表刷新失败，请重试。')
     return structuredClone(saved)
+  },
+  async syncAgentMemory(id: string) {
+    const { memory } = await request<{ memory: AgentMemoryConfig }>(
+      `/api/agents/${encodeURIComponent(id)}/memory/sync`,
+      { method: 'POST', signal: AbortSignal.timeout(140000) },
+    )
+    if (refresh) await refresh
+    await refreshAgents()
+    return memory
   },
   async exportData() {
     return JSON.stringify({ mode: 'local', ...data }, null, 2)

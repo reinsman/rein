@@ -1,4 +1,7 @@
 //! Loopback-only Console and same-origin JSON API, served by reind itself.
+
+#[path = "web_knowledge.rs"]
+mod knowledge;
 use crate::{
     agents::{AgentConfig, AgentType, Permissions},
     local::{LocalRuntime, Project},
@@ -97,6 +100,9 @@ pub fn router(
             axum::routing::delete(remove_agent).put(update_agent),
         )
         .route("/api/agents/{name}/history", get(history))
+        .route("/api/agents/{name}/memory", get(agent_memory))
+        .route("/api/agents/{name}/memory/sync", post(sync_agent_memory))
+        .route("/api/openviking/health", get(openviking_health))
         .route("/api/agents/{name}/events", get(events))
         .route("/api/events", get(state_events))
         .route("/api/runs", post(create_run))
@@ -114,6 +120,15 @@ pub fn router(
         .route("/api/runs/{id}/reply", post(reply))
         .route("/api/runs/{id}/instruction", post(instruction))
         .route("/api/projects", get(projects).post(save_project))
+        .route(
+            "/api/projects/{project}/knowledge",
+            get(knowledge::list).post(knowledge::create),
+        )
+        .route(
+            "/api/projects/{project}/knowledge/{id}",
+            axum::routing::put(knowledge::update).delete(knowledge::remove),
+        )
+        .route("/api/knowledge/rebuild", post(knowledge::rebuild))
         .route("/api/workflow", get(workflow_snapshot))
         .route("/api/workflow/chat-mentions/read", post(read_chat_mentions))
         .route("/api/workflow/settings", post(workflow_settings))
@@ -643,6 +658,52 @@ async fn history(
     Ok(Json(
         s.local.history(&name, &q.session_id, &q.before).await?,
     ))
+}
+async fn agent_memory(State(s): State<WebState>, Path(name): Path<String>) -> ApiResult {
+    if let Some(entries) = s.local.openviking_memory(&name).await? {
+        return Ok(Json(json!({"provider":"openviking","entries":entries})));
+    }
+    let sessions: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT run.session_id,run.id,substr(run.prompt,1,160),fork.source_session_id
+         FROM local_runs AS run LEFT JOIN local_chat_forks AS fork ON fork.id=run.session_id
+         WHERE run.agent_id=? AND COALESCE(fork.deleted,0)=0
+         GROUP BY run.session_id HAVING run.rowid=MIN(run.rowid) ORDER BY MIN(run.rowid) DESC",
+    )
+    .bind(&name)
+    .fetch_all(&s.local.store.pool)
+    .await
+    .context("read Agent memory sessions")?;
+    let knowledge: String = sqlx::query_scalar(
+        "SELECT json_group_array(json_set(value,'$.session_ids',json(session_ids))) FROM (
+             SELECT reference.value,json_group_array(DISTINCT run.session_id) AS session_ids
+             FROM local_runs AS run, json_each(run.snapshot,'$.knowledge') AS reference
+             WHERE run.agent_id=? AND NOT EXISTS (
+                 SELECT 1 FROM local_chat_forks WHERE id=run.session_id AND deleted=1
+             )
+             GROUP BY reference.value->>'id' HAVING MAX(reference.value->>'revision') IS NOT NULL
+             ORDER BY reference.value->>'title', reference.value->>'id'
+         )",
+    )
+    .bind(&name)
+    .fetch_one(&s.local.store.pool)
+    .await
+    .context("read Agent memory knowledge references")?;
+    Ok(Json(json!({
+        "provider": "disabled",
+        "sessions": sessions.iter().map(|(id, run_id, title, source_session_id)| {
+            json!({"id":id, "run_id":run_id, "title":title, "source_session_id":source_session_id})
+        }).collect::<Vec<_>>(),
+        "knowledge": serde_json::from_str::<Value>(&knowledge)
+            .context("decode Agent memory knowledge references")?,
+    })))
+}
+async fn openviking_health() -> ApiResult {
+    crate::agents::memory::health().await?;
+    Ok(Json(json!({"healthy":true})))
+}
+async fn sync_agent_memory(State(s): State<WebState>, Path(name): Path<String>) -> ApiResult {
+    let config = s.local.sync_agent_memory(&name).await?;
+    Ok(Json(json!({"memory":config.memory})))
 }
 #[derive(Deserialize)]
 struct CreateRun {
