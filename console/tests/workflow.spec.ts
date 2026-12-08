@@ -28,6 +28,11 @@ async function select(page: Page, project: string, requirement: string) {
   await page.getByRole('textbox', { name: '搜索项目和需求', exact: true }).fill(project)
   await page.getByRole('button', { name: requirement, exact: true }).click()
 }
+async function replaceMarkdown(page: Page, editor: Locator, content: string) {
+  await editor.press('ControlOrMeta+a')
+  await editor.press('Backspace')
+  await page.keyboard.insertText(content)
+}
 async function expectStatusNextToTitle(node: Locator) {
   await expect
     .poll(() =>
@@ -247,7 +252,7 @@ test('Spec build and verification use the shared queue and real handoff artifact
     page.locator('.spec-panel').getByRole('button', { name: 'tasks.md', exact: true }),
   ).toHaveCount(0)
   await expect(
-    page.locator('.spec-panel').getByRole('button', { name: '编辑', exact: true }),
+    page.locator('.spec-panel').getByRole('button', { name: '源码', exact: true }),
   ).toBeVisible()
   await expect(
     page.locator('.spec-panel').getByRole('button', { name: '预览', exact: true }),
@@ -382,7 +387,10 @@ test('Spec build and verification use the shared queue and real handoff artifact
   await expect(completion.getByRole('img', { name: '系统消息', exact: true })).toBeVisible()
   const actions = completion.locator('.message-task-actions')
   const handoffBorder = await actions.evaluate((element) => getComputedStyle(element).borderLeft)
-  await expect(completion.locator('.message-bubble')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(completion.locator('.message-bubble')).toHaveCSS(
+    'background-color',
+    'rgba(0, 0, 0, 0)',
+  )
   await expect(completion.locator('.message-bubble')).toHaveCSS('border-left', handoffBorder)
   await expect(completion.locator('.message-bubble')).not.toContainText('验证证据')
   await expect(completion).not.toContainText('本次按照任务范围完成实现检查')
@@ -553,9 +561,44 @@ test('Spec document edits share phase review and next-document choices with chat
   const original = (await (await request.get(`/api/artifacts/${spec.id}/requirements.md`)).json())
     .content
   const stateBefore = await progress()
-  await panel.getByRole('button', { name: '编辑', exact: true }).click()
-  const editor = panel.locator('textarea:not([aria-hidden="true"])').first()
-  await editor.fill('未保存的修改')
+  const source = panel.getByRole('button', { name: '源码', exact: true })
+  const preview = panel.getByRole('button', { name: '预览', exact: true })
+  const markdown = panel.getByRole('region', { name: 'Markdown 预览' })
+  await expect(preview).toHaveAttribute('aria-pressed', 'true')
+  await panel.getByRole('button', { name: '源码', exact: true }).click()
+  const editor = panel.getByRole('textbox', { name: 'Spec 文档' })
+  await replaceMarkdown(page, editor, '未保存的修改\nalpha beta gamma')
+  await preview.click()
+  await expect(markdown).toContainText('未保存的修改')
+  await source.click()
+  const lines = editor.locator('.cm-line')
+  await expect(lines).toHaveText(['未保存的修改', 'alpha beta gamma'])
+  const lastLine = lines.last()
+  const [start, end, word] = await lastLine.evaluate((line) => {
+    const range = document.createRange()
+    return [0, 5, 8].map((offset) => {
+      range.setStart(line.firstChild!, offset)
+      range.collapse(true)
+      const { x, y, height } = range.getBoundingClientRect()
+      return { x, y: y + height / 2 }
+    })
+  })
+  const selectedText = () => page.evaluate(() => window.getSelection()?.toString())
+  await page.mouse.move(start.x, start.y)
+  await page.mouse.down()
+  await page.mouse.move(end.x, end.y, { steps: 6 })
+  await page.mouse.up()
+  await expect.poll(selectedText).toBe('alpha')
+  await page.mouse.dblclick(word.x, word.y)
+  await expect.poll(selectedText).toBe('beta')
+  await page.mouse.click(word.x, word.y, { clickCount: 3 })
+  await expect.poll(selectedText).toBe('alpha beta gamma')
+  await page.screenshot({
+    path: 'test-results/spec-markdown-selection.png',
+    animations: 'disabled',
+  })
+  // The selection is drawn below the active line, so its background must let it show through.
+  await expect(lastLine).toHaveCSS('background-color', /^rgba\(/)
   await expect(panel.getByRole('button', { name: '保存', exact: true })).toBeVisible()
   await expect(panel.getByRole('button', { name: '取消', exact: true })).toBeVisible()
   await panel.getByRole('button', { name: '取消', exact: true }).click()
@@ -563,8 +606,24 @@ test('Spec document edits share phase review and next-document choices with chat
     (await (await request.get(`/api/artifacts/${spec.id}/requirements.md`)).json()).content,
   ).toBe(original)
   expect(await progress()).toEqual(stateBefore)
-  await panel.getByRole('button', { name: '编辑', exact: true }).click()
-  await editor.fill('# 计算器需求\n\n## Acceptance Criteria\n- AC-01: 支持加减乘除并提示除零错误。')
+  await panel.getByRole('button', { name: '源码', exact: true }).click()
+  await replaceMarkdown(
+    page,
+    editor,
+    '# 计算器需求\n\n## Acceptance Criteria\n- AC-01: 支持加减乘除并提示除零错误。',
+  )
+  await expect(editor.locator('.markdown-token-heading').first()).toBeVisible()
+  await expect(panel.locator('.cm-lineNumbers').first()).toBeVisible()
+  await page.screenshot({
+    path: 'test-results/spec-markdown-source-desktop.png',
+    animations: 'disabled',
+  })
+  await preview.click()
+  await expect(markdown.getByRole('heading', { name: '计算器需求', exact: true })).toBeVisible()
+  await page.screenshot({
+    path: 'test-results/spec-markdown-preview-desktop.png',
+    animations: 'disabled',
+  })
   await panel.getByRole('button', { name: '保存', exact: true }).click()
   await expect(panel.getByRole('button', { name: '确认需求，继续设计', exact: true })).toBeEnabled()
   expect((await progress()).phase).toBe('requirements')
@@ -575,17 +634,35 @@ test('Spec document edits share phase review and next-document choices with chat
     .getByRole('tab', { name: '设计', exact: true })
     .locator('.spec-document-state')
   await expect(currentDot).toHaveAttribute('aria-label', '当前阶段')
-  expect(await currentDot.evaluate((dot) => getComputedStyle(dot, '::before').backgroundColor)).toBe(
-    'rgb(8, 102, 255)',
-  )
+  expect(
+    await currentDot.evaluate((dot) => getComputedStyle(dot, '::before').backgroundColor),
+  ).toBe('rgb(8, 102, 255)')
   const originalDesign = (await (await request.get(`/api/artifacts/${spec.id}/design.md`)).json())
     .content
   await request.post(`/api/artifacts/${spec.id}/tasks.md`, {
     data: { content: '# 现有任务\n- [ ] T-01 原任务\n  Acceptance: AC-01\n' },
   })
+  await source.click()
+  await expect(editor).toHaveAttribute('aria-readonly', 'false')
+  await expect(editor.locator('.markdown-token-heading').first()).toBeVisible()
+  await replaceMarkdown(page, editor, '# 未保存的设计草稿')
+  await preview.click()
+  await expect(markdown.getByRole('heading', { name: '未保存的设计草稿' })).toBeVisible()
+  await expect(panel.getByRole('tab', { name: '设计', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  )
+  await panel.getByRole('button', { name: '取消', exact: true }).click()
+  expect((await (await request.get(`/api/artifacts/${spec.id}/design.md`)).json()).content).toBe(
+    originalDesign,
+  )
   await page.getByRole('tab', { name: '需求', exact: true }).click()
-  await panel.getByRole('button', { name: '编辑', exact: true }).click()
-  await editor.fill('# 计算器需求修订\n\n## Acceptance Criteria\n- AC-01: 修改后的验收说明。')
+  await panel.getByRole('button', { name: '源码', exact: true }).click()
+  await replaceMarkdown(
+    page,
+    editor,
+    '# 计算器需求修订\n\n## Acceptance Criteria\n- AC-01: 修改后的验收说明。',
+  )
   await panel.getByRole('button', { name: '保存', exact: true }).click()
   await expect(panel.locator('.spec-phase-status')).toContainText('需求 · 待确认')
   expect((await progress()).phase).toBe('requirements')
@@ -674,8 +751,23 @@ test('Spec document edits share phase review and next-document choices with chat
     .content
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('button', { name: 'Spec', exact: true }).click()
-  await panel.getByRole('button', { name: '编辑', exact: true }).click()
-  await editor.fill(savedTasks + '\n未保存的任务备注。')
+  await panel.getByRole('button', { name: '源码', exact: true }).click()
+  await replaceMarkdown(page, editor, savedTasks + '\n未保存的任务备注。')
+  await expect(editor).toContainText('未保存的任务备注。')
+  await page.screenshot({
+    path: 'test-results/spec-markdown-source-mobile.png',
+    animations: 'disabled',
+  })
+  await preview.click()
+  await expect(markdown).toContainText('未保存的任务备注。')
+  await page.screenshot({
+    path: 'test-results/spec-markdown-preview-mobile.png',
+    animations: 'disabled',
+  })
+  await panel.getByRole('button', { name: '任务进度', exact: true }).click()
+  await expect(panel.locator('.spec-progress-heading')).toBeVisible()
+  await source.click()
+  await expect(editor).toContainText('未保存的任务备注。')
   expect(
     await panel
       .locator('.spec-document-toolbar')
@@ -855,13 +947,12 @@ test('Spec Builder starts a typed conversation and chat approval matches the pan
     animations: 'disabled',
   })
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.locator('.spec-panel').getByRole('button', { name: '编辑', exact: true }).click()
-  await page
-    .locator('.spec-panel textarea:not([aria-hidden="true"])')
-    .first()
-    .fill(
-      '# 导出修复需求\n\n## Acceptance Criteria\n- AC-01: 大文件导出不会崩溃，保留现有导出格式\n保留已审阅的草稿。',
-    )
+  await page.locator('.spec-panel').getByRole('button', { name: '源码', exact: true }).click()
+  await replaceMarkdown(
+    page,
+    page.locator('.spec-panel').getByRole('textbox', { name: 'Spec 文档' }),
+    '# 导出修复需求\n\n## Acceptance Criteria\n- AC-01: 大文件导出不会崩溃，保留现有导出格式\n保留已审阅的草稿。',
+  )
   await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('同意')
   await page.getByRole('button', { name: '发送消息按钮', exact: true }).click()
   await expect(page.locator('.hub-alert')).toContainText('请先保存右侧 Spec 草稿')
@@ -890,7 +981,9 @@ test('Spec Builder starts a typed conversation and chat approval matches the pan
   await expect(page.locator('.spec-progress-heading')).toBeVisible()
   await expect(page.locator('.spec-task-main')).toContainText('修复大文件导出')
   await page.locator('.spec-panel').getByRole('button', { name: '预览', exact: true }).click()
-  await expect(page.locator('.spec-panel .sdd-markdown')).toContainText('T-01 修复大文件导出')
+  await expect(page.getByRole('region', { name: 'Markdown 预览' })).toContainText(
+    'T-01 修复大文件导出',
+  )
   await page.locator('.spec-panel').getByRole('button', { name: '任务进度', exact: true }).click()
   await expect(log).toContainText('确认设计，拆分任务')
   expect(await stateFile()).toMatchObject({ phase: 'tasks', blocking: 'User review of tasks.md' })
@@ -1171,9 +1264,9 @@ test('sidebar follows Spec generation, interaction and failure away from the Spe
     .getByRole('tab', { name: '需求', exact: true })
     .locator('.spec-document-state')
   await expect(stoppedDot).toHaveAttribute('aria-label', '已停止，未完成')
-  expect(await stoppedDot.evaluate((dot) => getComputedStyle(dot, '::before').backgroundColor)).toBe(
-    'rgb(122, 129, 144)',
-  )
+  expect(
+    await stoppedDot.evaluate((dot) => getComputedStyle(dot, '::before').backgroundColor),
+  ).toBe('rgb(122, 129, 144)')
   await specWorkspace.getByRole('button', { name: '消除已停止或暂停提示' }).click()
   await expect(specStatus).toHaveCount(0)
   await requirementNode.click()

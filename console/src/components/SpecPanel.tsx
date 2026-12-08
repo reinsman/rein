@@ -1,16 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import {
-  Alert,
-  Button,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  TextField,
-} from '@mui/material'
+import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material'
 import { Check, LoaderCircle } from 'lucide-react'
-import Markdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import type { AppData } from '../types'
 import {
   phaseLabels,
@@ -23,9 +13,11 @@ import { preferencesService } from '../services/preferences'
 import { request } from '../services/localService'
 import { Action, Icon } from './shared'
 import { HandoffLinks } from './HandoffLinks'
+import { MarkdownViewSwitch, MarkdownWorkspace, type MarkdownView } from './MarkdownWorkspace'
 import { NodeStatus } from './NodeStatus'
 
 const files = ['requirements.md', 'design.md', 'tasks.md']
+type SpecDocumentView = MarkdownView | 'progress'
 const phaseTab = (phase: Spec['phase']) =>
   phase === 'requirements'
     ? 0
@@ -66,7 +58,7 @@ export function SpecPanel({
     phase: savedView?.phase ?? phase,
     tab: savedView?.tab ?? phaseTab(phase),
   })
-  const [document, setDocument] = useState('')
+  const [documentValue, setDocumentValue] = useState({ tab: -1, content: '' })
   const [plan, setPlan] = useState(spec.plan)
   const [documents, setDocuments] = useState(
     files.map(() => ({ generated: false, confirmed: false })),
@@ -76,23 +68,26 @@ export function SpecPanel({
   const [reviewRun, setReviewRun] = useState<{ id?: string } | null>(null)
   const reviewFailed = useRef(false)
   const reviewPending = !!reviewRun
-  const [editMode, setEditMode] = useState({ phase: phase, active: false })
+  const [viewSelection, setViewSelection] = useState<{
+    phase: Spec['phase']
+    tab: number
+    view: SpecDocumentView
+  }>()
   const [dirty, setDirty] = useState(false)
-  const editing = editMode.active && (editMode.phase === phase || dirty)
-  function setEditing(active: boolean) {
-    setEditMode({ phase: phase, active })
-  }
-  const [taskView, setTaskView] = useState({
-    phase: savedView?.phase ?? phase,
-    document: false,
-  })
   const tab = dirty || selection.phase === phase ? selection.tab : phaseTab(phase)
-  const taskDocument = taskView.phase === phase && taskView.document
+  const document = documentValue.tab === tab ? documentValue.content : ''
+  const view =
+    viewSelection?.tab === tab && (viewSelection.phase === phase || dirty)
+      ? viewSelection.view
+      : tab === 2
+        ? 'progress'
+        : 'preview'
+  const showDocument = tab < 3 && view !== 'progress'
   useEffect(() => {
     preferencesService.setSpecView(spec.id, { phase: phase, tab })
   }, [spec.id, phase, tab])
-  function setTaskDocument(document: boolean) {
-    setTaskView({ phase: phase, document })
+  function changeView(view: SpecDocumentView) {
+    setViewSelection({ phase, tab, view })
   }
   const actionRequest = useRef<{ action: string; id: string } | null>(null)
   const baseline = useRef('')
@@ -103,7 +98,7 @@ export function SpecPanel({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [loadError, setLoadError] = useState('')
-  const [loading, setLoading] = useState(false)
+  const loadingDocument = documentValue.tab !== tab
   const planning = ['requirements', 'design', 'tasks'].includes(phase)
   const reviewRequested =
     progress?.phase === phase && progress.blocking === `User review of ${files[phaseTab(phase)]}`
@@ -135,10 +130,8 @@ export function SpecPanel({
   const reviews = queue.filter((task) => task.role === 'review' && task.round === spec.round)
   useEffect(() => {
     let disposed = false
-    let first = true
     async function load() {
       if (dirty || saving) return
-      if (first) setLoading(true)
       try {
         const [loaded, parsed, progress, review] = await Promise.allSettled([
           Promise.all(
@@ -177,13 +170,13 @@ export function SpecPanel({
             })),
           )
           if (tab < 3) {
-            setDocument(loaded.value[tab].content)
+            setDocumentValue({ tab, content: loaded.value[tab].content })
             baseline.current = loaded.value[tab].content
             const selected = loaded.value[tab]
             if ('error' in selected) failures.push(selected.error)
           }
         } else {
-          setDocument('')
+          setDocumentValue({ tab, content: '' })
           failures.push(String(loaded.reason))
         }
         if (parsed.status === 'fulfilled') setPlan(parsed.value)
@@ -206,9 +199,6 @@ export function SpecPanel({
         setLoadError(failures.join('；'))
       } catch (failure) {
         if (!disposed) setLoadError(failure instanceof Error ? failure.message : '读取文档失败')
-      } finally {
-        first = false
-        if (!disposed) setLoading(false)
       }
     }
     void load()
@@ -235,7 +225,7 @@ export function SpecPanel({
       const changed = baseline.current !== document
       baseline.current = document
       setDirty(false)
-      setEditing(false)
+      changeView('preview')
       if (changed) {
         pendingReview.current = { name: files[tab], id: crypto.randomUUID() }
         await reviewSavedDocument()
@@ -305,10 +295,10 @@ export function SpecPanel({
     }
   }
   function chooseTab(next: number) {
+    if (next === tab) return
     if (dirty && !window.confirm('当前文档尚未保存，放弃更改并切换？')) return
     setDirty(false)
-    setEditing(false)
-    setTaskDocument(false)
+    setViewSelection(undefined)
     setSelection({ phase: phase, tab: next })
   }
   const primary: Partial<Record<Spec['phase'], [string, string]>> = {
@@ -392,124 +382,115 @@ export function SpecPanel({
         {tab === 2 && (
           <Button
             size="small"
-            variant={!taskDocument ? 'contained' : 'text'}
-            onClick={() => setTaskDocument(false)}
+            variant={view === 'progress' ? 'contained' : 'text'}
+            aria-pressed={view === 'progress'}
+            onClick={() => changeView('progress')}
           >
             任务进度
           </Button>
         )}
-        {editable && (
+        {tab < 3 && (
+          <MarkdownViewSwitch
+            view={view === 'progress' ? null : view}
+            disabled={loadingDocument || saving}
+            onChange={changeView}
+          />
+        )}
+        {dirty && (
           <>
             <Button
               size="small"
-              disabled={loading || saving || (dirty && agentRunning)}
+              disabled={saving}
               onClick={() => {
-                if (tab === 2) setTaskDocument(true)
-                if (dirty) void save()
-                else setEditing(true)
+                setDocumentValue({ tab, content: baseline.current })
+                setDirty(false)
+                changeView('preview')
               }}
             >
-              {dirty ? '保存' : '编辑'}
+              取消
             </Button>
-            {dirty && (
-              <Button
-                size="small"
-                disabled={saving}
-                onClick={() => {
-                  setDocument(baseline.current)
-                  setDirty(false)
-                  setEditing(false)
-                }}
-              >
-                取消
-              </Button>
-            )}
+            <Button
+              size="small"
+              variant="contained"
+              disabled={!editable || loadingDocument || saving || agentRunning}
+              onClick={() => void save()}
+            >
+              保存
+            </Button>
           </>
-        )}
-        {tab < 3 && (
-          <Button
-            size="small"
-            onClick={() => {
-              if (tab === 2) setTaskDocument(true)
-              setEditing(false)
-            }}
-          >
-            预览
-          </Button>
         )}
       </div>
-      <div className="spec-panel-body">
-        {planning && tab === phaseTab(phase) && progress?.phase === phase && (
-          <p className="spec-planning-status" role="status">
-            {awaitingReview
-              ? '当前文档已就绪，可在对话中确认或提出修改，也可点击下方确认按钮。'
-              : reviewRequested && !currentDocumentReady
-                ? '当前阶段文档尚未生成，请在对话中让主 Agent 继续编写。'
-                : progress.blocking || '在对话中补充信息，与主 Agent 完成当前阶段。'}
-          </p>
-        )}
-        {phase === 'building' && !data.workflow?.settings.coding_agents.length && (
-          <Alert severity="info" action={<Button onClick={onSettings}>配置</Button>}>
-            首个任务已排入 Todo。请配置 Coding Agent 后执行。
-          </Alert>
-        )}
-        {phase === 'verifying' && !data.workflow?.settings.review_agents.length && (
-          <Alert severity="info" action={<Button onClick={onSettings}>配置</Button>}>
-            验收任务等待 Review Agent，请先配置对应角色。
-          </Alert>
-        )}
-        {(error || loadError || spec.error || data.workflowError) && (
-          <Alert
-            severity="error"
-            action={
-              (planning && spec.error) || (pendingReview.current && reviewPending) ? (
-                <Button
-                  sx={{ whiteSpace: 'nowrap' }}
-                  disabled={saving || dirty || agentRunning}
-                  onClick={() => void action('retry_planning')}
-                >
-                  继续当前阶段
-                </Button>
-              ) : undefined
-            }
-          >
-            {error || loadError || spec.error || data.workflowError}
-          </Alert>
-        )}
-        {data.workflow && !data.workflow.settings.main_agent && (
-          <Alert severity="info" action={<Button onClick={onSettings}>配置</Button>}>
-            请配置主 Agent；Coding 和 Review Agent 分别领取对应任务。
-          </Alert>
-        )}
-        {tab < 3 && (tab !== 2 || taskDocument) ? (
-          <>
-            {loading ? (
-              <p className="muted">正在读取文档…</p>
-            ) : editing && editable ? (
-              <TextField
-                aria-label="Spec 文档"
-                multiline
-                minRows={12}
-                fullWidth
-                value={document}
-                disabled={saving}
-                onChange={(event) => {
-                  setDocument(event.target.value)
-                  setDirty(true)
-                }}
-              />
-            ) : document ? (
-              <div className="sdd-markdown">
-                <Markdown remarkPlugins={[remarkGfm]}>{document}</Markdown>
-              </div>
-            ) : (
-              <div className="spec-empty">
-                <Icon name="spec" size={28} />
-                <p>在对话中与主 Agent 编写{['需求', '设计', '任务'][tab]}文档</p>
-                <span>使用 rein-spec skill，或描述目标与预期行为。</span>
-              </div>
-            )}
-          </>
+      <div className={`spec-panel-body${showDocument ? ' spec-document-body' : ''}`}>
+        <div className="spec-panel-notices">
+          {planning && tab === phaseTab(phase) && progress?.phase === phase && (
+            <p className="spec-planning-status" role="status">
+              {awaitingReview
+                ? '当前文档已就绪，可在对话中确认或提出修改，也可点击下方确认按钮。'
+                : reviewRequested && !currentDocumentReady
+                  ? '当前阶段文档尚未生成，请在对话中让主 Agent 继续编写。'
+                  : progress.blocking || '在对话中补充信息，与主 Agent 完成当前阶段。'}
+            </p>
+          )}
+          {phase === 'building' && !data.workflow?.settings.coding_agents.length && (
+            <Alert severity="info" action={<Button onClick={onSettings}>配置</Button>}>
+              首个任务已排入 Todo。请配置 Coding Agent 后执行。
+            </Alert>
+          )}
+          {phase === 'verifying' && !data.workflow?.settings.review_agents.length && (
+            <Alert severity="info" action={<Button onClick={onSettings}>配置</Button>}>
+              验收任务等待 Review Agent，请先配置对应角色。
+            </Alert>
+          )}
+          {(error || loadError || spec.error || data.workflowError) && (
+            <Alert
+              severity="error"
+              action={
+                (planning && spec.error) || (pendingReview.current && reviewPending) ? (
+                  <Button
+                    sx={{ whiteSpace: 'nowrap' }}
+                    disabled={saving || dirty || agentRunning}
+                    onClick={() => void action('retry_planning')}
+                  >
+                    继续当前阶段
+                  </Button>
+                ) : undefined
+              }
+            >
+              {error || loadError || spec.error || data.workflowError}
+            </Alert>
+          )}
+          {data.workflow && !data.workflow.settings.main_agent && (
+            <Alert severity="info" action={<Button onClick={onSettings}>配置</Button>}>
+              请配置主 Agent；Coding 和 Review Agent 分别领取对应任务。
+            </Alert>
+          )}
+        </div>
+        {showDocument ? (
+          loadingDocument ? (
+            <p className="markdown-editor-status" role="status">
+              正在读取文档…
+            </p>
+          ) : (
+            <MarkdownWorkspace
+              key={files[tab]}
+              view={view}
+              value={document}
+              label="Spec 文档"
+              disabled={!editable || saving}
+              onChange={(content) => {
+                if (!dirty) setSelection({ phase, tab })
+                setDocumentValue({ tab, content })
+                setDirty(content !== baseline.current)
+              }}
+              emptyPreview={
+                <div className="spec-empty">
+                  <Icon name="spec" size={28} />
+                  <p>在对话中与主 Agent 编写{['需求', '设计', '任务'][tab]}文档</p>
+                  <span>使用 rein-spec skill，或描述目标与预期行为。</span>
+                </div>
+              }
+            />
+          )
         ) : tab === 2 ? (
           <>
             <div className="spec-progress-heading">

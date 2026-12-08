@@ -4584,8 +4584,26 @@ button.memory-card-title:hover {
   overflow: auto;
   padding: 24px;
 }
-.spec-panel-body > .MuiAlert-root {
+.spec-panel-notices:empty {
+  display: none;
+}
+.spec-panel-notices > .MuiAlert-root {
   margin-bottom: 16px;
+}
+.spec-panel-body.spec-document-body {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+.spec-document-body > .spec-panel-notices {
+  flex-shrink: 0;
+  padding: 12px 16px 0;
+}
+.spec-document-body .markdown-workspace {
+  min-height: 150px;
+}
+.spec-document-body .markdown-preview-content {
+  padding-inline: 16px;
 }
 .spec-empty {
   display: flex;
