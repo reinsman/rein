@@ -9,7 +9,7 @@ use sqlx::SqlitePool;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::workflow::bounded;
+use crate::{openviking::base_url, workflow::bounded};
 
 #[derive(Clone)]
 pub(crate) struct Knowledge {
@@ -71,12 +71,12 @@ const ROOT: &str = "viking://resources/rein";
 
 impl Knowledge {
     pub fn open(pool: SqlitePool, directory: &Path) -> Result<Self> {
-        let path = directory.join("openviking/client.json");
+        let path = directory.join("knowledge.json");
         let index = match fs::read(&path) {
             Ok(bytes) => {
                 let config: IndexConfig = serde_json::from_slice(&bytes)
                     .with_context(|| format!("invalid {}", path.display()))?;
-                let url = loopback_url(&config.url, "/")?;
+                let url = base_url(&config.url)?;
                 ensure!(!config.api_key.is_empty(), "OpenViking API key is required");
                 let rerank_url = config
                     .rerank_url
@@ -403,7 +403,7 @@ impl Index {
         payload: Option<Value>,
         timeout: Duration,
     ) -> Result<Value> {
-        let mut url = self.url.join(path)?;
+        let mut url = self.url.join(path.trim_start_matches('/'))?;
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query.iter().copied());
         }
@@ -431,7 +431,7 @@ impl Index {
 }
 
 fn loopback_url(value: &str, path: &str) -> Result<Url> {
-    let url = Url::parse(value).context("invalid knowledge model or index URL")?;
+    let url = Url::parse(value).context("invalid knowledge reranker URL")?;
     ensure!(
         url.scheme() == "http"
             && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
@@ -440,7 +440,7 @@ fn loopback_url(value: &str, path: &str) -> Result<Url> {
             && url.password().is_none()
             && url.query().is_none()
             && url.fragment().is_none(),
-        "knowledge services must use loopback HTTP URLs"
+        "knowledge reranker must use a loopback HTTP URL"
     );
     Ok(url)
 }

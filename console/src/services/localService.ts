@@ -12,6 +12,22 @@ export type OpenVikingMemory = {
   provider: 'openviking'
   entries: { path: string; content: string | null }[]
 }
+export type MemorySearchHit = {
+  uri: string
+  path: string
+  category: string | null
+  text: string | null
+}
+export type MemorySearchResult = { hits: MemorySearchHit[]; partial: boolean }
+export type MemoryContent = { content: string; summary: boolean; editable: boolean }
+export type MemoryTarget = { uri: string } | { path: string }
+export type MemoryFile = { uri: string; content: string; revision: string }
+export type MemoryFileChange = {
+  path: string
+  content: string | null
+  removed: boolean
+  warning: string | null
+}
 
 export type AgentRun = {
   id: string
@@ -203,6 +219,35 @@ export const localService = {
   memory: (name: string, signal: AbortSignal) =>
     request<ProjectMemory | OpenVikingMemory>(`/api/agents/${encodeURIComponent(name)}/memory`, {
       signal,
+    }),
+  searchMemory: (name: string, query: string, signal: AbortSignal) =>
+    request<MemorySearchResult>(`/api/agents/${encodeURIComponent(name)}/memory/search`, {
+      method: 'POST',
+      body: JSON.stringify({ query }),
+      signal,
+    }),
+  readMemory: (name: string, uri: string, signal: AbortSignal) =>
+    request<MemoryContent>(`/api/agents/${encodeURIComponent(name)}/memory/read`, {
+      method: 'POST',
+      body: JSON.stringify({ uri }),
+      signal,
+    }),
+  readMemoryFile: (name: string, target: MemoryTarget, signal: AbortSignal) =>
+    request<MemoryFile>(
+      `/api/agents/${encodeURIComponent(name)}/memory/file?${new URLSearchParams(target)}`,
+      { cache: 'no-store', signal },
+    ),
+  submitMemory: (name: string, draft: MemoryFile) =>
+    request<MemoryFileChange>(`/api/agents/${encodeURIComponent(name)}/memory/file`, {
+      method: 'PUT',
+      body: JSON.stringify(draft),
+      signal: AbortSignal.timeout(120000),
+    }),
+  deleteMemory: (name: string, target: MemoryTarget) =>
+    request<MemoryFileChange>(`/api/agents/${encodeURIComponent(name)}/memory/file`, {
+      method: 'DELETE',
+      body: JSON.stringify(target),
+      signal: AbortSignal.timeout(120000),
     }),
   skills: (name: string) => request<AgentSkills>(`/api/agents/${encodeURIComponent(name)}/skills`),
   installReinSpec: (name: string) =>

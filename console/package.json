@@ -13,11 +13,17 @@
     "format": "prettier --write src tests playwright.config.ts"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
     "@fontsource/inter": "^5.3.0",
     "@fontsource/jetbrains-mono": "^5.3.0",
     "@fontsource/noto-sans-sc": "^5.3.1",
+    "@lezer/highlight": "^1.2.5",
     "@mui/material": "^9.5.0",
     "force-graph": "^1.52.0",
     "lucide-react": "^1.60.0",

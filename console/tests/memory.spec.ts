@@ -1,12 +1,54 @@
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, rm, stat, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 type Point = { x: number; y: number }
 type MemoryCanvas = HTMLCanvasElement & {
-  drawnLabels?: Map<string, Point & { font: string; scale: number }>
+  drawnLabels?: Map<string, Point & { font: string; scale: number; color: string }>
   drawnLinks?: number
+}
+
+async function captureGraphLabels(page: Page) {
+  await page.addInitScript(() => {
+    const { clearRect, lineTo } = CanvasRenderingContext2D.prototype
+    CanvasRenderingContext2D.prototype.clearRect = function (
+      ...args: Parameters<typeof clearRect>
+    ) {
+      const canvas = this.canvas as MemoryCanvas
+      if (canvas.closest('.memory-canvas-host')) {
+        canvas.drawnLabels?.clear()
+        canvas.drawnLinks = 0
+      }
+      clearRect.apply(this, args)
+    }
+    CanvasRenderingContext2D.prototype.lineTo = function (...args: Parameters<typeof lineTo>) {
+      const canvas = this.canvas as MemoryCanvas
+      if (canvas.drawnLinks !== undefined) canvas.drawnLinks++
+      lineTo.apply(this, args)
+    }
+    const fillText = CanvasRenderingContext2D.prototype.fillText
+    CanvasRenderingContext2D.prototype.fillText = function (
+      this: CanvasRenderingContext2D,
+      ...args: Parameters<typeof fillText>
+    ) {
+      const canvas = this.canvas as MemoryCanvas
+      if (canvas.closest('.memory-canvas-host')) {
+        const [label, x, y] = args
+        const transform = this.getTransform()
+        const point = transform.transformPoint({ x, y })
+        const labels = (canvas.drawnLabels ??= new Map())
+        labels.set(label, {
+          x: (point.x * canvas.clientWidth) / canvas.width,
+          y: (point.y * canvas.clientHeight) / canvas.height,
+          font: this.font,
+          color: String(this.fillStyle),
+          scale: (transform.a * canvas.clientWidth) / canvas.width,
+        })
+      }
+      fillText.apply(this, args)
+    }
+  })
 }
 
 test('Agent settings sync OpenViking memory, persist it, and switch back to the project index', async ({
@@ -15,16 +57,112 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
 }, testInfo) => {
   const { agents } = await (await request.get('/api/agents')).json()
   const { skills: _skills, ...base } = agents.find((agent: { name: string }) => agent.name === 'pi')
+  const runtime = dirname(base.directory)
+  const oldConnection = join(runtime, 'ov-connection.json')
+  const { url: apiUrl, api_key: apiKey } = JSON.parse(await readFile(oldConnection, 'utf8'))
   const name = 'memory-agent'
   const basePath = `viking://user/default/peers/${name}`
   const agentUrl = `/api/agents/${name}`
   expect((await request.post('/api/agents', { data: { ...base, name } })).ok()).toBeTruthy()
 
+  await captureGraphLabels(page)
   await page.goto('/')
+  await page.getByRole('button', { name: '个人菜单' }).click()
+  await page.getByRole('menuitem', { name: '设置', exact: true }).click()
+  const system = page.getByRole('navigation', { name: '配置分类' })
+  await system.getByRole('button', { name: '记忆', exact: true }).click()
+  const connection = page.getByRole('region', { name: '记忆', exact: true })
+  const providerSettings = connection.getByRole('region', { name: 'OpenViking', exact: true })
+  const urlInput = providerSettings.getByRole('textbox', { name: 'API URL' })
+  const keyInput = providerSettings.getByLabel('API Key', { exact: true })
+  const connectionTest = providerSettings.getByRole('region', { name: '连接测试', exact: true })
+  const testConnection = connectionTest.getByRole('button', { name: '测试连接', exact: true })
+  const showDetails = connectionTest.getByRole('button', { name: '查看状态详情', exact: true })
+  const hideDetails = connectionTest.getByRole('button', { name: '收起状态详情', exact: true })
+  const testOutput = connectionTest.getByRole('region', { name: '连接测试输出' })
+  await expect(providerSettings.getByRole('heading', { name: 'OpenViking' })).toBeVisible()
+  await expect(providerSettings).toHaveCSS('border-left-width', '0px')
+  await expect(providerSettings).toHaveCSS('border-bottom-width', '1px')
+  await expect(urlInput).toHaveValue('')
+  await expect(keyInput).toHaveAttribute('placeholder', '输入 API Key')
+  await urlInput.fill(apiUrl)
+  await keyInput.fill('wrong-test-key')
+  await expect(keyInput).toHaveAttribute('type', 'password')
+  await testConnection.click()
+  await expect(connectionTest.getByRole('alert')).toContainText('API 拒绝访问')
+  await expect(connection.getByText('连接异常').locator('svg')).toHaveCSS(
+    'color',
+    'rgb(174, 36, 48)',
+  )
+  await expect(testOutput).toBeHidden()
+  await expect(showDetails).toHaveAttribute('aria-expanded', 'false')
+  await showDetails.click()
+  await expect(hideDetails).toHaveAttribute('aria-expanded', 'true')
+  await expect(testOutput).toContainText(`GET ${apiUrl}/health`)
+  await expect(testOutput).toContainText('HTTP 401')
+  await expect(testOutput).toContainText('UNAUTHENTICATED')
+  await expect(testOutput).not.toContainText('wrong-test-key')
+  await urlInput.fill(`${apiUrl}/`)
+  await keyInput.fill(apiKey)
+  await testConnection.click()
+  await expect(connection.getByText('连接正常')).toBeVisible()
+  await expect(connection.getByText('连接正常').locator('svg')).toHaveCSS(
+    'color',
+    'rgb(20, 115, 78)',
+  )
+  await expect(testOutput).toBeHidden()
+  await showDetails.press('Enter')
+  await expect(testOutput).toContainText(`GET ${apiUrl}/api/v1/fs/ls`)
+  await expect(testOutput.getByText('HTTP 200', { exact: true })).toHaveCount(2)
+  await expect(testOutput).toContainText('"healthy": true')
+  await expect(testOutput).toContainText('[已隐藏]')
+  await expect(testOutput).not.toContainText(apiKey)
+  await hideDetails.click()
+  await expect(testOutput).toBeHidden()
+  await providerSettings.getByRole('button', { name: '保存配置', exact: true }).click()
+  await expect(keyInput).toHaveValue('')
+  await expect(keyInput).toHaveAttribute('placeholder', '••••1234')
+  const configFile = join(runtime, 'memory.json')
+  expect(JSON.parse(await readFile(configFile, 'utf8'))).toEqual({ url: apiUrl, api_key: apiKey })
+  expect((await stat(configFile)).mode & 0o777).toBe(0o600)
+  expect(await (await request.get('/api/openviking/settings')).json()).toEqual({
+    url: apiUrl,
+    api_key_hint: '••••1234',
+  })
+  await unlink(oldConnection)
+  await rm(join(runtime, 'openviking'), { recursive: true })
+  await testConnection.click()
+  await expect(connection.getByText('连接正常')).toBeVisible()
+  await expect(testOutput).toBeHidden()
+  await page.screenshot({
+    path: testInfo.outputPath('openviking-system-desktop.png'),
+    animations: 'disabled',
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(testConnection).toBeInViewport()
+  await page.screenshot({
+    path: testInfo.outputPath('openviking-system-mobile.png'),
+    animations: 'disabled',
+  })
+  await showDetails.click()
+  await expect(testOutput).toBeVisible()
+  await testOutput.scrollIntoViewIfNeeded()
+  await page.screenshot({
+    path: testInfo.outputPath('openviking-system-mobile-details.png'),
+    animations: 'disabled',
+  })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.getByRole('button', { name: '关闭配置' }).click()
+
   await page.getByRole('button', { name: `与${name}对话` }).click()
   const memory = page.getByRole('region', { name: 'Memory 栏' })
   const categories = memory.getByRole('group', { name: '记忆分类' })
   await expect(categories.getByRole('button', { name: /^项目/ })).toBeVisible()
+  const searchBox = memory.getByRole('searchbox', { name: '搜索记忆' })
+  await expect(searchBox).toHaveCount(0)
+  expect(
+    (await request.post(`${agentUrl}/memory/search`, { data: { query: '编辑器' } })).status(),
+  ).toBe(400)
   const settings = page.getByRole('button', { name: `${name}设置` })
   const dialog = page.getByRole('dialog', { name: `Agent 设置 · ${name}` })
   const source = dialog.getByRole('combobox', { name: '接入记忆' })
@@ -43,11 +181,33 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
   await expect(openViking.locator('svg')).toBeVisible()
   await openViking.click()
   await expect(dialog.getByRole('textbox', { name: 'OV 基础路径' })).toHaveValue(basePath)
-  await expect(dialog.getByText('连接正常')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '测试连接' })).toHaveCount(0)
+  await expect(dialog.getByLabel('API Key', { exact: true })).toHaveCount(0)
   await expect(sync).toBeDisabled()
   await dialog.getByRole('button', { name: '保存配置' }).click()
   await expect(dialog).toBeHidden()
   await expect(memory.getByText('请在 Agent 设置中同步 OpenViking 记忆。')).toBeVisible()
+
+  const results = memory.getByRole('region', { name: '搜索结果' })
+  await searchBox.fill('编辑器')
+  await expect(results).toBeHidden()
+  await searchBox.press('Enter')
+  const unsyncedHit = results.getByRole('button', { name: /^编辑器搜索经验/ })
+  const unsyncedRow = results
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('button', { name: /^编辑器搜索经验/ }) })
+  const unsyncedActions = unsyncedRow.getByRole('group', { name: '记忆文件操作' })
+  await expect(unsyncedRow).toContainText('未同步到图谱')
+  await expect(unsyncedHit).toHaveAttribute('aria-expanded', 'false')
+  await expect(unsyncedActions).toHaveCSS('opacity', '0')
+  await unsyncedHit.hover()
+  await expect(unsyncedActions).toHaveCSS('opacity', '1')
+  await expect(unsyncedHit).toHaveAttribute('aria-expanded', 'false')
+  await unsyncedHit.click()
+  const unsyncedPreview = results.getByRole('region', { name: '编辑器搜索经验的内容' })
+  await expect(unsyncedPreview).toContainText('尚未同步的远程完整正文。')
+  await memory.getByRole('button', { name: '清除搜索' }).click()
+  await expect(searchBox).toBeFocused()
 
   await openMemorySettings()
   await sync.click()
@@ -73,7 +233,28 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
   await dialog.getByRole('button', { name: '关闭 Agent 设置' }).click()
   await categories.getByRole('button', { name: 'preferences 2' }).click()
   const records = memory.getByRole('region', { name: 'preferences节点' })
-  await records.getByRole('button', { name: 'shortcuts.md' }).click()
+  const shortcutTitle = records.getByRole('button', { name: 'shortcuts.md' })
+  const shortcutRow = records
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('button', { name: 'shortcuts.md' }) })
+  const shortcutActions = shortcutRow.getByRole('group', { name: '记忆文件操作' })
+  const editShortcut = shortcutActions.getByRole('button', { name: '编辑', exact: true })
+  await expect(shortcutTitle).toHaveAttribute('aria-expanded', 'false')
+  await expect(shortcutActions).toHaveCSS('opacity', '0')
+  await shortcutTitle.hover()
+  await expect(shortcutActions).toHaveCSS('opacity', '1')
+  await expect(shortcutTitle).toHaveAttribute('aria-expanded', 'false')
+  await records.screenshot({
+    path: testInfo.outputPath('memory-file-title-desktop.png'),
+    animations: 'disabled',
+  })
+  await records.getByRole('heading', { name: 'preferences' }).hover()
+  await expect(shortcutActions).toHaveCSS('opacity', '0')
+  await shortcutTitle.focus()
+  await page.keyboard.press('Tab')
+  await expect(editShortcut).toBeFocused()
+  await expect(shortcutActions).toHaveCSS('opacity', '1')
+  await shortcutTitle.click()
   await expect(records.getByText('保留编辑器快捷键。')).toBeVisible()
   await expect(categories.getByRole('button', { name: /^项目/ })).toHaveCount(0)
   await expect(memory.locator('canvas').first()).toBeVisible()
@@ -81,6 +262,119 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
     path: testInfo.outputPath('openviking-graph-desktop.png'),
     animations: 'disabled',
   })
+  await shortcutTitle.click()
+
+  const canvas = memory.locator('canvas').first()
+  const shortcutNode = () =>
+    canvas.evaluate((element: MemoryCanvas) => element.drawnLabels?.get('shortcuts.md'))
+  await searchBox.fill('编辑器')
+  await memory.getByRole('button', { name: '搜索', exact: true }).click()
+  await expect(results.getByRole('listitem')).toHaveCount(3)
+  await expect(results.getByRole('status')).toContainText('3 条 · 图谱命中 2 个节点')
+  await expect(results).not.toContainText('目录外记录')
+  await expect(results).not.toContainText('其他 Agent 的记录')
+  const syncedHit = results.getByRole('button', { name: /^编辑器快捷键/ })
+  await expect(
+    results
+      .getByRole('listitem')
+      .filter({ has: page.getByRole('button', { name: /^编辑器快捷键/ }) }),
+  ).not.toContainText('未同步到图谱')
+  await expect.poll(async () => (await shortcutNode())?.color).toBe('#064caf')
+  await syncedHit.click()
+  await expect(results.getByRole('region', { name: '编辑器快捷键的内容' })).toContainText(
+    '保留编辑器快捷键。',
+  )
+  await expect.poll(async () => (await shortcutNode())?.color).toBe('#ffffff')
+  await expect
+    .poll(() =>
+      canvas.evaluate((element: MemoryCanvas) => {
+        const node = element.drawnLabels?.get('shortcuts.md')
+        return node
+          ? Math.hypot(node.x - element.clientWidth / 2, node.y - element.clientHeight / 2)
+          : Infinity
+      }),
+    )
+    .toBeLessThan(5)
+  await memory.screenshot({
+    path: testInfo.outputPath('openviking-search-desktop.png'),
+    animations: 'disabled',
+  })
+  const overviewHit = results.getByRole('button', { name: /^偏好概览/ })
+  await overviewHit.click()
+  await expect(results.getByRole('region', { name: '偏好概览的内容' })).toContainText(
+    '目录的完整摘要。',
+  )
+  await expect(
+    results
+      .getByRole('listitem')
+      .filter({ has: page.getByRole('button', { name: /^偏好概览/ }) })
+      .getByRole('button', { name: '编辑' }),
+  ).toHaveCount(0)
+  await memory.getByRole('button', { name: '适应视图' }).click()
+  await expect
+    .poll(() =>
+      canvas.evaluate(async (element: MemoryCanvas) => {
+        const from = element.drawnLabels?.get('shortcuts.md')
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+        const node = element.drawnLabels?.get('shortcuts.md')
+        return (
+          !!from &&
+          !!node &&
+          node.x > 0 &&
+          node.x < element.clientWidth &&
+          node.y > 0 &&
+          node.y < element.clientHeight &&
+          Math.hypot(node.x - from.x, node.y - from.y) < 0.2
+        )
+      }),
+    )
+    .toBe(true)
+  const shortcut = await shortcutNode()
+  await canvas.hover({ position: shortcut! })
+  await expect(canvas).toHaveClass(/clickable/)
+  await canvas.click({ position: shortcut! })
+  await expect(syncedHit).toHaveAttribute('aria-expanded', 'true')
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: 'Memory', exact: true }).click()
+  await unsyncedHit.click()
+  await expect(unsyncedPreview).toContainText('尚未同步的远程完整正文。')
+  await memory.screenshot({
+    path: testInfo.outputPath('openviking-search-mobile.png'),
+    animations: 'disabled',
+  })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await searchBox.fill('无关')
+  await searchBox.press('Enter')
+  await expect(results.getByRole('status')).toContainText('未找到')
+  await searchBox.fill('检索失败')
+  await searchBox.press('Enter')
+  await expect(results.getByRole('alert')).toContainText('语义检索失败')
+  await memory.getByRole('button', { name: '清除搜索' }).click()
+  await expect(categories.getByRole('button', { name: 'preferences 2' })).toBeVisible()
+
+  for (const uri of [
+    `${basePath}/memories-other/secret.md`,
+    `${basePath}/memories/%2e%2e/secret.md`,
+    `${basePath}-other/memories/secret.md`,
+  ]) {
+    const rejected = await request.post(`${agentUrl}/memory/read`, { data: { uri } })
+    expect(rejected.status()).toBe(400)
+    expect((await rejected.json()).error).toContain('不在此 Agent 的记忆目录内')
+  }
+  const alias = await request.post('/api/agents', {
+    data: {
+      ...base,
+      name: 'memory-alias',
+      memory: { provider: 'openviking', base_path: `viking://~/peers/${name}/memories` },
+    },
+  })
+  expect(alias.ok()).toBeTruthy()
+  const aliasSearch = await request.post('/api/agents/memory-alias/memory/search', {
+    data: { query: '编辑器' },
+  })
+  expect(aliasSearch.ok()).toBeTruthy()
+  expect((await aliasSearch.json()).hits).toHaveLength(3)
 
   const invalid = await request.put(agentUrl, {
     data: { ...base, name, memory: { provider: 'openviking', base_path: `${basePath}/../other` } },
@@ -88,9 +382,210 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
   expect(invalid.status()).toBe(400)
   expect((await (await request.get(`${agentUrl}/memory`)).json()).entries).toHaveLength(3)
 
+  const shortcutPath = 'preferences/editor/shortcuts.md'
+  const draftResponse = await request.get(`${agentUrl}/memory/file`, {
+    params: { path: shortcutPath },
+  })
+  expect(draftResponse.ok()).toBeTruthy()
+  expect(draftResponse.headers()['cache-control']).toBe('no-store')
+  const staleDraft = await draftResponse.json()
+  expect(staleDraft.content).toBe('保留编辑器快捷键。')
+  const editor = page.getByRole('dialog', { name: '编辑记忆' })
+  const markdown = editor.getByRole('textbox', { name: 'Markdown 正文' })
+  const codeLines = markdown.locator('.cm-line')
+  const sourceMode = editor.getByRole('button', { name: '源码', exact: true })
+  const previewMode = editor.getByRole('button', { name: '预览', exact: true })
+  const renderedMarkdown = editor.getByRole('region', { name: 'Markdown 预览' })
+  async function replaceMarkdown(content: string) {
+    await markdown.press('ControlOrMeta+a')
+    await markdown.press('Backspace')
+    await page.keyboard.insertText(content)
+    await expect(codeLines).toHaveText(content.split('\n'))
+  }
+  async function expectLineSelected(line: Locator, text: string) {
+    await line.click({ clickCount: 3, position: { x: 32, y: 10 } })
+    await expect
+      .poll(() =>
+        line.evaluate((element) => {
+          const selection = element.ownerDocument.getSelection()
+          if (!selection?.rangeCount) return null
+          const range = selection.getRangeAt(0)
+          return {
+            text: selection.toString(),
+            endsOnLine: element.contains(range.endContainer),
+          }
+        }),
+      )
+      .toEqual({ text, endsOnLine: true })
+  }
+  const submit = editor.getByRole('button', { name: '提交', exact: true })
+  const deleteDialog = page.getByRole('dialog', { name: '删除记忆文件？' })
+  await expect(shortcutTitle).toHaveAttribute('aria-expanded', 'false')
+  await shortcutTitle.hover()
+  await editShortcut.click()
+  await expect(codeLines).toHaveText(['保留编辑器快捷键。'])
+  await expectLineSelected(codeLines.first(), '保留编辑器快捷键。')
+  await expect(sourceMode).toHaveAttribute('aria-pressed', 'true')
+  await expect(submit).toBeDisabled()
+  await replaceMarkdown('模拟未落盘')
+  await submit.click()
+  await expect(editor.getByRole('alert')).toContainText('仍返回提交前的正文')
+  await expect(codeLines).toHaveText(['模拟未落盘'])
+  const unchanged = await request.get(`${agentUrl}/memory/file`, { params: { path: shortcutPath } })
+  expect((await unchanged.json()).content).toBe('保留编辑器快捷键。')
+  const updatedMarkdown = [
+    '# 新快捷键',
+    '',
+    '保留两套编辑器快捷键。 **已核对**',
+    '',
+    '- 用 `Ctrl+K` 打开搜索',
+    '- [查看文档](https://example.test/guide)',
+    '',
+    '| 操作 | 快捷键 |',
+    '| --- | --- |',
+    '| 搜索 | Ctrl+K |',
+  ].join('\n')
+  await replaceMarkdown(updatedMarkdown)
+  const lastMarkdownLine = updatedMarkdown.split('\n').at(-1)!
+  await expectLineSelected(codeLines.last(), lastMarkdownLine)
+  await replaceMarkdown(`${updatedMarkdown}\n`)
+  await expectLineSelected(codeLines.nth(-2), lastMarkdownLine)
+  await expectLineSelected(codeLines.first(), '# 新快捷键')
+  await replaceMarkdown(updatedMarkdown)
+  await expect(editor.getByRole('alert')).toHaveCount(0)
+  await expect(markdown.locator('.memory-md-heading').first()).toHaveCSS(
+    'color',
+    'rgb(22, 79, 159)',
+  )
+  await expect(
+    editor.locator('.cm-lineNumbers .cm-gutterElement').filter({ hasText: /^10$/ }),
+  ).toBeVisible()
+  await page.screenshot({
+    path: testInfo.outputPath('openviking-memory-edit-desktop.png'),
+    animations: 'disabled',
+  })
+  await previewMode.click()
+  await expect(previewMode).toHaveAttribute('aria-pressed', 'true')
+  await expect(markdown).toBeHidden()
+  await expect(renderedMarkdown.getByRole('heading', { name: '新快捷键' })).toBeVisible()
+  await expect(renderedMarkdown.locator('strong')).toHaveText('已核对')
+  await expect(renderedMarkdown.getByRole('table')).toContainText('Ctrl+K')
+  await page.screenshot({
+    path: testInfo.outputPath('openviking-memory-preview-desktop.png'),
+    animations: 'disabled',
+  })
+  await sourceMode.click()
+  await expect(codeLines).toHaveText(updatedMarkdown.split('\n'))
+  await submit.click()
+  await expect(editor).toBeHidden()
+  await expect(shortcutTitle).toHaveAttribute('aria-expanded', 'false')
+  await shortcutTitle.click()
+  await expect(records).toContainText('保留两套编辑器快捷键。')
+  const updated = await request.get(`${agentUrl}/memory/file`, { params: { path: shortcutPath } })
+  expect((await updated.json()).content).toBe(updatedMarkdown)
+  const retry = await request.put(`${agentUrl}/memory/file`, {
+    data: { ...staleDraft, content: updatedMarkdown },
+  })
+  expect(retry.ok()).toBeTruthy()
+  expect((await retry.json()).content).toBe(updatedMarkdown)
+  const snapshot = await (await request.get(`${agentUrl}/memory`)).json()
+  expect(snapshot.entries).toContainEqual({
+    path: shortcutPath,
+    content: updatedMarkdown,
+  })
+  const staleWrite = await request.put(`${agentUrl}/memory/file`, {
+    data: { ...staleDraft, content: '# 会覆盖别人的修改' },
+  })
+  expect(staleWrite.status()).toBe(400)
+  expect((await staleWrite.json()).error).toContain('记忆文件已被更新')
+  const delayedSave = '远程已写入，但回读延迟。'
+  await shortcutTitle.hover()
+  await editShortcut.click()
+  await expect(codeLines).toHaveText(updatedMarkdown.split('\n'))
+  await expect(sourceMode).toHaveAttribute('aria-pressed', 'true')
+  await replaceMarkdown(delayedSave)
+  await submit.click()
+  await expect(editor).toBeHidden()
+  await expect(memory.getByText('OpenViking 已保存，预览暂显示刚提交的内容。')).toBeVisible()
+  await expect(records).toContainText(delayedSave)
+  await expect
+    .poll(async () => {
+      const { entries } = await (await request.get(`${agentUrl}/memory`)).json()
+      return entries.find(({ path }: { path: string }) => path === shortcutPath)?.content
+    })
+    .toBe(delayedSave)
+  for (const path of ['preferences/.overview.md', 'folder.md', '../other.md']) {
+    expect((await request.delete(`${agentUrl}/memory/file`, { data: { path } })).status()).toBe(400)
+  }
+
+  await searchBox.fill('编辑器')
+  await searchBox.press('Enter')
+  const mobileInput = await page.context().newCDPSession(page)
+  await mobileInput.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: 'Memory', exact: true }).click()
+  await expect(unsyncedHit).toHaveAttribute('aria-expanded', 'false')
+  await expect(unsyncedActions).toHaveCSS('opacity', '1')
+  await memory.screenshot({
+    path: testInfo.outputPath('memory-file-title-mobile.png'),
+    animations: 'disabled',
+  })
+  await unsyncedActions.getByRole('button', { name: '编辑', exact: true }).click()
+  await expect(codeLines).toHaveText(['尚未同步的远程完整正文。'])
+  await expect(sourceMode).toHaveAttribute('aria-pressed', 'true')
+  await replaceMarkdown('> 更新未同步的远程正文。\n\n- **适用范围** 当前 Agent\n- 关键词 `编辑器`')
+  await page.screenshot({
+    path: testInfo.outputPath('openviking-memory-edit-mobile.png'),
+    animations: 'disabled',
+  })
+  await previewMode.click()
+  await expect(renderedMarkdown.locator('blockquote')).toHaveText('更新未同步的远程正文。')
+  await page.screenshot({
+    path: testInfo.outputPath('openviking-memory-preview-mobile.png'),
+    animations: 'disabled',
+  })
+  await submit.click()
+  await expect(editor).toBeHidden()
+  await expect(results).toContainText('更新未同步的远程正文。')
+  await expect(memory.getByText('正文已保存，搜索索引刷新状态待确认。')).toBeVisible()
+  expect((await (await request.get(`${agentUrl}/memory`)).json()).entries).toHaveLength(3)
+  const updatedResult = results.getByRole('button', { name: 'context-search.md', exact: true })
+  await expect(updatedResult).toHaveAttribute('aria-expanded', 'false')
+  const deleteResult = results
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('button', { name: 'context-search.md', exact: true }) })
+    .getByRole('button', { name: '删除', exact: true })
+  await deleteResult.click()
+  await deleteDialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(updatedResult).toBeVisible()
+  await deleteResult.click()
+  await deleteDialog.getByRole('button', { name: '确认删除' }).click()
+  await expect(deleteDialog).toBeHidden()
+  await expect(results.getByRole('listitem')).toHaveCount(2)
+  await expect(memory.getByText('记忆文件已删除。')).toBeVisible()
+  expect(
+    (
+      await request.post(`${agentUrl}/memory/read`, {
+        data: { path: 'experiences/context-search.md' },
+      })
+    ).status(),
+  ).toBe(400)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await mobileInput.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+  await mobileInput.detach()
+  await memory.getByRole('button', { name: '清除搜索' }).click()
+  await shortcutTitle.click()
+  await expect(shortcutTitle).toHaveAttribute('aria-expanded', 'false')
+  await shortcutTitle.hover()
+  await shortcutActions.getByRole('button', { name: '删除', exact: true }).click()
+  await deleteDialog.getByRole('button', { name: '确认删除' }).click()
+  await expect(deleteDialog).toBeHidden()
+  await expect(records.getByRole('button', { name: 'shortcuts.md' })).toHaveCount(0)
+  expect((await (await request.get(`${agentUrl}/memory`)).json()).entries).toHaveLength(2)
+
   await page.reload()
   await page.getByRole('button', { name: `与${name}对话` }).click()
-  await expect(categories.getByRole('button', { name: 'preferences 2' })).toBeVisible()
+  await expect(categories.getByRole('button', { name: 'preferences 1' })).toBeVisible()
   await openMemorySettings()
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(dialog.getByText('最近同步')).toBeVisible()
@@ -111,6 +606,7 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
   await page.getByRole('button', { name: 'Memory', exact: true }).click()
   await expect(categories.getByRole('button', { name: /^项目/ })).toBeVisible()
   await expect(categories.getByRole('button', { name: /^preferences/ })).toHaveCount(0)
+  await expect(searchBox).toHaveCount(0)
 })
 
 test('Agent Memory draws expandable branches for its own activity on desktop and mobile', async ({
@@ -167,44 +663,7 @@ test('Agent Memory draws expandable branches for its own activity on desktop and
 
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
-  await page.addInitScript(() => {
-    const { clearRect, lineTo } = CanvasRenderingContext2D.prototype
-    CanvasRenderingContext2D.prototype.clearRect = function (
-      ...args: Parameters<typeof clearRect>
-    ) {
-      const canvas = this.canvas as MemoryCanvas
-      if (canvas.closest('.memory-canvas-host')) {
-        canvas.drawnLabels?.clear()
-        canvas.drawnLinks = 0
-      }
-      clearRect.apply(this, args)
-    }
-    CanvasRenderingContext2D.prototype.lineTo = function (...args: Parameters<typeof lineTo>) {
-      const canvas = this.canvas as MemoryCanvas
-      if (canvas.drawnLinks !== undefined) canvas.drawnLinks++
-      lineTo.apply(this, args)
-    }
-    const fillText = CanvasRenderingContext2D.prototype.fillText
-    CanvasRenderingContext2D.prototype.fillText = function (
-      this: CanvasRenderingContext2D,
-      ...args: Parameters<typeof fillText>
-    ) {
-      const canvas = this.canvas as MemoryCanvas
-      if (canvas.closest('.memory-canvas-host')) {
-        const [label, x, y] = args
-        const transform = this.getTransform()
-        const point = transform.transformPoint({ x, y })
-        const labels = (canvas.drawnLabels ??= new Map())
-        labels.set(label, {
-          x: (point.x * canvas.clientWidth) / canvas.width,
-          y: (point.y * canvas.clientHeight) / canvas.height,
-          font: this.font,
-          scale: (transform.a * canvas.clientWidth) / canvas.width,
-        })
-      }
-      fillText.apply(this, args)
-    }
-  })
+  await captureGraphLabels(page)
   await page.goto('/')
   await page.getByRole('button', { name: '与pi对话', exact: true }).click()
   const memory = page.getByRole('region', { name: 'Memory 栏' })

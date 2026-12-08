@@ -6,6 +6,7 @@ pub mod daemon;
 pub mod execution;
 mod knowledge;
 pub mod local;
+mod openviking;
 pub mod store;
 pub mod web;
 pub mod workflow;

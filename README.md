@@ -193,41 +193,23 @@ npm run test:e2e --prefix console
 
 集成测试使用确定性的 Pi/Codex 子进程和 A2A HTTP 服务，验证协议、续聊、审批、取消、持久化、配置编辑和来源校验，不调用付费模型。
 
-### 本地项目知识库
+### Agent 记忆
 
-知识原文保存在 `reind.sqlite`，可通过本地 API 添加、编辑和删除。OpenViking 运行在 Docker
-并保存可重建的检索索引。本地任务会在索引就绪后检索当前项目和需求的知识。
+在 **系统设置 → 记忆** 中配置远程 OpenViking 的 API URL 和 API Key，并测试连接。共享配置保存在 `~/.reind/memory.json`。使用 `REIND_HOME` 时保存到该目录下的 `memory.json`。页面只显示已保存密钥的部分字符。
 
-先用已安装 PyTorch 和 Transformers 的 Python 3.10+ 环境运行两份本地权重
-（建议 PyTorch 2.6+、Transformers 4.51.3+）。模型目录默认为 `~/model`。
-Apple Silicon 默认通过 MPS 推理，也可指定 `--device cpu`。
+在 **Agent 设置 → 记忆 → OpenViking 托管** 中填写记忆基础路径并保存。点击 **同步记忆** 后，可以在聊天右栏查看图谱。reind 直接调用远程 OpenViking HTTP API。
 
-```bash
-python scripts/memory/qwen_server.py --models ~/model
-```
+旧的 `~/.reind/openviking/` 保存的是早期本地部署数据，可独立备份或清理。
 
-在另一个终端启动 Docker Desktop 后执行：
+### 项目知识库
+
+知识原文保存在 `reind.sqlite`，可通过本地 API 添加、编辑和删除。若需启用检索，在 reind 根目录的 `knowledge.json` 中单独配置索引服务的 `url` 和 `api_key`，然后启动或重启 reind。可选的 `rerank_url` 指向本地重排服务。Agent 记忆连接和项目索引分别授权。
 
 ```bash
-python3 scripts/memory/setup.py
-cargo build --bins
-./run.sh
-```
-
-OpenViking 默认监听 `127.0.0.1:1933`，Docker 内通过
-`host.docker.internal:1934` 调用 embedding。Rein 用本机 reranker 对召回的正文重新排序。
-部署配置、访问密钥和索引位于
-`${REIND_HOME:-$HOME/.reind}/openviking/`。如果 reind 先于配置启动，重启 reind 后即可启用检索。
-用 `python3 scripts/memory/setup.py stop` 停止索引服务，原文及索引数据保留。
-首版向量索引和重排无需 LLM。如果启用需要 LLM 的 OpenViking 功能，可用
-`python3 scripts/memory/setup.py --pi-llm ~/.pi/agent` 读取 Pi 的默认模型配置。
-这类功能可能把处理文本发送到该模型服务。
-
-```bash
-# 连到正在运行的 OpenViking，通过测试 Agent 验证索引、作用域和任务提示词。
-REIN_TEST_OPENVIKING_CONFIG="${REIND_HOME:-$HOME/.reind}/openviking/client.json" \
+# 使用专用 OpenViking 和 Qwen 测试服务验证索引、作用域和任务提示词。
+REIN_TEST_OPENVIKING_CONFIG="/path/to/test-knowledge.json" \
   cargo test --test cli knowledge_openviking_recall_reaches_native_task -- --ignored
 
-# 替换或清空索引数据后，让 reind 从 SQLite 重建。
+# 替换索引后，从 SQLite 重建。
 curl -fsS -X POST http://127.0.0.1:8920/api/knowledge/rebuild
 ```

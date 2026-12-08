@@ -3,7 +3,7 @@
 #[path = "web_knowledge.rs"]
 mod knowledge;
 use crate::{
-    agents::{AgentConfig, AgentType, Permissions},
+    agents::{AgentConfig, AgentType, Permissions, memory},
     local::{LocalRuntime, Project},
 };
 use anyhow::{Context, Result, ensure};
@@ -102,7 +102,25 @@ pub fn router(
         .route("/api/agents/{name}/history", get(history))
         .route("/api/agents/{name}/memory", get(agent_memory))
         .route("/api/agents/{name}/memory/sync", post(sync_agent_memory))
-        .route("/api/openviking/health", get(openviking_health))
+        .route(
+            "/api/agents/{name}/memory/search",
+            post(search_agent_memory),
+        )
+        .route("/api/agents/{name}/memory/read", post(read_agent_memory))
+        .route(
+            "/api/agents/{name}/memory/file",
+            get(read_agent_memory_file)
+                .put(write_agent_memory)
+                .delete(delete_agent_memory),
+        )
+        .route(
+            "/api/openviking/settings",
+            get(openviking_settings).put(save_openviking_settings),
+        )
+        .route(
+            "/api/openviking/health",
+            get(openviking_health).post(test_openviking_connection),
+        )
         .route("/api/agents/{name}/events", get(events))
         .route("/api/events", get(state_events))
         .route("/api/runs", post(create_run))
@@ -697,13 +715,75 @@ async fn agent_memory(State(s): State<WebState>, Path(name): Path<String>) -> Ap
             .context("decode Agent memory knowledge references")?,
     })))
 }
-async fn openviking_health() -> ApiResult {
-    crate::agents::memory::health().await?;
+async fn openviking_settings(State(s): State<WebState>) -> ApiResult {
+    Ok(Json(memory::connection_settings(&s.local.directory)?))
+}
+async fn save_openviking_settings(
+    State(s): State<WebState>,
+    Json(edit): Json<memory::ConnectionEdit>,
+) -> ApiResult {
+    Ok(Json(s.local.save_memory_connection(edit).await?))
+}
+async fn openviking_health(State(s): State<WebState>) -> ApiResult {
+    memory::health(&s.local.directory).await?;
     Ok(Json(json!({"healthy":true})))
+}
+async fn test_openviking_connection(
+    State(s): State<WebState>,
+    Json(edit): Json<memory::ConnectionEdit>,
+) -> Result<(StatusCode, Json<memory::ConnectionTest>), ApiError> {
+    let result = memory::test_connection(&s.local.directory, Some(edit)).await?;
+    let status = if result.error.is_some() {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(result)))
 }
 async fn sync_agent_memory(State(s): State<WebState>, Path(name): Path<String>) -> ApiResult {
     let config = s.local.sync_agent_memory(&name).await?;
     Ok(Json(json!({"memory":config.memory})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemorySearch {
+    query: String,
+}
+async fn search_agent_memory(
+    State(s): State<WebState>,
+    Path(name): Path<String>,
+    Json(body): Json<MemorySearch>,
+) -> Result<Json<memory::SearchResult>, ApiError> {
+    Ok(Json(s.local.search_agent_memory(&name, &body.query).await?))
+}
+async fn read_agent_memory(
+    State(s): State<WebState>,
+    Path(name): Path<String>,
+    Json(target): Json<memory::MemoryTarget>,
+) -> Result<Json<memory::MemoryContent>, ApiError> {
+    Ok(Json(s.local.read_agent_memory(&name, &target).await?))
+}
+async fn read_agent_memory_file(
+    State(s): State<WebState>,
+    Path(name): Path<String>,
+    Query(target): Query<memory::MemoryTarget>,
+) -> Result<impl IntoResponse, ApiError> {
+    let file = s.local.read_agent_memory_file(&name, &target).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(file)))
+}
+async fn write_agent_memory(
+    State(s): State<WebState>,
+    Path(name): Path<String>,
+    Json(edit): Json<memory::FileEdit>,
+) -> Result<Json<memory::FileChange>, ApiError> {
+    Ok(Json(s.local.write_agent_memory(&name, edit).await?))
+}
+async fn delete_agent_memory(
+    State(s): State<WebState>,
+    Path(name): Path<String>,
+    Json(target): Json<memory::MemoryTarget>,
+) -> Result<Json<memory::FileChange>, ApiError> {
+    Ok(Json(s.local.delete_agent_memory(&name, &target).await?))
 }
 #[derive(Deserialize)]
 struct CreateRun {

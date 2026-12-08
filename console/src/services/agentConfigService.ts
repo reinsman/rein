@@ -28,9 +28,6 @@ export const codexPermissionDescriptions: Record<AgentPermissions, string> = {
 }
 
 export const agentConfigService = {
-  openVikingHealth(signal: AbortSignal) {
-    return request<{ healthy: true }>('/api/openviking/health', { signal })
-  },
   typeDefaults(provider: Agent['provider'], signal: AbortSignal) {
     return request<TypeDefaults>(`/api/agent-types/${provider}/defaults`, { signal })
   },

@@ -1,15 +1,21 @@
 use super::{AgentConfig, AgentFiles, read_json, write_json};
-use anyhow::{Context, Result, anyhow, ensure};
+use crate::openviking::base_url;
+use anyhow::{Context, Result, ensure};
+use reqwest::{Client, RequestBuilder, Response, StatusCode, Url, header, redirect};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
-    env, fs,
+    collections::HashSet,
+    fs,
     io::ErrorKind,
-    path::PathBuf,
-    process::{Output, Stdio},
+    path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::{process::Command, task::JoinSet, time::timeout};
+use tokio::{
+    task::JoinSet,
+    time::{sleep, timeout},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "provider", rename_all = "snake_case", deny_unknown_fields)]
@@ -156,67 +162,344 @@ impl AgentFiles {
         self.remove_memory_snapshot(&config.name, previous.as_ref());
         Ok(config)
     }
+
+    pub(crate) fn update_memory_snapshot(
+        &self,
+        config: &AgentConfig,
+        change: &FileChange,
+    ) -> Result<()> {
+        let Some(MemoryConfig::Openviking {
+            base_path,
+            last_synced_at: Some(timestamp),
+        }) = &config.memory
+        else {
+            return Ok(());
+        };
+        let Some(mut entries) = self.memory_snapshot(config)? else {
+            return Ok(());
+        };
+        let Some(index) = entries
+            .iter()
+            .position(|entry| entry.path == change.path && entry.content.is_some())
+        else {
+            return Ok(());
+        };
+        if change.removed {
+            entries.remove(index);
+        } else if let Some(content) = &change.content {
+            entries[index].content = Some(content.clone());
+        } else {
+            return Ok(());
+        }
+        write_json(
+            &self.memory_snapshot_path(&config.name, *timestamp),
+            &MemorySnapshot {
+                base_path: base_path.clone(),
+                entries,
+            },
+        )
+    }
 }
 
-async fn run_ov(args: &[&str]) -> Result<Output> {
-    timeout(
-        Duration::from_secs(8),
-        Command::new("ov")
-            .args(args)
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .context("OpenViking CLI 响应超时")?
-    .map_err(|error| match error.kind() {
-        ErrorKind::NotFound => anyhow!("reind 的 PATH 中找不到 OpenViking CLI（ov）"),
-        _ => anyhow!("无法运行 OpenViking CLI：{error}"),
+#[derive(Deserialize, Serialize, Default)]
+struct ApiConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root_api_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
+    #[serde(alias = "agent_id", skip_serializing_if = "Option::is_none")]
+    actor_peer_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConnectionEdit {
+    url: String,
+    api_key: Option<String>,
+}
+
+const SETTINGS: &str = "memory.json";
+
+fn connection(directory: &Path) -> Result<ApiConfig> {
+    let path = directory.join(SETTINGS);
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .with_context(|| format!("无法读取 OpenViking 连接配置 {}", path.display())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(ApiConfig::default()),
+        Err(error) => Err(error).with_context(|| format!("无法读取 {}", path.display())),
+    }
+}
+
+impl ApiConfig {
+    fn url(&self) -> &str {
+        self.url
+            .as_deref()
+            .unwrap_or_default()
+            .trim_end_matches('/')
+    }
+
+    fn public_value(&self) -> Value {
+        let key_hint = self
+            .api_key
+            .as_ref()
+            .or(self.root_api_key.as_ref())
+            .filter(|key| !key.is_empty())
+            .map(|key| {
+                let count = (key.chars().count() / 2).min(4);
+                let suffix = key
+                    .char_indices()
+                    .rev()
+                    .nth(count)
+                    .map_or("", |(index, ch)| &key[index + ch.len_utf8()..]);
+                format!("••••{suffix}")
+            });
+        json!({ "url": self.url(), "api_key_hint": key_hint })
+    }
+}
+
+fn edited_connection(directory: &Path, edit: ConnectionEdit) -> Result<ApiConfig> {
+    let url = edit.url.trim().trim_end_matches('/');
+    base_url(url)?;
+    let mut config = connection(directory)?;
+    if url != config.url() {
+        config = ApiConfig::default();
+    }
+    config.url = Some(url.into());
+    if let Some(key) = edit.api_key {
+        let key = key.trim();
+        if !key.is_empty() {
+            header::HeaderValue::from_str(key).context("OpenViking API Key 格式无效")?;
+        }
+        config.api_key = (!key.is_empty()).then(|| key.to_owned());
+        config.root_api_key = None;
+    }
+    Ok(config)
+}
+
+pub(crate) fn connection_settings(directory: &Path) -> Result<Value> {
+    let config = connection(directory)?;
+    if !config.url().is_empty() {
+        base_url(config.url())?;
+    }
+    Ok(config.public_value())
+}
+
+pub(crate) fn save_connection_settings(directory: &Path, edit: ConnectionEdit) -> Result<Value> {
+    let config = edited_connection(directory, edit)?;
+    write_json(&directory.join(SETTINGS), &config)?;
+    Ok(config.public_value())
+}
+
+#[derive(Clone)]
+struct Api {
+    http: Client,
+    url: Url,
+}
+
+impl Api {
+    fn open(config: ApiConfig) -> Result<Self> {
+        ensure!(
+            !config.url().is_empty(),
+            "请先在系统设置 → 记忆中配置 OpenViking API URL"
+        );
+        let url = base_url(config.url())?;
+        let mut headers = header::HeaderMap::new();
+        for (name, value) in [
+            ("x-api-key", config.api_key.or(config.root_api_key)),
+            ("x-openviking-account", config.account),
+            ("x-openviking-user", config.user),
+            ("x-openviking-actor-peer", config.actor_peer_id),
+        ] {
+            if let Some(value) = value.filter(|value| !value.is_empty()) {
+                let mut value = header::HeaderValue::from_str(&value)
+                    .with_context(|| format!("OpenViking 连接配置中的 {name} 格式无效"))?;
+                value.set_sensitive(true);
+                headers.insert(name, value);
+            }
+        }
+        let http = Client::builder()
+            .redirect(redirect::Policy::none())
+            .default_headers(headers)
+            .timeout(Duration::from_secs(8))
+            .build()?;
+        Ok(Self { http, url })
+    }
+
+    fn request_url(&self, path: &str, query: &[(&str, &str)]) -> Result<Url> {
+        let mut url = self.url.join(path)?;
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query.iter().copied());
+        }
+        Ok(url)
+    }
+
+    async fn request(request: RequestBuilder) -> Result<Response> {
+        request
+            .send()
+            .await
+            .map_err(|error| error.without_url())
+            .context("无法连接 OpenViking API")
+    }
+
+    async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
+        let response = Self::request(self.http.get(self.request_url(path, query)?)).await?;
+        Self::decode(response).await
+    }
+
+    async fn decode(response: Response) -> Result<Value> {
+        check_http_status(response.status())?;
+        let value: Value = response
+            .json()
+            .await
+            .map_err(|error| error.without_url())
+            .context("OpenViking API 未返回有效 JSON")?;
+        ensure!(value["status"] == "ok", "OpenViking API 返回错误");
+        Ok(value)
+    }
+
+    async fn probe(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        verify: impl FnOnce(&Value) -> Result<()>,
+        api_key: Option<&str>,
+    ) -> Result<ConnectionCheck> {
+        let url = self.request_url(path, query)?;
+        let mut check = ConnectionCheck {
+            request: format!("GET {url}"),
+            http_status: None,
+            output: String::new(),
+            error: None,
+        };
+        let result = async {
+            let mut response = Self::request(self.http.get(url)).await?;
+            let status = response.status();
+            check.http_status = Some(status.as_u16());
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.context("无法读取 OpenViking 响应")?
+            {
+                ensure!(
+                    body.len() + chunk.len() <= 16 * 1024,
+                    "OpenViking 响应正文超过 16 KB"
+                );
+                body.extend_from_slice(&chunk);
+            }
+            let json = serde_json::from_slice::<Value>(&body);
+            check.output = match &json {
+                Ok(value) => serde_json::to_string_pretty(value)?,
+                Err(_) => String::from_utf8_lossy(&body).into_owned(),
+            };
+            if let Some(key) = api_key.filter(|key| !key.is_empty()) {
+                let escaped = serde_json::to_string(key)?;
+                check.output = check
+                    .output
+                    .replace(&escaped[1..escaped.len() - 1], "[已隐藏]")
+                    .replace(key, "[已隐藏]");
+            }
+            check_http_status(status)?;
+            let value = json.context("OpenViking API 未返回有效 JSON")?;
+            ensure!(value["status"] == "ok", "OpenViking API 返回错误");
+            verify(&value)
+        }
+        .await;
+        check.error = result.err().map(|error| format!("{error:#}"));
+        Ok(check)
+    }
+}
+
+fn check_http_status(status: StatusCode) -> Result<()> {
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        anyhow::bail!("OpenViking API 拒绝访问，请检查 API Key 和目录权限");
+    }
+    if status == StatusCode::NOT_FOUND {
+        anyhow::bail!("OpenViking API 路径或记忆记录不存在");
+    }
+    ensure!(
+        status.is_success(),
+        "OpenViking API 请求失败（HTTP {status}）"
+    );
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct ConnectionCheck {
+    request: String,
+    http_status: Option<u16>,
+    output: String,
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ConnectionTest {
+    healthy: bool,
+    checks: Vec<ConnectionCheck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
+}
+
+pub(crate) async fn test_connection(
+    directory: &Path,
+    edit: Option<ConnectionEdit>,
+) -> Result<ConnectionTest> {
+    let config = match edit {
+        Some(edit) => edited_connection(directory, edit)?,
+        None => connection(directory)?,
+    };
+    let api_key = config
+        .api_key
+        .clone()
+        .or_else(|| config.root_api_key.clone());
+    let api = Api::open(config)?;
+    let health = api
+        .probe(
+            "health",
+            &[],
+            |value| {
+                ensure!(value["healthy"] == true, "OpenViking 服务未通过健康检查");
+                Ok(())
+            },
+            api_key.as_deref(),
+        )
+        .await?;
+    let reachable = health.error.is_none();
+    let mut checks = vec![health];
+    if reachable {
+        // /health can succeed without authenticating the caller.
+        checks.push(
+            api.probe(
+                "api/v1/fs/ls",
+                &[("uri", "viking://"), ("limit", "1"), ("node_limit", "1")],
+                |value| {
+                    ensure!(
+                        value["result"].is_array(),
+                        "OpenViking API 未返回有效目录列表"
+                    );
+                    Ok(())
+                },
+                api_key.as_deref(),
+            )
+            .await?,
+        );
+    }
+    let error = checks.iter().find_map(|check| check.error.clone());
+    Ok(ConnectionTest {
+        healthy: error.is_none(),
+        checks,
+        error,
     })
 }
 
-async fn ov_json(args: &[&str]) -> Result<Value> {
-    let output = run_ov(args).await?;
-    let stdout = std::str::from_utf8(&output.stdout).context("OpenViking 返回了无效字符")?;
-    let json = stdout
-        .trim_start()
-        .strip_prefix("cmd: ")
-        .and_then(|echo| echo.split_once('\n').map(|(_, body)| body))
-        .unwrap_or(stdout);
-    let value: Value = serde_json::from_str(json).context("OpenViking 未返回有效 JSON")?;
-    if !output.status.success() || value["ok"] == false || value["status"] == "error" {
-        match value["error"]["code"].as_str() {
-            Some("NOT_FOUND") => anyhow::bail!("OpenViking 目录或记录不存在"),
-            Some("PERMISSION_DENIED" | "UNAUTHENTICATED") => {
-                anyhow::bail!("OpenViking 配置的账户无法访问该目录或记录")
-            }
-            _ => anyhow::bail!("OpenViking 命令失败，请检查服务及客户端配置"),
-        }
+pub(crate) async fn health(directory: &Path) -> Result<()> {
+    let result = test_connection(directory, None).await?;
+    if let Some(error) = result.error {
+        anyhow::bail!("{error}");
     }
-    Ok(value)
-}
-
-pub(crate) async fn health() -> Result<()> {
-    ensure!(
-        run_ov(&["--version"]).await?.status.success(),
-        "OpenViking CLI 无法运行"
-    );
-    let config = env::var_os("OPENVIKING_CLI_CONFIG_FILE")
-        .map(PathBuf::from)
-        .or_else(|| {
-            env::var_os("HOME").map(|home| PathBuf::from(home).join(".openviking/ovcli.conf"))
-        });
-    ensure!(
-        config.is_some_and(|path| path.is_file()),
-        "找不到 OpenViking 客户端配置（~/.openviking/ovcli.conf 或 OPENVIKING_CLI_CONFIG_FILE）"
-    );
-    let response = ov_json(&["health", "-o", "json"])
-        .await
-        .context("ov health 检查失败")?;
-    ensure!(
-        response.get("result").unwrap_or(&response)["healthy"] == true,
-        "OpenViking 服务未通过健康检查"
-    );
     Ok(())
 }
 
@@ -228,35 +511,489 @@ struct Listing {
     is_dir: bool,
 }
 
-pub(crate) async fn sync(base_path: &str) -> Result<Vec<MemoryEntry>> {
-    health().await?;
-    let directory = if base_path.ends_with("/memories") {
+fn memory_directory(base_path: &str) -> String {
+    if base_path.ends_with("/memories") {
         base_path.to_owned()
     } else {
         format!("{base_path}/memories")
+    }
+}
+
+fn peer_in_directory(directory: &str) -> Option<&str> {
+    let segments: Vec<_> = directory.strip_prefix("viking://")?.split('/').collect();
+    match segments.as_slice() {
+        ["user", _, "peers", peer, _, ..] | ["~", "peers", peer, _, ..] => Some(peer),
+        _ => None,
+    }
+}
+
+async fn scoped_api(runtime: &Path, base_path: &str) -> Result<(Api, String, bool)> {
+    let mut directory = memory_directory(base_path);
+    validate_base_path(&directory)?;
+    let mut config = connection(runtime)?;
+    let peer = peer_in_directory(&directory);
+    if let Some(peer) = peer {
+        config.actor_peer_id = Some(peer.to_owned());
+    }
+    let peer_scoped = peer.is_some();
+    let api = Api::open(config)?;
+    if directory.starts_with("viking://~/") {
+        let stat = api.get("api/v1/fs/stat", &[("uri", &directory)]).await?;
+        directory = stat["result"]["uri"]
+            .as_str()
+            .filter(|uri| stat["result"]["isDir"] == true && uri.starts_with("viking://user/"))
+            .context("OpenViking 未返回有效的记忆目录")?
+            .to_owned();
+        validate_base_path(&directory)?;
+    }
+    Ok((api, directory, peer_scoped))
+}
+
+fn relative_memory_path<'a>(directory: &str, uri: &'a str) -> Option<&'a str> {
+    validate_base_path(uri).ok()?;
+    if uri == directory {
+        return Some("");
+    }
+    uri.strip_prefix(directory)?.strip_prefix('/')
+}
+
+#[derive(Deserialize)]
+struct ContextEntry {
+    uri: String,
+    category: Option<String>,
+    text: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SearchHit {
+    uri: String,
+    path: String,
+    category: Option<String>,
+    text: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct SearchResult {
+    hits: Vec<SearchHit>,
+    partial: bool,
+}
+
+pub(crate) async fn search(runtime: &Path, base_path: &str, query: &str) -> Result<SearchResult> {
+    let query = query.trim();
+    ensure!(
+        !query.is_empty() && query.chars().count() <= 500,
+        "请输入 1–500 个字符的搜索词"
+    );
+    let (api, directory, peer_scoped) = scoped_api(runtime, base_path).await?;
+    let request = api
+        .http
+        .post(api.request_url("api/v1/search/search", &[])?)
+        .json(&json!({
+            "query": query,
+            "mode": "context",
+            "context_type": "memory",
+            "peer_scope": if peer_scoped { "actor" } else { "all" },
+            "filter": { "op": "must", "field": "uri", "conds": [&directory], "para": "-d=-1" },
+            "limit": 10,
+            "max_tokens": 1600,
+            "detail": "abstract",
+            "rewrite": false
+        }));
+    let mut response = Api::decode(Api::request(request).await?).await?;
+    let result = &mut response["result"];
+    let entries: Vec<ContextEntry> = serde_json::from_value(result["entries"].take())
+        .context("OpenViking 未返回有效的语义搜索结果")?;
+    let partial = match &result["stats"]["retrieval_errors"] {
+        Value::Array(errors) => !errors.is_empty(),
+        Value::Object(errors) => !errors.is_empty(),
+        Value::Null | Value::Bool(false) => false,
+        _ => true,
     };
+    let mut seen = HashSet::new();
+    let hits: Vec<_> = entries
+        .into_iter()
+        .filter_map(|entry| {
+            let uri = entry.uri.trim_end_matches('/');
+            let path = relative_memory_path(&directory, uri)?;
+            if !seen.insert(uri.to_owned()) {
+                return None;
+            }
+            let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let path = match name {
+                ".abstract.md" | ".overview.md" => parent,
+                _ => path,
+            };
+            Some(SearchHit {
+                uri: uri.into(),
+                path: path.into(),
+                category: entry.category,
+                text: entry.text,
+            })
+        })
+        .collect();
+    ensure!(
+        !partial || !hits.is_empty(),
+        "OpenViking 语义检索失败，请重试"
+    );
+    Ok(SearchResult { hits, partial })
+}
+
+#[derive(Serialize)]
+pub(crate) struct MemoryContent {
+    content: String,
+    summary: bool,
+    editable: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MemoryTarget {
+    uri: Option<String>,
+    path: Option<String>,
+}
+
+impl MemoryTarget {
+    fn resolve(&self, directory: &str) -> Result<String> {
+        let uri = match (&self.uri, &self.path) {
+            (Some(uri), None) => uri.clone(),
+            (None, Some(path)) => format!("{directory}/{path}"),
+            _ => anyhow::bail!("请指定一条记忆路径"),
+        };
+        ensure!(
+            relative_memory_path(directory, &uri).is_some(),
+            "记忆 URI 不在此 Agent 的记忆目录内"
+        );
+        Ok(uri)
+    }
+}
+
+async fn memory_stat(api: &Api, uri: &str) -> Result<Option<(bool, bool)>> {
+    let url = api.request_url("api/v1/fs/stat", &[("uri", uri)])?;
+    let response = Api::request(api.http.get(url)).await?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let stat = Api::decode(response).await?;
+    ensure!(
+        stat["result"]["uri"].as_str() == Some(uri),
+        "OpenViking 返回了不同的记忆 URI"
+    );
+    let is_dir = stat["result"]["isDir"]
+        .as_bool()
+        .context("OpenViking 未返回记忆记录的类型")?;
+    let writable = stat["result"]["access"]
+        .as_str()
+        .is_none_or(|access| matches!(access, "write" | "manage"));
+    Ok(Some((is_dir, writable)))
+}
+
+fn markdown_file(uri: &str) -> bool {
+    let name = uri.rsplit('/').next().unwrap_or_default();
+    !name.starts_with('.')
+        && name
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("md"))
+}
+
+async fn file_text(api: &Api, uri: &str, raw: bool) -> Result<String> {
+    // A positive limit keeps the sanitized read without evaluating live context tools.
+    let url = api.request_url(
+        "api/v1/content/read",
+        &[
+            ("uri", uri),
+            ("limit", &i32::MAX.to_string()),
+            ("raw", if raw { "true" } else { "false" }),
+        ],
+    )?;
+    let request = api.http.get(url).header(header::CACHE_CONTROL, "no-cache");
+    let response = Api::decode(Api::request(request).await?).await?;
+    content_result(response)
+}
+
+fn content_result(mut response: Value) -> Result<String> {
+    serde_json::from_value(response["result"].take()).context("OpenViking 未返回记忆内容")
+}
+
+pub(crate) async fn read(
+    runtime: &Path,
+    base_path: &str,
+    target: &MemoryTarget,
+) -> Result<MemoryContent> {
+    let (api, directory, _) = scoped_api(runtime, base_path).await?;
+    let uri = target.resolve(&directory)?;
+    let (is_dir, writable) = memory_stat(&api, &uri)
+        .await?
+        .context("此记忆记录已不存在")?;
+    let response = if is_dir {
+        let request = api
+            .http
+            .get(api.request_url("api/v1/content/overview", &[("uri", &uri)])?);
+        let response = Api::request(request).await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            api.get("api/v1/content/abstract", &[("uri", &uri)]).await?
+        } else {
+            Api::decode(response).await?
+        }
+    } else {
+        return Ok(MemoryContent {
+            content: file_text(&api, &uri, false).await?,
+            summary: uri.ends_with("/.abstract.md") || uri.ends_with("/.overview.md"),
+            editable: writable && markdown_file(&uri),
+        });
+    };
+    Ok(MemoryContent {
+        content: content_result(response)?,
+        summary: true,
+        editable: false,
+    })
+}
+
+async fn markdown_target(
+    runtime: &Path,
+    base_path: &str,
+    target: &MemoryTarget,
+) -> Result<(Api, String, String, bool)> {
+    let (api, directory, _) = scoped_api(runtime, base_path).await?;
+    let uri = target.resolve(&directory)?;
+    let path = relative_memory_path(&directory, &uri).context("记忆路径无效")?;
+    ensure!(
+        !path.is_empty() && markdown_file(path),
+        "请选择普通 Markdown 记忆文件"
+    );
+    let stat = memory_stat(&api, &uri).await?;
+    if let Some((is_dir, writable)) = stat {
+        ensure!(!is_dir, "请选择普通 Markdown 记忆文件");
+        ensure!(writable, "此记忆文件没有写入权限");
+    }
+    Ok((api, path.to_owned(), uri, stat.is_some()))
+}
+
+fn markdown_body(raw: &str) -> &str {
+    let footer = raw.rsplit_once("\n<!-- MEMORY_FIELDS").or_else(|| {
+        raw.strip_prefix("<!-- MEMORY_FIELDS")
+            .map(|fields| ("", fields))
+    });
+    if let Some((body, fields)) = footer
+        && let Some(json) = fields.trim_end().strip_suffix("-->")
+        && serde_json::from_str::<serde_json::Map<String, Value>>(json.trim()).is_ok()
+    {
+        return body.trim_end_matches(['\r', '\n']);
+    }
+    raw
+}
+
+fn revision(raw: &str) -> String {
+    format!("{:x}", Sha256::digest(raw.as_bytes()))
+}
+
+fn same_markdown(raw: &str, submitted: &str) -> bool {
+    markdown_body(raw)
+        .trim_end()
+        .lines()
+        .eq(submitted.trim_end().lines())
+}
+
+async fn confirm_memory_write(api: &Api, uri: &str, old: &str, submitted: &str) -> Result<()> {
+    // A read can briefly return the old body after OpenViking acknowledges the write.
+    let mut readback = file_text(api, uri, true).await;
+    for delay in [150, 350, 750, 1500] {
+        if readback
+            .as_ref()
+            .is_ok_and(|raw| same_markdown(raw, submitted))
+        {
+            return Ok(());
+        }
+        sleep(Duration::from_millis(delay)).await;
+        readback = file_text(api, uri, true).await;
+    }
+    let raw = readback.context("无法回读远程记忆")?;
+    if same_markdown(&raw, submitted) {
+        return Ok(());
+    }
+    if same_markdown(&raw, markdown_body(old)) {
+        anyhow::bail!("OpenViking 仍返回提交前的正文，已保留草稿，可重试确认");
+    }
+    anyhow::bail!("OpenViking 回读的新版正文与草稿不同，请核对远程文件");
+}
+
+#[derive(Serialize)]
+pub(crate) struct MarkdownFile {
+    content: String,
+    revision: String,
+    uri: String,
+}
+
+pub(crate) async fn read_file(
+    runtime: &Path,
+    base_path: &str,
+    target: &MemoryTarget,
+) -> Result<MarkdownFile> {
+    let (api, _, uri, exists) = markdown_target(runtime, base_path, target).await?;
+    ensure!(exists, "此记忆文件已不存在");
+    let raw = file_text(&api, &uri, true).await?;
+    Ok(MarkdownFile {
+        content: markdown_body(&raw).to_owned(),
+        revision: revision(&raw),
+        uri,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FileEdit {
+    uri: String,
+    content: String,
+    revision: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct FileChange {
+    pub(crate) path: String,
+    pub(crate) content: Option<String>,
+    pub(crate) removed: bool,
+    pub(crate) warning: Option<String>,
+}
+
+pub(crate) async fn write(runtime: &Path, base_path: &str, edit: &FileEdit) -> Result<FileChange> {
+    let target = MemoryTarget {
+        uri: Some(edit.uri.clone()),
+        path: None,
+    };
+    let (api, path, uri, exists) = markdown_target(runtime, base_path, &target).await?;
+    ensure!(exists, "此记忆文件已不存在");
+    let raw = file_text(&api, &uri, true).await?;
+    let index_pending = if same_markdown(&raw, &edit.content) {
+        // The previous request may already have persisted this exact draft.
+        true
+    } else {
+        ensure!(
+            revision(&raw) == edit.revision,
+            "记忆文件已被更新，请复制草稿后重新打开编辑"
+        );
+        let request = api
+            .http
+            .post(api.request_url("api/v1/content/write", &[])?)
+            .timeout(Duration::from_secs(40))
+            .json(&json!({
+                "uri": &uri,
+                "content": &edit.content,
+                "mode": "replace",
+                "wait": true,
+            }));
+        let result = async { Api::decode(Api::request(request).await?).await }.await;
+        if let Err(error) = confirm_memory_write(&api, &uri, &raw, &edit.content).await {
+            // An explicit acknowledgement describes the write. Readback only
+            // determines whether the local preview can be updated yet.
+            if result.as_ref().is_ok_and(|response| {
+                response["result"]["uri"].as_str() == Some(uri.as_str())
+                    && response["result"]["content_updated"] == true
+            }) {
+                return Ok(FileChange {
+                    path,
+                    content: None,
+                    removed: false,
+                    warning: Some("OpenViking 已保存，预览暂显示刚提交的内容。".into()),
+                });
+            }
+            return Err(result
+                .err()
+                .unwrap_or(error)
+                .context("OpenViking 提交未确认"));
+        }
+        match &result {
+            Ok(response) => response["result"]["vector_status"]
+                .as_str()
+                .is_some_and(|status| status != "complete"),
+            Err(_) => true,
+        }
+    };
+    let mut warning = index_pending.then(|| "正文已保存，搜索索引刷新状态待确认。".to_owned());
+    let content = match file_text(&api, &uri, false).await {
+        Ok(content) => Some(content),
+        Err(_) => {
+            let note = warning.get_or_insert_with(|| "正文已保存。".into());
+            note.push_str("预览暂显示刚提交的内容。");
+            None
+        }
+    };
+    Ok(FileChange {
+        path,
+        content,
+        removed: false,
+        warning,
+    })
+}
+
+pub(crate) async fn saved_memory_preview(
+    runtime: &Path,
+    base_path: &str,
+    edit: &FileEdit,
+) -> Result<Option<String>> {
+    let (api, directory, _) = scoped_api(runtime, base_path).await?;
+    ensure!(
+        relative_memory_path(&directory, &edit.uri).is_some(),
+        "记忆 URI 不在此 Agent 的记忆目录内"
+    );
+    let raw = file_text(&api, &edit.uri, true).await?;
+    if same_markdown(&raw, &edit.content) {
+        return Ok(Some(file_text(&api, &edit.uri, false).await?));
+    }
+    Ok(None)
+}
+
+pub(crate) async fn remove(
+    runtime: &Path,
+    base_path: &str,
+    target: &MemoryTarget,
+) -> Result<FileChange> {
+    let (api, path, uri, exists) = markdown_target(runtime, base_path, target).await?;
+    let mut warning = None;
+    if exists {
+        let url = api.request_url(
+            "api/v1/fs",
+            &[("uri", &uri), ("recursive", "false"), ("wait", "true")],
+        )?;
+        let request = api.http.delete(url).timeout(Duration::from_secs(40));
+        let result = async { Api::decode(Api::request(request).await?).await }.await;
+        if let Err(error) = result {
+            if !matches!(memory_stat(&api, &uri).await, Ok(None)) {
+                return Err(error.context("OpenViking 删除未确认"));
+            }
+            warning = Some("远程文件已删除，搜索索引刷新状态待确认。".into());
+        }
+    }
+    Ok(FileChange {
+        path,
+        content: None,
+        removed: true,
+        warning,
+    })
+}
+
+pub(crate) async fn sync(runtime: &Path, base_path: &str) -> Result<Vec<MemoryEntry>> {
+    let api = Api::open(connection(runtime)?)?;
+    let directory = memory_directory(base_path);
     let prefix = format!("{directory}/");
     timeout(Duration::from_secs(110), async {
         const PAGE_SIZE: &str = "200";
         let mut offset = 0;
         let mut entries = Vec::new();
         loop {
-            let mut response = ov_json(&[
-                "ls",
-                &directory,
-                "--recursive",
-                "--include-abstract=false",
-                "--limit",
-                PAGE_SIZE,
-                "--node-limit",
-                PAGE_SIZE,
-                "--offset",
-                &offset.to_string(),
-                "-o",
-                "json",
-            ])
-            .await
-            .with_context(|| format!("读取记忆目录 {directory} 失败"))?;
+            let mut response = api
+                .get(
+                    "api/v1/fs/ls",
+                    &[
+                        ("uri", &directory),
+                        ("recursive", "true"),
+                        ("output", "original"),
+                        ("include_abstract", "false"),
+                        ("limit", PAGE_SIZE),
+                        ("node_limit", PAGE_SIZE),
+                        ("offset", &offset.to_string()),
+                    ],
+                )
+                .await
+                .with_context(|| format!("读取记忆目录 {directory} 失败"))?;
             let listing: Vec<Listing> = serde_json::from_value(response["result"].take())
                 .context("OpenViking 返回了无效目录列表")?;
             if listing.is_empty() {
@@ -281,8 +1018,10 @@ pub(crate) async fn sync(base_path: &str) -> Result<Vec<MemoryEntry>> {
                         });
                     } else {
                         let uri = format!("{prefix}{path}");
+                        let api = api.clone();
                         reads.spawn(async move {
-                            let response = ov_json(&["read", &uri, "-o", "json"])
+                            let response = api
+                                .get("api/v1/content/read", &[("uri", &uri)])
                                 .await
                                 .with_context(|| format!("读取记忆 {uri} 失败"))?;
                             let content = response["result"]

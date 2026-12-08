@@ -2101,6 +2101,384 @@ textarea {
   position: relative;
   overflow: hidden;
 }
+.memory-search {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 12px;
+}
+.memory-search-input {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-inline: 9px 3px;
+  color: #5d687a;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.memory-search-input:focus-within {
+  border-color: var(--primary);
+}
+.memory-search-input input {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  color: #202632;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  outline: none;
+}
+.memory-search-input input::-webkit-search-cancel-button {
+  display: none;
+}
+.memory-search-input .MuiIconButton-root {
+  padding: 5px;
+}
+.memory-search > .MuiButton-root {
+  min-width: 54px;
+}
+.memory-search-results {
+  flex: 0 1 auto;
+  max-height: 50%;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior-y: contain;
+  border-top: 1px solid var(--border);
+}
+.memory-search-results header > span {
+  color: #5d687a;
+  font-size: 12px;
+}
+.memory-search-results ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 12px 8px;
+}
+.memory-search-results li + li {
+  border-top: 1px solid var(--border);
+}
+.memory-hit-row {
+  display: grid;
+  gap: 3px;
+  padding: 5px 8px 8px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.memory-hit {
+  min-height: 25px;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+}
+.memory-hit-row:hover {
+  background: var(--muted);
+}
+.memory-hit-row.memory-hit-active {
+  color: #064caf;
+  background: #eaf2ff;
+}
+.memory-hit-meta {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  color: #5d687a;
+  font-size: 12px;
+}
+.memory-hit-meta:empty {
+  display: none;
+}
+.memory-hit-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  color: #4e5b6f;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.memory-hit-preview h4 {
+  margin: 8px 8px 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.memory-hit-preview .memory-record-content {
+  max-height: min(160px, 22vh);
+  margin-inline: 8px;
+}
+.memory-file-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.memory-file-title > button {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.memory-file-actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+.memory-file-actions .MuiIconButton-root {
+  padding: 5px;
+}
+.memory-file-delete.MuiIconButton-root:hover,
+.memory-file-delete.MuiIconButton-root:focus-visible {
+  color: #ae2430;
+}
+@media (hover: hover) and (pointer: fine) {
+  .memory-file-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .memory-file-title:hover > .memory-file-actions,
+  .memory-file-title:focus-within > .memory-file-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+@media (pointer: coarse) {
+  .memory-file-actions .MuiIconButton-root {
+    padding: 9px;
+  }
+}
+.memory-file-dialog-content {
+  display: grid;
+  gap: 12px;
+}
+.memory-file-dialog-content p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.memory-file-path {
+  color: #5d687a;
+  font-size: 12px;
+}
+.memory-editor-dialog .MuiDialog-paper {
+  max-width: 880px;
+  max-height: calc(100dvh - 64px);
+}
+.memory-editor-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+}
+.memory-editor-file {
+  min-width: 0;
+}
+.memory-editor-heading .MuiDialogTitle-root {
+  padding: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+}
+.memory-editor-file .memory-file-path {
+  overflow: hidden;
+  margin: 4px 0 0;
+  color: #52637a;
+  font-family: 'JetBrains Mono', 'Noto Sans SC', monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memory-editor-switch.MuiToggleButtonGroup-root {
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: #f0f3f8;
+}
+.memory-editor-switch .MuiToggleButtonGroup-grouped.MuiToggleButton-root {
+  gap: 6px;
+  min-width: 70px;
+  margin: 0;
+  padding: 4px 9px;
+  border: 0;
+  border-radius: 5px;
+  color: #52637a;
+}
+.memory-editor-switch .MuiToggleButton-root.Mui-selected,
+.memory-editor-switch .MuiToggleButton-root.Mui-selected:hover {
+  background: #fff;
+  color: #064caf;
+  box-shadow: 0 1px 2px #20304a20;
+}
+.memory-editor-switch .MuiToggleButton-root:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.memory-editor-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.memory-editor-content.MuiDialogContent-root {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+}
+.memory-editor-workspace {
+  display: flex;
+  flex-direction: column;
+  height: clamp(240px, 54dvh, 520px);
+  min-height: 0;
+}
+.memory-editor-source,
+.memory-editor-preview {
+  flex: 1;
+  min-height: 0;
+}
+.memory-editor-host {
+  height: 100%;
+}
+.memory-md-heading {
+  color: #164f9f;
+  font-weight: 700;
+}
+.memory-editor-preview {
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: #fff;
+}
+.memory-editor-preview:focus-visible {
+  outline-offset: -2px;
+}
+.memory-editor-markdown {
+  max-width: 74ch;
+  margin: 0 auto;
+  padding: 24px 28px 32px;
+  color: #202632;
+  font-size: 14px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.memory-editor-markdown > :first-child {
+  margin-top: 0;
+}
+.memory-editor-markdown > :last-child {
+  margin-bottom: 0;
+}
+.memory-editor-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.35em 0 0.45em;
+  font-weight: 650;
+  line-height: 1.35;
+}
+.memory-editor-markdown h1 {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 25px;
+}
+.memory-editor-markdown h2 {
+  font-size: 20px;
+}
+.memory-editor-markdown h3 {
+  font-size: 17px;
+}
+.memory-editor-markdown a {
+  color: #064caf;
+  text-underline-offset: 2px;
+}
+.memory-editor-markdown blockquote {
+  margin-inline: 0;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid #b6c4d8;
+  color: #52637a;
+}
+.memory-editor-markdown code {
+  padding: 0.12em 0.3em;
+  border-radius: 4px;
+  background: #eef2f8;
+  color: #842e57;
+  font-family: 'JetBrains Mono', 'Noto Sans SC', monospace;
+  font-size: 0.9em;
+}
+.memory-editor-markdown pre {
+  overflow: auto;
+  padding: 12px 14px;
+  border-radius: 6px;
+  background: #f0f3f8;
+}
+.memory-editor-markdown pre code {
+  padding: 0;
+  background: transparent;
+  color: inherit;
+}
+.memory-editor-markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.memory-editor-markdown :is(th, td) {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  text-align: start;
+}
+.memory-editor-markdown th {
+  background: #f0f3f8;
+}
+.memory-editor-markdown img {
+  max-width: 100%;
+  height: auto;
+}
+.memory-editor-markdown hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+.memory-editor-status,
+.memory-editor-empty {
+  color: #52637a;
+}
+.memory-editor-status {
+  margin: 0;
+  padding: 18px 20px;
+}
+.memory-editor-alert.MuiAlert-root {
+  margin: 8px 16px;
+}
+.memory-editor-footer.MuiDialogActions-root {
+  flex-shrink: 0;
+  gap: 8px;
+  padding: 10px 16px;
+}
+.memory-editor-dirty {
+  margin-inline-end: auto;
+  color: #52637a;
+  font-size: 12px;
+}
+@media (max-width: 600px) {
+  .memory-editor-dialog .MuiDialog-paper {
+    width: calc(100% - 24px);
+    max-height: calc(100dvh - 24px);
+    margin: 12px;
+  }
+  .memory-editor-heading {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 12px 16px;
+  }
+  .memory-editor-switch.MuiToggleButtonGroup-root {
+    align-self: flex-start;
+  }
+  .memory-editor-markdown {
+    padding: 18px 16px 24px;
+  }
+}
+.memory-file-notice {
+  padding-block: 4px;
+}
 .memory-canvas-host {
   position: absolute;
   inset: 0;
@@ -2120,7 +2498,7 @@ textarea {
   border-radius: 6px;
   background: #fff;
 }
-.memory-branches {
+.memory-branches:not([hidden]) {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 6px;
@@ -2455,6 +2833,111 @@ textarea {
 .agent-memory-settings .setting-row p,
 .agent-memory-actions > span {
   color: #5d687a;
+}
+.openviking-settings .setting-control {
+  width: min(344px, 48%);
+}
+.openviking-settings .MuiInputBase-input::placeholder {
+  color: #5d687a;
+  opacity: 1;
+}
+.memory-provider-settings {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+}
+.memory-provider-settings + .memory-provider-settings {
+  margin-top: 16px;
+}
+.memory-provider-settings > h3 {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.memory-provider-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+}
+.openviking-connection-test .setting-row {
+  border-bottom: 0;
+}
+.openviking-test-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: #5d687a;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.openviking-test-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.openviking-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.openviking-status[data-healthy='true'] svg {
+  color: #14734e;
+}
+.openviking-status[data-healthy='false'] svg {
+  color: #ae2430;
+}
+.openviking-test-output:not([hidden]) {
+  display: grid;
+  gap: 8px;
+  padding-bottom: 12px;
+}
+.memory-provider-fields .openviking-test-error {
+  margin-bottom: 12px;
+}
+.openviking-test-check {
+  min-width: 0;
+  padding: 8px 10px;
+  background: var(--muted);
+  border-radius: 6px;
+}
+.openviking-test-request {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 8px;
+  font-size: 12px;
+  line-height: 18px;
+}
+.openviking-test-request code {
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+.openviking-test-check pre {
+  max-height: 8rem;
+  margin: 6px 0 0;
+  overflow: auto;
+  color: #5d687a;
+  font:
+    11px/1.55 'JetBrains Mono',
+    'Noto Sans SC',
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .memory-provider-fields .setting-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding-block: 12px;
+  }
+  .openviking-settings .setting-control {
+    width: 100%;
+  }
+  .openviking-connection-test .agent-memory-actions {
+    justify-content: flex-start;
+  }
+  .openviking-test-request code {
+    word-break: break-all;
+  }
 }
 .agent-config-dialog .setting-row p {
   overflow-wrap: anywhere;

@@ -2972,10 +2972,8 @@ fn knowledge_crud_works_without_index_and_checks_ownership_and_revision() {
     assert_eq!(updated["note"]["revision"], 2);
     // Simulate an index that accepts TCP connections but never replies.
     let stalled = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let configuration = h.0.path().join("openviking");
-    std::fs::create_dir(&configuration).unwrap();
     std::fs::write(
-        configuration.join("client.json"),
+        h.0.path().join("knowledge.json"),
         json!({"url":format!("http://{}", stalled.local_addr().unwrap()),"api_key":"fixture"})
             .to_string(),
     )
@@ -3019,9 +3017,8 @@ fn knowledge_crud_works_without_index_and_checks_ownership_and_revision() {
 fn knowledge_openviking_recall_reaches_native_task() {
     let h = Harness::new();
     let source = std::env::var_os("REIN_TEST_OPENVIKING_CONFIG")
-        .expect("set REIN_TEST_OPENVIKING_CONFIG to OpenViking client.json");
-    std::fs::create_dir(h.0.path().join("openviking")).unwrap();
-    std::fs::copy(source, h.0.path().join("openviking/client.json")).unwrap();
+        .expect("set REIN_TEST_OPENVIKING_CONFIG to a dedicated knowledge.json fixture");
+    std::fs::copy(source, h.0.path().join("knowledge.json")).unwrap();
     h.ok(&["daemon", "start"]);
     h.workflow_agent("pi", "coder");
     h.api(

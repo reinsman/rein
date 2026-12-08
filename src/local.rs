@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use std::{collections::HashMap, fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc};
 use tokio::{
     sync::{Mutex, mpsc},
@@ -77,6 +78,7 @@ pub struct LocalRuntime {
     execution: ExecutionManager,
     active: Arc<Mutex<HashMap<String, Active>>>,
     operations: Arc<Mutex<()>>,
+    memory_operations: Arc<Mutex<()>>,
     stopping: Arc<AtomicBool>,
 }
 #[derive(Debug, Clone, Serialize)]
@@ -144,6 +146,7 @@ impl LocalRuntime {
             execution: ExecutionManager::default(),
             active: Default::default(),
             operations: Default::default(),
+            memory_operations: Default::default(),
             stopping: Default::default(),
         };
         for provider in [AgentType::Codex, AgentType::Pi] {
@@ -262,12 +265,21 @@ impl LocalRuntime {
         self.agents.memory_snapshot(&self.agents.get(name)?)
     }
 
+    pub(crate) async fn save_memory_connection(
+        &self,
+        edit: memory::ConnectionEdit,
+    ) -> Result<Value> {
+        let _guard = self.operations.lock().await;
+        memory::save_connection_settings(&self.directory, edit)
+    }
+
     pub(crate) async fn sync_agent_memory(&self, name: &str) -> Result<AgentConfig> {
+        let _memory_guard = self.memory_operations.lock().await;
         let config = self.agents.get(name)?;
         let Some(MemoryConfig::Openviking { base_path, .. }) = &config.memory else {
             anyhow::bail!("请先为此 Agent 保存 OpenViking 托管配置");
         };
-        let entries = memory::sync(base_path).await?;
+        let entries = memory::sync(&self.directory, base_path).await?;
         let _guard = self.operations.lock().await;
         let current = self.agents.get(name)?;
         ensure!(
@@ -276,6 +288,156 @@ impl LocalRuntime {
         );
         self.agents.publish_memory_snapshot(current, entries)
     }
+
+    fn openviking_path(&self, name: &str) -> Result<String> {
+        match self.agents.get(name)?.memory {
+            Some(MemoryConfig::Openviking { base_path, .. }) => Ok(base_path),
+            _ => anyhow::bail!("请先为此 Agent 保存 OpenViking 托管配置"),
+        }
+    }
+
+    pub(crate) async fn search_agent_memory(
+        &self,
+        name: &str,
+        query: &str,
+    ) -> Result<memory::SearchResult> {
+        let path = self.openviking_path(name)?;
+        let result = memory::search(&self.directory, &path, query).await?;
+        ensure!(
+            self.openviking_path(name)? == path,
+            "记忆路径已更新，请重试"
+        );
+        Ok(result)
+    }
+
+    pub(crate) async fn read_agent_memory(
+        &self,
+        name: &str,
+        target: &memory::MemoryTarget,
+    ) -> Result<memory::MemoryContent> {
+        let path = self.openviking_path(name)?;
+        let result = memory::read(&self.directory, &path, target).await?;
+        ensure!(
+            self.openviking_path(name)? == path,
+            "记忆路径已更新，请重试"
+        );
+        Ok(result)
+    }
+
+    pub(crate) async fn read_agent_memory_file(
+        &self,
+        name: &str,
+        target: &memory::MemoryTarget,
+    ) -> Result<memory::MarkdownFile> {
+        let path = self.openviking_path(name)?;
+        let result = memory::read_file(&self.directory, &path, target).await?;
+        ensure!(
+            self.openviking_path(name)? == path,
+            "记忆路径已更新，请重试"
+        );
+        Ok(result)
+    }
+
+    pub(crate) async fn write_agent_memory(
+        &self,
+        name: &str,
+        edit: memory::FileEdit,
+    ) -> Result<memory::FileChange> {
+        let _memory_guard = self
+            .memory_operations
+            .try_lock()
+            .context("正在同步或更新记忆，请稍后重试")?;
+        let path = self.openviking_path(name)?;
+        let mut change = memory::write(&self.directory, &path, &edit).await?;
+        if change.content.is_some() {
+            self.update_memory_file_snapshot(name, &path, &mut change)
+                .await;
+        } else {
+            let runtime = self.clone();
+            let name = name.to_owned();
+            let file = change.path.clone();
+            tokio::spawn(async move {
+                runtime.refresh_saved_memory(name, path, file, edit).await;
+            });
+        }
+        Ok(change)
+    }
+
+    async fn refresh_saved_memory(
+        &self,
+        name: String,
+        base_path: String,
+        file: String,
+        edit: memory::FileEdit,
+    ) {
+        for delay in [1, 3, 8] {
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+            if self.stopping.load(Ordering::Relaxed)
+                || self.openviking_path(&name).as_deref().ok() != Some(base_path.as_str())
+            {
+                return;
+            }
+            let Ok(_guard) = self.memory_operations.try_lock() else {
+                continue;
+            };
+            if let Ok(Some(content)) =
+                memory::saved_memory_preview(&self.directory, &base_path, &edit).await
+            {
+                let mut change = memory::FileChange {
+                    path: file,
+                    content: Some(content),
+                    removed: false,
+                    warning: None,
+                };
+                self.update_memory_file_snapshot(&name, &base_path, &mut change)
+                    .await;
+                return;
+            }
+        }
+    }
+
+    pub(crate) async fn delete_agent_memory(
+        &self,
+        name: &str,
+        target: &memory::MemoryTarget,
+    ) -> Result<memory::FileChange> {
+        let _memory_guard = self
+            .memory_operations
+            .try_lock()
+            .context("正在同步或更新记忆，请稍后重试")?;
+        let path = self.openviking_path(name)?;
+        let mut change = memory::remove(&self.directory, &path, target).await?;
+        self.update_memory_file_snapshot(name, &path, &mut change)
+            .await;
+        Ok(change)
+    }
+
+    async fn update_memory_file_snapshot(
+        &self,
+        name: &str,
+        path: &str,
+        change: &mut memory::FileChange,
+    ) {
+        let _guard = self.operations.lock().await;
+        let result = self
+            .agents
+            .get(name)
+            .and_then(|config| match &config.memory {
+                Some(MemoryConfig::Openviking { base_path, .. }) if base_path == path => {
+                    self.agents.update_memory_snapshot(&config, change)
+                }
+                _ => Ok(()),
+            });
+        if let Err(error) = result {
+            eprintln!("reind: could not update the Agent memory snapshot: {error:#}");
+            let hint = "远程操作已完成，本地图谱更新失败，请重新同步记忆。";
+            change.warning = Some(match &change.warning {
+                Some(warning) => format!("{warning}{hint}"),
+                None => hint.into(),
+            });
+        }
+    }
+
     async fn ensure_idle(&self, name: &str) -> Result<()> {
         ensure!(
             !self.active.lock().await.values().any(|a| a.agent == name),

@@ -86,13 +86,10 @@ export function AgentSettings({
   const [installing, setInstalling] = useState(false)
   const [syncingMemory, setSyncingMemory] = useState(false)
   const [memoryError, setMemoryError] = useState('')
-  const [memoryCheck, setMemoryCheck] = useState<{ error?: string }>()
-  const [memoryCheckAttempt, setMemoryCheckAttempt] = useState(0)
   const [directories, setDirectories] = useState((agent?.skill_directories ?? []).join('\n'))
   const navRef = useRef<HTMLElement>(null)
   const remote = !!value.a2a
   const openViking = value.memory?.provider === 'openviking' ? value.memory : undefined
-  const checkMemory = activeCategory === memoryCategory && !!openViking
   const defaultMemoryPath = `viking://user/default/peers/${value.name.trim() || '{Agent 名称}'}`
   const savedMemory = agent?.memory?.provider === 'openviking' ? agent.memory : undefined
   const memoryPathSaved =
@@ -124,22 +121,6 @@ export function AgentSettings({
     : defaults?.values
       ? (defaults.values.reasoning_effort ?? '由原生 CLI 选择')
       : '正在读取…'
-
-  useEffect(() => {
-    if (!checkMemory) return
-    const controller = new AbortController()
-    void agentConfigService
-      .openVikingHealth(AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]))
-      .then(
-        () => {
-          if (!controller.signal.aborted) setMemoryCheck({})
-        },
-        (failure) => {
-          if (!controller.signal.aborted) setMemoryCheck({ error: failure.message })
-        },
-      )
-    return () => controller.abort()
-  }, [checkMemory, memoryCheckAttempt])
 
   useEffect(() => {
     if (!showTypeDefaults) return
@@ -319,10 +300,7 @@ export function AgentSettings({
               key={item.name}
               selected={category === i}
               aria-current={category === i ? 'true' : undefined}
-              onClick={() => {
-                if (item === memoryCategory && i !== category) setMemoryCheck(undefined)
-                setCategory(i)
-              }}
+              onClick={() => setCategory(i)}
             >
               <Icon name={item.icon} />
               {item.name}
@@ -677,7 +655,6 @@ export function AgentSettings({
                     disabled={saving || syncingMemory}
                     inputProps={{ 'aria-label': '接入记忆' }}
                     onChange={(event) => {
-                      setMemoryCheck(undefined)
                       setMemoryError('')
                       update({
                         memory:
@@ -703,28 +680,6 @@ export function AgentSettings({
                 </Row>
                 {openViking && (
                   <>
-                    <Row label="本地连接" description="reind 检查 ov、客户端配置和服务健康状态。">
-                      <div className="agent-memory-actions">
-                        <span role="status">
-                          {memoryCheck
-                            ? memoryCheck.error
-                              ? '检测失败'
-                              : '连接正常'
-                            : '正在检测…'}
-                        </span>
-                        <Button
-                          variant="outlined"
-                          disabled={!memoryCheck || syncingMemory}
-                          onClick={() => {
-                            setMemoryCheck(undefined)
-                            setMemoryCheckAttempt((attempt) => attempt + 1)
-                          }}
-                        >
-                          重新检测
-                        </Button>
-                      </div>
-                    </Row>
-                    {memoryCheck?.error && <Alert severity="error">{memoryCheck.error}</Alert>}
                     <Row
                       label="OV 基础路径"
                       description="默认为此 Agent 的 peer 目录，同步其中的 memories。"
@@ -762,13 +717,7 @@ export function AgentSettings({
                         </span>
                         <Button
                           variant="outlined"
-                          disabled={
-                            !memoryPathSaved ||
-                            !memoryCheck ||
-                            !!memoryCheck.error ||
-                            saving ||
-                            syncingMemory
-                          }
+                          disabled={!memoryPathSaved || saving || syncingMemory}
                           onClick={() => void syncMemory()}
                         >
                           {syncingMemory ? '正在同步…' : '同步记忆'}

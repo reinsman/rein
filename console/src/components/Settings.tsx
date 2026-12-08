@@ -14,7 +14,13 @@ import { reinService } from '../services/reinService'
 import { Action, Icon } from './shared'
 import { WorkflowSettings } from './WorkflowSettings'
 import { AgentTypeSettings } from './AgentTypeSettings'
+import { OpenVikingSettings } from './OpenVikingSettings'
 
+const memoryCategory = {
+  name: '记忆',
+  icon: 'flow',
+  description: '管理所有 Agent 共用的记忆存储连接。',
+}
 const categories = [
   { name: '通用', icon: 'tune', description: '偏好设置适用于此设备。' },
   {
@@ -23,6 +29,7 @@ const categories = [
     description: '管理 Codex 和 Pi 的类型默认值与共享原生配置。',
   },
   { name: 'Agents 编排', icon: 'computer', description: '分配执行角色并设置任务调度。' },
+  memoryCategory,
   { name: '通知', icon: 'notify', description: '选择希望收到提醒的任务事件。' },
   { name: '数据与隐私', icon: 'shield', description: '管理本机记录与 Agent 记忆。' },
 ]
@@ -55,10 +62,16 @@ interface Props {
 export function Settings({ open, onClose, value, onChange, notify }: Props) {
   const [category, setCategory] = useState(0)
   const [status, setStatus] = useState('更改自动保存')
-  const [typeConfigDirty, setTypeConfigDirty] = useState(false)
+  const [hasDraft, setHasDraft] = useState(false)
   const [showDraftWarning, setShowDraftWarning] = useState(false)
+  const activeCategory = categories[category]
+  const memorySettings = activeCategory === memoryCategory
+  function updateDraft(dirty: boolean) {
+    setHasDraft(dirty)
+    if (!dirty) setShowDraftWarning(false)
+  }
   function close() {
-    if (typeConfigDirty) setShowDraftWarning(true)
+    if (hasDraft) setShowDraftWarning(true)
     else onClose()
   }
   function update<K extends keyof Preferences>(key: K, next: Preferences[K]) {
@@ -135,7 +148,7 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
                 key={item.name}
                 onClick={() => {
                   if (i === category) return
-                  if (typeConfigDirty) setShowDraftWarning(true)
+                  if (hasDraft) setShowDraftWarning(true)
                   else setCategory(i)
                 }}
               >
@@ -146,9 +159,13 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
             <span className="spacer" />
             <small>Rein · 本机配置</small>
           </nav>
-          <section className="settings-content" aria-label={categories[category].name}>
-            <h2>{categories[category].name}</h2>
-            <p className="settings-description">{categories[category].description}</p>
+          <section
+            className={`settings-content${memorySettings ? ' agent-memory-settings openviking-settings' : ''}`}
+            aria-label={activeCategory.name}
+          >
+            <h2>{activeCategory.name}</h2>
+            <p className="settings-description">{activeCategory.description}</p>
+            {showDraftWarning && <Alert severity="warning">请先保存或放弃修改。</Alert>}
             <div className="settings-fields">
               {category === 0 && (
                 <>
@@ -166,20 +183,10 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
                   </Row>
                 </>
               )}
-              {category === 1 && (
-                <>
-                  {showDraftWarning && <Alert severity="warning">请先保存或放弃修改。</Alert>}
-                  <AgentTypeSettings
-                    notify={notify}
-                    onDirty={(dirty) => {
-                      setTypeConfigDirty(dirty)
-                      if (!dirty) setShowDraftWarning(false)
-                    }}
-                  />
-                </>
-              )}
+              {category === 1 && <AgentTypeSettings notify={notify} onDirty={updateDraft} />}
               {category === 2 && <WorkflowSettings notify={notify} />}
-              {category === 3 && (
+              {memorySettings && <OpenVikingSettings notify={notify} onDirty={updateDraft} />}
+              {category === 4 && (
                 <>
                   <Row label="需要你回复" description="Agent 等待确认或补充信息时提醒。">
                     {toggle('replyNotification', '需要你回复')}
@@ -203,7 +210,7 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
                   </Row>
                 </>
               )}
-              {category === 4 && (
+              {category === 5 && (
                 <>
                   <Row label="操作日志保留时间" description="保留 Agent 的执行记录，便于回溯。">
                     {select('retention', '操作日志保留时间', ['7 天', '30 天', '90 天'])}
@@ -235,16 +242,18 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
                 </>
               )}
             </div>
-            <div className="settings-status" role="status">
-              <Icon name="save" size={14} />
-              <span>
-                {category === 1
-                  ? '下次启动原生 Agent 时读取配置'
-                  : category === 2
-                    ? '角色配置需点击保存'
-                    : status}
-              </span>
-            </div>
+            {!memorySettings && (
+              <div className="settings-status" role="status">
+                <Icon name="save" size={14} />
+                <span>
+                  {category === 1
+                    ? '下次启动原生 Agent 时读取配置'
+                    : category === 2
+                      ? '角色配置需点击保存'
+                      : status}
+                </span>
+              </div>
+            )}
           </section>
         </div>
       </Dialog>
