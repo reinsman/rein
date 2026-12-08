@@ -1,8 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
-import { Compartment, EditorSelection, EditorState } from '@codemirror/state'
+import {
+  Annotation,
+  Compartment,
+  EditorSelection,
+  EditorState,
+  Transaction,
+} from '@codemirror/state'
 import {
   drawSelection,
   EditorView,
@@ -35,7 +41,9 @@ const sourceTheme = EditorView.theme({
     zIndex: '0',
   },
   '.cm-lineNumbers .cm-gutterElement': { minWidth: '38px', padding: '0 10px' },
-  '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: '#eaf2ff' },
+  // CodeMirror draws selections behind the text, including the active line.
+  '.cm-activeLine': { backgroundColor: '#0866ff12' },
+  '.cm-activeLineGutter': { backgroundColor: '#eaf2ff' },
   '.cm-cursor': { borderLeftColor: '#0866ff' },
   '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': {
     backgroundColor: '#cfe2ff',
@@ -43,7 +51,7 @@ const sourceTheme = EditorView.theme({
 })
 
 const markdownHighlight = HighlightStyle.define([
-  { tag: tags.heading, class: 'memory-md-heading' },
+  { tag: tags.heading, class: 'markdown-token-heading' },
   { tag: tags.strong, color: '#38487c', fontWeight: '700' },
   { tag: tags.emphasis, color: '#654083', fontStyle: 'italic' },
   { tag: [tags.link, tags.url], color: '#0b5796', textDecoration: 'underline' },
@@ -81,18 +89,24 @@ const selectLineText = EditorView.mouseSelectionStyle.of((view, event) => {
   }
 })
 
-export default function MemoryMarkdownSource({
-  initialContent,
+const externalContent = Annotation.define<boolean>()
+
+export default function MarkdownSource({
+  value,
+  label,
   disabled,
   onChange,
 }: {
-  initialContent: string
+  value: string
+  label: string
   disabled: boolean
   onChange: (content: string) => void
 }) {
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(undefined)
   const [editability] = useState(() => new Compartment())
+  const [initialContent] = useState(value)
+  const changeContent = useEffectEvent((content: string) => onChange(content))
 
   useEffect(() => {
     const parent = host.current!
@@ -113,13 +127,14 @@ export default function MemoryMarkdownSource({
           keymap.of([...defaultKeymap, ...historyKeymap]),
           EditorView.lineWrapping,
           EditorView.contentAttributes.of({
-            'aria-label': 'Markdown 正文',
+            'aria-label': label,
             'aria-multiline': 'true',
             spellcheck: 'false',
             autocapitalize: 'off',
           }),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) onChange(update.state.doc.toString())
+            if (update.transactions.some((tr) => tr.docChanged && !tr.annotation(externalContent)))
+              changeContent(update.state.doc.toString())
           }),
           editability.of([]),
         ],
@@ -131,16 +146,26 @@ export default function MemoryMarkdownSource({
       view.current = undefined
       editor.destroy()
     }
-  }, [editability, initialContent, onChange])
+  }, [editability, initialContent, label])
+
+  useEffect(() => {
+    const editor = view.current
+    if (!editor || editor.state.doc.toString() === value) return
+    editor.dispatch({
+      changes: { from: 0, to: editor.state.doc.length, insert: value },
+      annotations: [externalContent.of(true), Transaction.addToHistory.of(false)],
+    })
+  }, [value])
 
   useEffect(() => {
     view.current?.dispatch({
       effects: editability.reconfigure([
         EditorState.readOnly.of(disabled),
         EditorView.editable.of(!disabled),
+        EditorView.contentAttributes.of({ 'aria-readonly': String(disabled) }),
       ]),
     })
   }, [disabled, editability])
 
-  return <div className="memory-editor-host" ref={host} />
+  return <div className="markdown-editor-host" ref={host} />
 }

@@ -4,20 +4,61 @@ import { RefreshCw, Search, X } from 'lucide-react'
 import type { Agent, AppData } from '../types'
 import {
   localService,
-  type MemoryContent,
   type MemoryFileChange,
-  type MemorySearchHit,
   type MemorySearchResult,
   type OpenVikingMemory,
   type ProjectMemory,
 } from '../services/localService'
 import { reinService } from '../services/reinService'
 import { MemoryActivity } from './MemoryActivity'
-import { MemoryFileActions } from './MemoryFileActions'
-import { MemoryGraph, type MemoryBranch } from './MemoryGraph'
+import { MemoryBubbles, type BubbleSelection, type MemoryBubble } from './MemoryBubbles'
+import { memoryFragments } from './memoryFragments'
+import { MemoryFileActions, MemoryFileDialog, type MemoryFileRequest } from './MemoryFileActions'
 import { Action, Icon } from './shared'
 
-function memoryBranches(agentId: string, data: AppData, memory?: ProjectMemory): MemoryBranch[] {
+type MemoryCard = Pick<MemoryBubble, 'id' | 'category' | 'tone' | 'title'> & {
+  branch: string
+  excerpt?: string
+  markdown?: string | null
+  file?: Omit<MemoryFileRequest, 'action'>
+  unsynced?: boolean
+}
+
+type MemoryBranch = {
+  id: string
+  label: string
+  tone: string
+  items?: MemoryCard[]
+}
+
+const categories = new Map([
+  ['entities', { label: '实体', tone: 'green' }],
+  ['events', { label: '事件', tone: 'violet' }],
+  ['experiences', { label: '经验', tone: 'gold' }],
+  ['preferences', { label: '偏好', tone: 'blue' }],
+])
+
+function projectBranch(
+  id: string,
+  label: string,
+  tone: string,
+  items?: { id: string; title: string }[],
+): MemoryBranch {
+  return {
+    id,
+    label,
+    tone,
+    items: items?.map((item) => ({
+      id: `${id}:${item.id}`,
+      title: item.title,
+      branch: id,
+      category: label,
+      tone,
+    })),
+  }
+}
+
+function projectBranches(agentId: string, data: AppData, memory?: ProjectMemory) {
   const workflow = data.workflow
   const sessionIds = new Set(memory?.sessions.map((session) => session.id))
   const workedTasks = new Set(
@@ -31,9 +72,8 @@ function memoryBranches(agentId: string, data: AppData, memory?: ProjectMemory):
     (spec) =>
       spec.agent_id === agentId || sessionIds.has(spec.session_id) || taskSpecs.has(spec.id),
   )
-  const conversations = (workflow?.conversations ?? []).filter(
-    (conversation) => conversation.agent_id === agentId,
-  )
+  const conversations =
+    workflow?.conversations.filter((conversation) => conversation.agent_id === agentId) ?? []
   const requirementIds = new Set([
     ...tasks.map((task) => task.requirementId),
     ...specs.map((spec) => spec.requirement_id),
@@ -60,127 +100,187 @@ function memoryBranches(agentId: string, data: AppData, memory?: ProjectMemory):
     const task = tasksById.get(message.task_id)
     if (task && message.run_id) tasksByRun.set(message.run_id, task)
   }
+  const sessions = memory?.sessions.map(({ id, run_id, title }) => {
+    const spec = specsBySession.get(id)
+    const requirementId = requirementsBySession.get(id)
+    const scope =
+      spec?.title ?? tasksByRun.get(run_id)?.title ?? requirementTitles.get(requirementId ?? '')
+    return { id, title: scope ? `${scope} · 会话` : title.trim() || '未命名会话' }
+  })
 
   return [
-    {
-      id: 'projects',
-      label: '项目',
-      items: data.projects
+    projectBranch(
+      'projects',
+      '项目',
+      'green',
+      data.projects
         .filter((project) => projectIds.has(project.id))
         .map(({ id, name }) => ({ id, title: name })),
-    },
-    {
-      id: 'sessions',
-      label: '会话',
-      items: memory?.sessions.map(({ id, run_id, title, source_session_id }) => {
-        const spec = specsBySession.get(id)
-        const requirementId = requirementsBySession.get(id)
-        const task = tasksByRun.get(run_id)
-        const related: [string, string][] = []
-        if (spec) related.push(['specs', spec.id])
-        if (task) related.push(['tasks', task.id])
-        if (requirementId) related.push(['requirements', requirementId])
-        if (source_session_id) related.push(['sessions', source_session_id])
-        const scope = spec?.title ?? task?.title ?? requirementTitles.get(requirementId ?? '')
-        return { id, title: scope ? `${scope} · 会话` : title.trim() || '未命名会话', related }
-      }),
-    },
-    {
-      id: 'knowledge',
-      label: '知识',
-      items: memory?.knowledge.map(({ id, title, session_ids }) => ({
-        id,
-        title,
-        related: session_ids?.map((sessionId) => ['sessions', sessionId]),
-      })),
-    },
-    {
-      id: 'requirements',
-      label: '需求',
-      items: requirements.map(({ id, title, projectId }) => ({
-        id,
-        title,
-        related: [['projects', projectId]],
-      })),
-    },
-    {
-      id: 'tasks',
-      label: '任务',
-      items: tasks.map(({ id, title, requirementId, queue }) => ({
-        id,
-        title,
-        related: queue?.spec_id
-          ? [
-              ['specs', queue.spec_id],
-              ['requirements', requirementId],
-            ]
-          : [['requirements', requirementId]],
-      })),
-    },
-    {
-      id: 'specs',
-      label: 'Spec',
-      items: specs.map(({ id, title, requirement_id }) => ({
-        id,
-        title,
-        related: [['requirements', requirement_id]],
-      })),
-    },
+    ),
+    projectBranch('sessions', '会话', 'violet', sessions),
+    projectBranch('knowledge', '知识', 'blue', memory?.knowledge),
+    projectBranch('requirements', '需求', 'gold', requirements),
+    projectBranch('tasks', '任务', 'violet', tasks),
+    projectBranch('specs', 'Spec', 'blue', specs),
   ]
 }
 
+function excerpt(text?: string | null) {
+  return text
+    ?.trim()
+    .replace(/^#{1,6}\s+[^\r\n]+(?:\r?\n|$)/, '')
+    .trim()
+}
+
+function fileName(path: string) {
+  return path.split('/').at(-1) || '记忆文件'
+}
+
+function isMarkdownFile(path: string) {
+  return /^[^.].*\.md$/i.test(fileName(path))
+}
+
 function openVikingBranches(entries: OpenVikingMemory['entries']): MemoryBranch[] {
-  const branches = new Map<string, MemoryBranch & { items: NonNullable<MemoryBranch['items']> }>()
-  const directories = new Set(
-    entries.filter(({ content }) => content === null).map(({ path }) => path),
-  )
+  const branches = new Map<string, MemoryBranch & { items: MemoryCard[] }>()
   for (const { path, content } of entries) {
+    if (content === null || !isMarkdownFile(path)) continue
     const parts = path.split('/')
-    const directFile = parts.length === 1 && content !== null
+    const directFile = parts.length === 1
     const id = directFile ? 'files' : `directory:${parts[0]}`
     let branch = branches.get(id)
     if (!branch) {
+      const category = directFile ? undefined : categories.get(parts[0])
       branch = {
         id,
-        label: directFile ? '记忆' : parts[0],
-        path: directFile ? undefined : parts[0],
-        textColor: '#202632',
+        label: category?.label ?? (directFile ? '记忆' : parts[0]),
+        tone: category?.tone ?? 'neutral',
         items: [],
       }
       branches.set(id, branch)
     }
-    if (parts.length > 1 || directFile) {
-      const parent = parts.slice(0, -1).join('/')
-      branch.items.push({
-        id: path,
-        title: parts.at(-1)!,
-        parentId: parts.length > 2 && directories.has(parent) ? parent : undefined,
-      })
-    }
+    branch.items.push({
+      id: path,
+      branch: id,
+      category: branch.label,
+      tone: branch.tone,
+      title: fileName(path),
+      excerpt: excerpt(content),
+      markdown: content,
+      file: { path, editable: true },
+    })
   }
   return [...branches.values()]
 }
 
+function searchCards(search: MemorySearchResult | undefined, entries: OpenVikingMemory['entries']) {
+  const snapshot = new Map(entries.map(({ path, content }) => [path, content]))
+  return (search?.hits ?? []).flatMap(
+    ({ uri, path, category, text, content, editable }): MemoryCard[] => {
+      if (!isMarkdownFile(path) || !isMarkdownFile(uri) || snapshot.get(path) === null) return []
+      const info = categories.get(category ?? '') ?? categories.get(path.split('/')[0])
+      return [
+        {
+          id: uri,
+          branch: '',
+          category: info?.label ?? category ?? '记忆',
+          tone: info?.tone ?? 'neutral',
+          title: fileName(path),
+          excerpt: excerpt(text === uri ? content : (text ?? content)),
+          markdown: content ?? snapshot.get(path),
+          file: { path, uri, editable },
+          unsynced: !snapshot.has(path),
+        },
+      ]
+    },
+  )
+}
+
+function documentBubbles(cards: MemoryCard[]): MemoryBubble[] {
+  return cards.flatMap((card) => {
+    const parts = card.file
+      ? memoryFragments(card.markdown)
+      : [{ title: card.title, summary: card.title }]
+    return parts.map(({ title, summary }, index) => ({
+      id: JSON.stringify([card.id, index]),
+      cardId: card.id,
+      category: card.category,
+      tone: card.tone,
+      title,
+      summary,
+      source: card.file ? card.title : undefined,
+    }))
+  })
+}
+
+function MemoryCards({
+  items,
+  label,
+  selected,
+  onSelect,
+  onFile,
+}: {
+  items: MemoryCard[]
+  label?: string
+  selected?: string
+  onSelect: (item: MemoryCard) => void
+  onFile: (file: Omit<MemoryFileRequest, 'action'>, action: MemoryFileRequest['action']) => void
+}) {
+  return (
+    <ul className="memory-card-grid" aria-label={label}>
+      {items.map((item) => {
+        const { file } = item
+        return (
+          <li
+            className="memory-card"
+            id={`memory-card-${item.id}`}
+            key={item.id}
+            data-tone={item.tone}
+            data-selected={selected === item.id || undefined}
+          >
+            <div className="memory-card-meta">
+              <span className="memory-category">
+                <span className="memory-dot" />
+                <span>{item.category}</span>
+              </span>
+              {item.unsynced && <span className="memory-card-status">未同步</span>}
+            </div>
+            {file ? (
+              <button
+                className="memory-card-title"
+                type="button"
+                aria-haspopup="dialog"
+                title={file.path || file.uri}
+                onClick={() => onFile(file, 'open')}
+              >
+                {item.title}
+              </button>
+            ) : (
+              <span className="memory-card-title">{item.title}</span>
+            )}
+            {file && (
+              <MemoryFileActions
+                onOpen={() => onFile(file, 'open')}
+                onDelete={file.editable ? () => onFile(file, 'delete') : undefined}
+              />
+            )}
+            {item.excerpt && <span className="memory-card-excerpt">{item.excerpt}</span>}
+            {file && (
+              <button
+                className="memory-card-select"
+                type="button"
+                aria-label={`选择记忆 ${item.title}`}
+                aria-pressed={selected === item.id}
+                onClick={() => onSelect(item)}
+              />
+            )}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
 const emptyEntries: OpenVikingMemory['entries'] = []
-const memoryCategories = new Map([
-  ['entities', '实体'],
-  ['events', '事件'],
-  ['experiences', '经验'],
-  ['preferences', '偏好'],
-])
-
-function hitTitle({ text, path }: MemorySearchHit) {
-  const heading = text?.trim().match(/^#{1,6}\s+([^\r\n]+)/)?.[1]
-  return heading || path.split('/').at(-1) || '记忆目录'
-}
-
-function isMarkdownFile(path: string) {
-  return /^[^.].*\.md$/i.test(path.split('/').at(-1) ?? '')
-}
-
-function errorMessage(error: unknown, fallback: string) {
-  return error instanceof Error ? error.message : fallback
-}
 
 export function MemoryPanel({
   agent,
@@ -196,34 +296,35 @@ export function MemoryPanel({
   const [load, setLoad] = useState({ pending: true, error: false })
   const [reload, setReload] = useState(0)
   const [branchId, setBranchId] = useState<string>()
-  const [itemId, setItemId] = useState<string>()
+  const [selection, setSelection] = useState<BubbleSelection>()
   const [query, setQuery] = useState('')
   const [submitted, setSubmitted] = useState<{ query: string }>()
   const [search, setSearch] = useState<MemorySearchResult>()
   const [searchError, setSearchError] = useState('')
-  const [selected, setSelected] = useState<{ hit: MemorySearchHit; path: string }>()
-  const [preview, setPreview] = useState<MemoryContent>()
-  const [previewError, setPreviewError] = useState('')
+  const [fileRequest, setFileRequest] = useState<MemoryFileRequest>()
   const [fileNotice, setFileNotice] = useState('')
-  const previewRequest = useRef<AbortController>(undefined)
   const searchInput = useRef<HTMLInputElement>(null)
-  const selectedRow = useRef<HTMLLIElement>(null)
   const openViking = agent.memory?.provider === 'openviking' ? agent.memory : undefined
   const syncedAt = openViking?.last_synced_at
   const entries = memory?.provider === 'openviking' ? memory.entries : emptyEntries
-  const matches = useMemo(() => {
-    if (!search?.hits.length) return
-    const paths = new Set(entries.map(({ path }) => path))
-    if (syncedAt) paths.add('')
-    return new Set(search.hits.map(({ path }) => path).filter((path) => paths.has(path)))
-  }, [entries, search, syncedAt])
-  const contentById = new Map(entries.map(({ path, content }) => [path, content]))
-  const branches = openViking
-    ? openVikingBranches(entries)
-    : memoryBranches(agent.id, data, memory?.provider === 'disabled' ? memory : undefined)
+  const usesOpenViking = Boolean(openViking)
+  const openVikingIndex = useMemo(() => openVikingBranches(entries), [entries])
+  const projectIndex = useMemo(
+    () =>
+      usesOpenViking
+        ? []
+        : projectBranches(agent.id, data, memory?.provider === 'disabled' ? memory : undefined),
+    [agent.id, data, memory, usesOpenViking],
+  )
+  const branches = usesOpenViking ? openVikingIndex : projectIndex
   const branch = branches.find(({ id }) => id === branchId)
-  const selectedContent =
-    itemId && branch?.items?.some(({ id }) => id === itemId) ? contentById.get(itemId) : undefined
+  const listed = useMemo(
+    () => (branch ? (branch.items ?? []) : branches.flatMap(({ items }) => items ?? [])),
+    [branch, branches],
+  )
+  const results = useMemo(() => searchCards(search, entries), [search, entries])
+  const visible = submitted ? results : listed
+  const bubbles = useMemo(() => documentBubbles(visible), [visible])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -248,61 +349,55 @@ export function MemoryPanel({
         if (!controller.signal.aborted) setSearch(result)
       },
       (error) => {
-        if (!controller.signal.aborted) setSearchError(errorMessage(error, '搜索记忆失败。'))
+        if (!controller.signal.aborted)
+          setSearchError(error instanceof Error ? error.message : '搜索记忆失败。')
       },
     )
     return () => controller.abort()
   }, [agent.id, submitted])
 
   useEffect(() => {
-    if (!selected) return
-    const controller = new AbortController()
-    previewRequest.current = controller
-    void localService.readMemory(agent.id, selected.hit.uri, controller.signal).then(
-      (value) => {
-        if (!controller.signal.aborted) setPreview(value)
-      },
-      (error) => {
-        if (!controller.signal.aborted) setPreviewError(errorMessage(error, '读取记忆失败。'))
-      },
-    )
-    return () => {
-      controller.abort()
-      previewRequest.current = undefined
-    }
-  }, [agent.id, selected])
-
-  useEffect(() => {
-    if (tab === 'memory') selectedRow.current?.scrollIntoView({ block: 'nearest' })
-  }, [selected, tab, preview])
-
-  function chooseHit(hit: MemorySearchHit) {
-    previewRequest.current?.abort()
-    setFileNotice('')
-    setPreview(undefined)
-    setPreviewError('')
-    setSelected({ hit, path: hit.path })
-  }
+    if (selection?.fragmentId)
+      document
+        .getElementById(`memory-card-${selection.cardId}`)
+        ?.scrollIntoView({ block: 'nearest' })
+  }, [selection, branchId])
 
   function resetResults(next?: string) {
-    previewRequest.current?.abort()
     setFileNotice('')
     setSubmitted(next ? { query: next } : undefined)
     setSearch(undefined)
     setSearchError('')
-    setSelected(undefined)
-    setPreview(undefined)
-    setPreviewError('')
+    setSelection(undefined)
   }
 
   function selectBranch(id?: string) {
     setFileNotice('')
     setBranchId((value) => (value === id ? undefined : id))
-    setItemId(undefined)
+    setSelection(undefined)
+  }
+
+  function openFile(file: Omit<MemoryFileRequest, 'action'>, action: MemoryFileRequest['action']) {
+    setFileNotice('')
+    setFileRequest({ ...file, action })
+  }
+
+  function selectBubble(bubble: MemoryBubble) {
+    const card = visible.find(({ id }) => id === bubble.cardId)
+    if (!card) return
+    if (!card.file) setBranchId(card.branch)
+    setSelection({ cardId: card.id, fragmentId: bubble.id })
+  }
+
+  function selectCard(card: MemoryCard) {
+    setSelection((current) => (current?.cardId === card.id ? undefined : { cardId: card.id }))
   }
 
   function applyFileChange({ path, content, removed, warning }: MemoryFileChange) {
     setFileNotice(warning ?? (removed ? '记忆文件已删除。' : '记忆已提交。'))
+    const affected = visible.find((card) => card.file?.path === path)
+    if (affected && selection?.cardId === affected.id)
+      setSelection(removed ? undefined : { cardId: affected.id })
     setMemory((value) => {
       if (value?.provider !== 'openviking') return value
       return {
@@ -322,30 +417,12 @@ export function MemoryPanel({
             ? value.hits.filter((hit) => hit.path !== path)
             : value.hits.map((hit) =>
                 hit.path === path && content !== null
-                  ? { ...hit, text: content.slice(0, 1600) }
+                  ? { ...hit, content, text: content.slice(0, 1600) }
                   : hit,
               ),
         },
     )
-    if (removed && itemId === path) setItemId(undefined)
-    if (selected?.path === path) {
-      if (removed) {
-        previewRequest.current?.abort()
-        setSelected(undefined)
-      } else if (content !== null) {
-        previewRequest.current?.abort()
-        setPreviewError('')
-        setPreview({ content, editable: true, summary: false })
-      }
-    }
   }
-
-  useEffect(() => {
-    if (branchId && itemId)
-      document
-        .getElementById(`memory-item-${branchId}-${itemId}`)
-        ?.scrollIntoView({ block: 'nearest' })
-  }, [branchId, itemId])
 
   return (
     <section className="memory-panel" aria-label="Memory 栏">
@@ -354,7 +431,7 @@ export function MemoryPanel({
         <h2>Memory</h2>
         <span className="spacer" />
         <Action
-          label={tab === 'memory' ? '刷新记忆图谱' : '刷新活动'}
+          label={tab === 'memory' ? '刷新记忆' : '刷新活动'}
           onClick={() => {
             if (tab === 'activity') {
               void reinService.refreshWorkflow()
@@ -429,6 +506,11 @@ export function MemoryPanel({
             </Button>
           </form>
         )}
+        {load.pending && (
+          <p className="memory-status" role="status">
+            正在加载记忆…
+          </p>
+        )}
         {load.error && (
           <p className="memory-status" role="status">
             {openViking ? 'OpenViking 记忆加载失败，请重试。' : '会话与知识加载失败，请重试。'}
@@ -436,10 +518,10 @@ export function MemoryPanel({
         )}
         {!openViking && (data.projectError || data.workflowError) && (
           <p className="memory-status" role="status">
-            项目或工作流连接异常，部分关系可能未更新。
+            项目或工作流连接异常，部分记忆可能未更新。
           </p>
         )}
-        {openViking && !submitted && !load.pending && !load.error && !entries.length && (
+        {openViking && !submitted && !load.pending && !load.error && !openVikingIndex.length && (
           <p className="memory-status" role="status">
             {syncedAt ? 'OpenViking 记忆目录为空。' : '请在 Agent 设置中同步 OpenViking 记忆。'}
           </p>
@@ -449,36 +531,18 @@ export function MemoryPanel({
             {fileNotice}
           </p>
         )}
-        <MemoryGraph
-          agent={agent.name}
-          branches={branches}
-          ready={!load.pending && Boolean(openViking || data.workflow || data.workflowError)}
-          matches={matches}
-          focus={selected && matches?.has(selected.path) ? selected : undefined}
-          onMatch={(path) => {
-            if (selected?.path === path) {
-              chooseHit(selected.hit)
-              return
-            }
-            const hit = search?.hits.find((hit) => hit.path === path)
-            if (hit) chooseHit(hit)
-          }}
-          onBranch={selectBranch}
-          onItem={(category, id) => {
-            setFileNotice('')
-            setBranchId(category)
-            setItemId(id)
-          }}
+        <MemoryBubbles
+          items={bubbles}
+          selection={selection}
+          suspended={tab !== 'memory' || fileRequest !== undefined}
+          onSelect={selectBubble}
+          onClear={() => setSelection(undefined)}
         />
-        {submitted && (
+        {submitted ? (
           <section className="memory-search-results" aria-labelledby="memory-search-results-title">
             <header className="memory-records-header">
               <h3 id="memory-search-results-title">搜索结果</h3>
-              {!!search?.hits.length && (
-                <span role="status">
-                  {search.hits.length} 条{matches?.size ? ` · 图谱命中 ${matches.size} 个节点` : ''}
-                </span>
-              )}
+              {!!results.length && <span role="status">{results.length} 条</span>}
             </header>
             {searchError ? (
               <p className="memory-status" role="alert">
@@ -488,7 +552,7 @@ export function MemoryPanel({
               <p className="memory-status" role="status">
                 正在搜索记忆…
               </p>
-            ) : !search.hits.length ? (
+            ) : !results.length ? (
               <p className="memory-status" role="status">
                 未找到与「{submitted.query}」相关的记忆。
               </p>
@@ -499,147 +563,71 @@ export function MemoryPanel({
                     部分检索失败，结果可能不完整。
                   </p>
                 )}
-                <ul aria-label="记忆搜索结果">
-                  {search.hits.map((hit) => {
-                    const active = selected?.hit.uri === hit.uri
-                    const canManage =
-                      isMarkdownFile(hit.uri) &&
-                      contentById.get(hit.path) !== null &&
-                      (!active || preview?.editable !== false)
-                    const title = hitTitle(hit)
-                    const excerpt =
-                      hit.text === hit.uri
-                        ? undefined
-                        : hit.text
-                            ?.trim()
-                            .replace(/^#{1,6}\s+[^\r\n]+[\r\n]*/, '')
-                            .trim()
-                    const category = hit.category && memoryCategories.get(hit.category)
-                    return (
-                      <li key={hit.uri} ref={active ? selectedRow : undefined}>
-                        <div className={`memory-hit-row${active ? ' memory-hit-active' : ''}`}>
-                          <div className="memory-file-title">
-                            <button
-                              className="memory-hit"
-                              type="button"
-                              aria-expanded={active}
-                              title={hit.path || hit.uri}
-                              onClick={() => chooseHit(hit)}
-                            >
-                              <strong>{title}</strong>
-                            </button>
-                            {canManage && (
-                              <MemoryFileActions
-                                agent={agent.id}
-                                path={hit.path}
-                                uri={hit.uri}
-                                onChange={applyFileChange}
-                              />
-                            )}
-                          </div>
-                          <span className="memory-hit-meta">
-                            {category && <span>{category}</span>}
-                            {!matches?.has(hit.path) && <span>未同步到图谱</span>}
-                          </span>
-                          {!active && excerpt && (
-                            <span className="memory-hit-excerpt">{excerpt}</span>
-                          )}
-                        </div>
-                        {active && (
-                          <section className="memory-hit-preview" aria-label={`${title}的内容`}>
-                            {preview ? (
-                              <>
-                                <h4>{preview.summary ? '目录摘要' : '记忆正文'}</h4>
-                                <pre className="memory-record-content" tabIndex={0}>
-                                  {preview.content || '此记忆为空。'}
-                                </pre>
-                              </>
-                            ) : previewError ? (
-                              <p className="memory-status" role="alert">
-                                {previewError}
-                              </p>
-                            ) : (
-                              <p className="memory-status" role="status">
-                                正在读取记忆…
-                              </p>
-                            )}
-                          </section>
-                        )}
-                      </li>
-                    )
-                  })}
-                </ul>
+                <MemoryCards
+                  items={results}
+                  label="记忆搜索结果"
+                  selected={selection?.cardId}
+                  onSelect={selectCard}
+                  onFile={openFile}
+                />
               </>
             )}
           </section>
-        )}
-        <div className="memory-branches" role="group" aria-label="记忆分类" hidden={!!submitted}>
-          {branches.map(({ id, label, items }) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={branchId === id}
-              onClick={() => selectBranch(id)}
-            >
-              {label}
-              {items && <span>{items.length}</span>}
-            </button>
-          ))}
-        </div>
-        {branch && !submitted && (
-          <section className="memory-records" aria-label={`${branch.label}节点`}>
-            <div className="memory-records-header">
-              <h3>{branch.label}</h3>
-              <Action label="收起分类" onClick={() => selectBranch()}>
-                <X size={16} />
-              </Action>
+        ) : (
+          <>
+            <div className="memory-branches" role="group" aria-label="记忆分类">
+              {branches.map(({ id, label, items }) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={branchId === id}
+                  onClick={() => selectBranch(id)}
+                >
+                  {label}
+                  {items && <span>{items.length}</span>}
+                </button>
+              ))}
             </div>
-            {branch.items?.length ? (
-              <ul>
-                {branch.items.map(({ id, title }) => {
-                  const active = itemId === id
-                  const isFile = typeof contentById.get(id) === 'string'
-                  return (
-                    <li
-                      key={id}
-                      id={`memory-item-${branch.id}-${id}`}
-                      className={`${isFile ? 'memory-file-title' : ''}${active ? ' memory-record-selected' : ''}`}
-                    >
-                      {isFile ? (
-                        <button
-                          className="memory-record-button"
-                          type="button"
-                          aria-expanded={active}
-                          onClick={() => {
-                            setFileNotice('')
-                            setItemId(active ? undefined : id)
-                          }}
-                        >
-                          {title}
-                        </button>
-                      ) : (
-                        title
-                      )}
-                      {openViking && isFile && isMarkdownFile(id) && (
-                        <MemoryFileActions agent={agent.id} path={id} onChange={applyFileChange} />
-                      )}
-                    </li>
-                  )
-                })}
-              </ul>
-            ) : (
-              <p role="status">
-                {branch.items
-                  ? `暂无关联${branch.label}。`
-                  : load.pending
-                    ? '正在读取…'
-                    : '未能读取记录。'}
-              </p>
+            {(branch || listed.length > 0) && (
+              <section
+                className="memory-records"
+                aria-label={branch ? `${branch.label}节点` : '记忆条目'}
+              >
+                {branch && (
+                  <div className="memory-records-header">
+                    <h3>{branch.label}</h3>
+                    <Action label="收起分类" onClick={() => selectBranch()}>
+                      <X size={16} />
+                    </Action>
+                  </div>
+                )}
+                {listed.length ? (
+                  <MemoryCards
+                    items={listed}
+                    selected={selection?.cardId}
+                    onSelect={selectCard}
+                    onFile={openFile}
+                  />
+                ) : (
+                  <p className="memory-status" role="status">
+                    {load.pending
+                      ? '正在读取…'
+                      : branch?.items
+                        ? `暂无关联${branch.label}。`
+                        : '未能读取记录。'}
+                  </p>
+                )}
+              </section>
             )}
-            {typeof selectedContent === 'string' && (
-              <pre className="memory-record-content">{selectedContent || '此记忆为空。'}</pre>
-            )}
-          </section>
+          </>
+        )}
+        {fileRequest && (
+          <MemoryFileDialog
+            agent={agent.id}
+            request={fileRequest}
+            onClose={() => setFileRequest(undefined)}
+            onChange={applyFileChange}
+          />
         )}
       </div>
       <div

@@ -16,10 +16,12 @@ writeFileSync(`${home}/openviking/memory-client.json`, 'invalid legacy configura
 const apiKey = 'memory-test-key-1234'
 const memoryDirectory = 'viking://user/default/peers/memory-agent/memories'
 const shortcutsUri = `${memoryDirectory}/preferences/editor/shortcuts.md`
+const guideUri = `${memoryDirectory}/preferences/editor/guide.md`
 const unsyncedUri = `${memoryDirectory}/experiences/context-search.md`
 const overviewUri = `${memoryDirectory}/preferences/.overview.md`
 const files = new Map([
   [shortcutsUri, '保留编辑器快捷键。'],
+  [guideUri, '# 编辑器指南\n\n- 确认键位\n- 记录常用命令'],
   [unsyncedUri, '尚未同步的远程完整正文。'],
   [overviewUri, '目录的完整摘要。'],
 ])
@@ -83,6 +85,8 @@ const openViking = createServer(async (request, response) => {
               text: '# 编辑器搜索经验\n在远程找到相关笔记。',
             },
             { uri: overviewUri, category: 'preferences', text: '# 偏好概览' },
+            { uri: `${memoryDirectory}/folder.md`, text: '# 名称以 .md 结尾的目录' },
+            { uri: `${memoryDirectory}/preferences/data.json`, text: '# JSON 记录' },
             { uri: `${memoryDirectory}-other/private.md`, text: '# 目录外记录' },
             {
               uri: 'viking://user/default/peers/memory-agent-other/memories/private.md',
@@ -117,13 +121,14 @@ const openViking = createServer(async (request, response) => {
     if (uri === memoryDirectory && searchParams.get('recursive') === 'true') {
       const first = searchParams.get('offset') === '0'
       const result = first
-        ? ['preferences', 'preferences/editor'].map((path) => ({
+        ? ['preferences', 'preferences/editor', 'folder.md'].map((path) => ({
             uri: `${memoryDirectory}/${path}`,
             isDir: true,
           }))
-        : files.has(shortcutsUri)
-          ? [{ uri: shortcutsUri, isDir: false }]
-          : []
+        : [
+            ...[shortcutsUri, guideUri].filter((uri) => files.has(uri)),
+            `${memoryDirectory}/preferences/data.json`,
+          ].map((uri) => ({ uri, isDir: false }))
       return send(200, { status: 'ok', result, has_more: first })
     }
   }

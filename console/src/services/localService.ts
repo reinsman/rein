@@ -17,6 +17,8 @@ export type MemorySearchHit = {
   path: string
   category: string | null
   text: string | null
+  content: string | null
+  editable: boolean
 }
 export type MemorySearchResult = { hits: MemorySearchHit[]; partial: boolean }
 export type MemoryContent = { content: string; summary: boolean; editable: boolean }
@@ -226,10 +228,10 @@ export const localService = {
       body: JSON.stringify({ query }),
       signal,
     }),
-  readMemory: (name: string, uri: string, signal: AbortSignal) =>
+  readMemory: (name: string, target: MemoryTarget, signal: AbortSignal) =>
     request<MemoryContent>(`/api/agents/${encodeURIComponent(name)}/memory/read`, {
       method: 'POST',
-      body: JSON.stringify({ uri }),
+      body: JSON.stringify(target),
       signal,
     }),
   readMemoryFile: (name: string, target: MemoryTarget, signal: AbortSignal) =>

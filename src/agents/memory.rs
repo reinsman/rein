@@ -117,7 +117,13 @@ impl AgentFiles {
             &snapshot.base_path == base_path,
             "OpenViking 记忆路径已变更，请重新同步"
         );
-        Ok(Some(snapshot.entries))
+        Ok(Some(
+            snapshot
+                .entries
+                .into_iter()
+                .filter(|entry| entry.content.is_some() && markdown_file(&entry.path))
+                .collect(),
+        ))
     }
 
     pub(super) fn remove_memory_snapshot(&self, name: &str, config: Option<&MemoryConfig>) {
@@ -570,6 +576,8 @@ struct SearchHit {
     path: String,
     category: Option<String>,
     text: Option<String>,
+    content: Option<String>,
+    editable: bool,
 }
 
 #[derive(Serialize)]
@@ -603,34 +611,56 @@ pub(crate) async fn search(runtime: &Path, base_path: &str, query: &str) -> Resu
     let result = &mut response["result"];
     let entries: Vec<ContextEntry> = serde_json::from_value(result["entries"].take())
         .context("OpenViking 未返回有效的语义搜索结果")?;
-    let partial = match &result["stats"]["retrieval_errors"] {
+    let mut partial = match &result["stats"]["retrieval_errors"] {
         Value::Array(errors) => !errors.is_empty(),
         Value::Object(errors) => !errors.is_empty(),
         Value::Null | Value::Bool(false) => false,
         _ => true,
     };
     let mut seen = HashSet::new();
-    let hits: Vec<_> = entries
-        .into_iter()
-        .filter_map(|entry| {
-            let uri = entry.uri.trim_end_matches('/');
-            let path = relative_memory_path(&directory, uri)?;
-            if !seen.insert(uri.to_owned()) {
-                return None;
-            }
-            let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-            let path = match name {
-                ".abstract.md" | ".overview.md" => parent,
-                _ => path,
+    let mut reads = JoinSet::new();
+    for (index, entry) in entries.into_iter().enumerate() {
+        let uri = entry.uri.trim_end_matches('/').to_owned();
+        let Some(path) = relative_memory_path(&directory, &uri).filter(|path| markdown_file(path))
+        else {
+            continue;
+        };
+        if !seen.insert(uri.clone()) {
+            continue;
+        }
+        let path = path.to_owned();
+        let api = api.clone();
+        reads.spawn(async move {
+            let Some((false, editable)) = memory_stat(&api, &uri).await? else {
+                return Ok::<_, anyhow::Error>(None);
             };
-            Some(SearchHit {
-                uri: uri.into(),
-                path: path.into(),
-                category: entry.category,
-                text: entry.text,
-            })
-        })
-        .collect();
+            let content = file_text(&api, &uri, false).await.ok();
+            Ok(Some((
+                index,
+                SearchHit {
+                    uri,
+                    path,
+                    category: entry.category,
+                    text: entry.text,
+                    content,
+                    editable,
+                },
+            )))
+        });
+    }
+    let mut ordered = Vec::new();
+    while let Some(result) = reads.join_next().await {
+        match result? {
+            Ok(Some((index, hit))) => {
+                partial |= hit.content.is_none();
+                ordered.push((index, hit));
+            }
+            Ok(None) => {}
+            Err(_) => partial = true,
+        }
+    }
+    ordered.sort_unstable_by_key(|(index, _)| *index);
+    let hits: Vec<_> = ordered.into_iter().map(|(_, hit)| hit).collect();
     ensure!(
         !partial || !hits.is_empty(),
         "OpenViking 语义检索失败，请重试"
@@ -1011,28 +1041,24 @@ pub(crate) async fn sync(runtime: &Path, base_path: &str) -> Result<Vec<MemoryEn
                         .filter(|path| path.split('/').all(valid_segment))
                         .context("OpenViking 返回了记忆目录以外的记录")?
                         .to_owned();
-                    if entry.is_dir {
-                        entries.push(MemoryEntry {
-                            path,
-                            content: None,
-                        });
-                    } else {
-                        let uri = format!("{prefix}{path}");
-                        let api = api.clone();
-                        reads.spawn(async move {
-                            let response = api
-                                .get("api/v1/content/read", &[("uri", &uri)])
-                                .await
-                                .with_context(|| format!("读取记忆 {uri} 失败"))?;
-                            let content = response["result"]
-                                .as_str()
-                                .context("OpenViking 未返回记忆正文")?;
-                            Ok::<_, anyhow::Error>(MemoryEntry {
-                                path,
-                                content: Some(content.into()),
-                            })
-                        });
+                    if entry.is_dir || !markdown_file(&path) {
+                        continue;
                     }
+                    let uri = format!("{prefix}{path}");
+                    let api = api.clone();
+                    reads.spawn(async move {
+                        let response = api
+                            .get("api/v1/content/read", &[("uri", &uri)])
+                            .await
+                            .with_context(|| format!("读取记忆 {uri} 失败"))?;
+                        let content = response["result"]
+                            .as_str()
+                            .context("OpenViking 未返回记忆正文")?;
+                        Ok::<_, anyhow::Error>(MemoryEntry {
+                            path,
+                            content: Some(content.into()),
+                        })
+                    });
                 }
                 while let Some(entry) = reads.join_next().await {
                     entries.push(entry??);
