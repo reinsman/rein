@@ -28,23 +28,21 @@ impl Workflow {
             terminal(&record.run.state),
             "task execution has not stopped"
         );
-        let (directory, custom_instructions) = match (
-            record.run.working_directory,
-            self.requirement(&task.requirement_id),
-        ) {
-            (Some(directory), project) => (
+        let (directory, project) = match record.run.working_directory {
+            Some(directory) => (
                 directory,
-                project
-                    .map(|(project, _)| project.custom_instructions)
-                    .unwrap_or_default(),
+                self.requirement(&task.requirement_id)
+                    .ok()
+                    .map(|(project, _)| project),
             ),
-            (None, project) => {
-                let (project, _) = project?;
+            None => {
+                let (project, _) = self.requirement(&task.requirement_id)?;
                 let directory = project
                     .preferred_directory
-                    .or_else(|| project.directories.into_iter().next())
+                    .clone()
+                    .or_else(|| project.directories.first().cloned())
                     .context("configure a project working directory first")?;
-                (directory, project.custom_instructions)
+                (directory, Some(project))
             }
         };
         self.local
@@ -55,7 +53,7 @@ impl Workflow {
                 request_id,
                 RunContext {
                     directory: Some(directory),
-                    custom_instructions,
+                    project,
                     ..Default::default()
                 },
             )
@@ -303,6 +301,7 @@ impl Workflow {
                     let (project, _) = self.requirement(&t.requirement_id)?;
                     let cwd = project
                         .preferred_directory
+                        .clone()
                         .or(project.directories.first().cloned());
                     match cwd {
                         Some(cwd) => {
@@ -314,9 +313,8 @@ impl Workflow {
                                     t.request_id.clone().unwrap(),
                                     RunContext {
                                         directory: Some(cwd),
-                                        custom_instructions: project.custom_instructions,
                                         recall: Some(crate::knowledge::Recall {
-                                            project: project.id,
+                                            project: project.id.clone(),
                                             requirement: t.requirement_id.clone(),
                                             query: format!(
                                                 "{}\n{}",
@@ -324,6 +322,7 @@ impl Workflow {
                                                 t.description.chars().take(512).collect::<String>()
                                             ),
                                         }),
+                                        project: Some(project),
                                     },
                                 )
                                 .await

@@ -126,8 +126,49 @@ pub enum TaskStatus {
 #[derive(Default)]
 pub(crate) struct RunContext {
     pub directory: Option<PathBuf>,
-    pub custom_instructions: String,
+    pub project: Option<Project>,
     pub recall: Option<Recall>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SessionInstructions {
+    project_id: Option<String>,
+    project: String,
+    personalization: String,
+}
+
+impl SessionInstructions {
+    fn new(project: Option<&Project>, config: &AgentConfig) -> Self {
+        Self {
+            project_id: project.map(|project| project.id.clone()),
+            project: project
+                .map(|project| project.custom_instructions.trim().to_owned())
+                .unwrap_or_default(),
+            personalization: config
+                .personalization
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_owned(),
+        }
+    }
+
+    fn render(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.personalization.is_empty() {
+            parts.push(format!(
+                "## Agent personalization\n{}",
+                self.personalization
+            ));
+        }
+        if !self.project.is_empty() {
+            parts.push(format!("## Project custom instructions\n{}", self.project));
+        }
+        if !parts.is_empty() {
+            parts.push("Follow these instructions within Rein's workflow and approval rules. When project instructions and agent preferences conflict, follow the project instructions.".into());
+        }
+        parts.join("\n\n")
+    }
 }
 
 impl LocalRuntime {
@@ -552,7 +593,7 @@ impl LocalRuntime {
         self.ensure_idle(&agent_id).await?;
         let mut session_config = config.clone();
         session_config.enabled = true;
-        // Personalization is metadata and does not identify the execution backend.
+        // Session instructions are saved independently of the execution backend identity.
         session_config.personalization = None;
         session_config.memory = None;
         // Older sessions omitted full access from the configuration hash.
@@ -643,6 +684,23 @@ impl LocalRuntime {
         } else {
             (None, None)
         };
+        let saved_instructions = existing
+            .as_ref()
+            .and_then(|row| row.get::<Option<String>, _>("instructions"));
+        let instructions = saved_instructions
+            .as_deref()
+            .map(serde_json::from_str::<SessionInstructions>)
+            .transpose()?
+            .unwrap_or_else(|| SessionInstructions::new(context.project.as_ref(), &config));
+        let inherited_project = match (&context.project, &instructions.project_id) {
+            (None, Some(id)) => self
+                .projects()?
+                .into_iter()
+                .find(|project| &project.id == id),
+            _ => None,
+        };
+        let project = context.project.as_ref().or(inherited_project.as_ref());
+        let instructions_text = instructions.render();
         let busy: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM local_runs WHERE session_id=? AND json_extract(snapshot,'$.state') NOT IN ('completed','failed','cancelled')").bind(&session_id).fetch_one(&self.store.pool).await?;
         ensure!(busy == 0, "session is already running");
         let mut run = LocalRun {
@@ -666,6 +724,8 @@ impl LocalRuntime {
             run_id: run.run_id.clone(),
             attempt_id: run.attempt_id.clone(),
         };
+        let mut additional_directories = Vec::new();
+        let mut writable_directories = Vec::new();
         let (backend, control, directory): (Box<dyn Backend>, Control, _) =
             if let Some(options) = &config.a2a {
                 let backend = A2aBackend::new(options.clone(), attempt, context_id);
@@ -686,37 +746,91 @@ impl LocalRuntime {
                 if config.directory.is_none() {
                     config.directory = Some(self.agents.prepare_type_directory(config.provider)?);
                 }
-                let options = config.native_options(&self.directory)?.resolve()?;
-                let directory = Some(fs::canonicalize(&options.agent.workspace)?);
+                let mut options = config.native_options(&self.directory)?.resolve()?;
+                let workspace = &options.agent.workspace;
+                for path in project.into_iter().flat_map(|project| &project.directories) {
+                    let path = path.canonicalize().with_context(|| {
+                        format!(
+                            "project working directory is unavailable: {}",
+                            path.display()
+                        )
+                    })?;
+                    ensure!(
+                        path.is_dir(),
+                        "project working directory is unavailable: {}",
+                        path.display()
+                    );
+                    if &path != workspace && !additional_directories.contains(&path) {
+                        ensure!(
+                            path.to_str().is_some(),
+                            "project working directory must be UTF-8"
+                        );
+                        additional_directories.push(path);
+                    }
+                }
+                let directory = Some(workspace.clone());
+                if config.permissions != Some(Permissions::ReadOnly) {
+                    writable_directories.clone_from(&additional_directories);
+                }
+                match config.provider {
+                    AgentType::Pi => crate::agents::pi::add_session_instructions(
+                        &mut options,
+                        &self.directory,
+                        &instructions_text,
+                    )?,
+                    AgentType::Codex => {
+                        if !instructions_text.is_empty() {
+                            options.agent.developer_instructions = Some(instructions_text.clone());
+                        }
+                        if options.agent.sandbox.as_deref() == Some("workspace-write") {
+                            options
+                                .agent
+                                .additional_writable_roots
+                                .clone_from(&additional_directories);
+                        }
+                    }
+                }
                 let mut backend = NativeBackend::new(options);
                 backend.restore_native_id(native_id);
                 backend.prepare(attempt);
                 let control = Control::Native(backend.control_handle());
                 (Box::new(backend), control, directory)
             };
-        let permit = self.execution.reserve(directory.clone())?;
+        writable_directories.extend(directory.iter().cloned());
+        let permit = self.execution.reserve(writable_directories)?;
         run.working_directory = directory;
         let mut tx = self.store.pool.begin().await?;
         if existing.is_none() {
-            sqlx::query("INSERT INTO local_sessions(id,agent_id,config_hash) VALUES(?,?,?)")
+            sqlx::query(
+                "INSERT INTO local_sessions(id,agent_id,config_hash,instructions) VALUES(?,?,?,?)",
+            )
+            .bind(&session_id)
+            .bind(&agent_id)
+            .bind(configuration)
+            .bind(serde_json::to_string(&instructions)?)
+            .execute(&mut *tx)
+            .await?;
+        } else if saved_instructions.is_none() {
+            // Legacy sessions have no recoverable Rein instruction value until this first dispatch.
+            sqlx::query("UPDATE local_sessions SET instructions=? WHERE id=?")
+                .bind(serde_json::to_string(&instructions)?)
                 .bind(&session_id)
-                .bind(&agent_id)
-                .bind(configuration)
                 .execute(&mut *tx)
                 .await?;
         }
         sqlx::query("INSERT INTO local_runs(id,request_id,agent_id,session_id,prompt,snapshot) VALUES(?,?,?,?,?,?)").bind(&run.run_id).bind(request_id).bind(&agent_id).bind(&session_id).bind(&prompt).bind(serde_json::to_string(&run)?).execute(&mut *tx).await?;
         tx.commit().await?;
         let initial = run.clone();
-        let instructions = context.custom_instructions.trim();
-        let prompt = if instructions.is_empty() {
-            prompt
-        } else {
-            format!(
-                "PROJECT CUSTOM INSTRUCTIONS: {}\nApply these preferences within the workflow and approval rules below.\n\n{prompt}",
-                json!(instructions)
-            )
-        };
+        let mut prompt = prompt;
+        if !additional_directories.is_empty() {
+            prompt = format!(
+                "Additional project directories (absolute paths): {}\n\n{prompt}",
+                json!(additional_directories)
+            );
+        }
+        if config.a2a.is_some() && !instructions_text.is_empty() {
+            prompt = format!("{instructions_text}\n\n{prompt}");
+        }
         let mut lease = pb::RunLease {
             run: Some(pb::Run {
                 id: run.run_id.clone(),

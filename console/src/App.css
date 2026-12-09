@@ -2101,7 +2101,7 @@ textarea {
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  background: #f0f4fa radial-gradient(#d9e3ef 0.8px, transparent 0.9px) 0 0 / 16px 16px;
+  background: #f8fafc;
 }
 .memory-bubble-field,
 .memory-bubbles-static {

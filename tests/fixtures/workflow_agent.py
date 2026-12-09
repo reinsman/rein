@@ -240,7 +240,7 @@ source = source.replace(
 )
 source = source.replace('    item = "message-" + str(count)\n',
     '    item = "message-" + str(count)\n    save_fork_turn(prompt, text, item)\n', 1)
-source = source.replace(marker, marker + """    if prompt.startswith("PROJECT CUSTOM INSTRUCTIONS: "):
+source = source.replace(marker, marker + """    if prompt.startswith("Additional project directories (absolute paths): "):
         _, _, prompt = prompt.partition("\\n\\n")
 """)
 exec(compile(source, str(fixture), "exec"), {"__name__": "__main__", "__file__": str(fixture), "workflow_artifacts": workflow_artifacts, "Path": Path})

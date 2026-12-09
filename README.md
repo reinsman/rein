@@ -127,6 +127,8 @@ Agent 配置示例：
 
 项目创建与编辑沿用 Agent 设置的弹窗、侧栏分类、配置行和底部操作样式，分为「基本设置」「工作目录」和「自定义指令」，显式保存到本机。项目可关联多个已存在的本机绝对路径工作目录，保留添加顺序；首个目录默认为首选，也可在编辑项目时切换首选。工作目录和自定义指令保存在 `<REIND_HOME>/projects/<项目 ID>.json` 的 `directories`、`preferred_directory` 和 `custom_instructions` 字段。Agent 的「个性化设置」保存在对应 Agent JSON 的 `personalization` 字段。项目列表只在页面加载、创建和编辑项目后读取，不参与 Agent 状态轮询。
 
+项目内执行以首选目录为工作目录，同时将其他项目目录告知本地 Agent。Codex 使用工作区写入沙箱时会合并这些路径与原生可写目录，审批模式沿用 Agent 配置。Pi 使用启动账户的文件权限。新会话保存项目自定义指令和 Agent 个性化，续聊时重用同一份文本。侧边分叉继承原会话的指令，升级前的旧会话在首次续聊时保存当时的设置。
+
 Console 管理项目、需求、Spec 和 Todo。侧栏的 Spec 与需求节点通过同一实时连接显示运行状态：蓝色转圈表示执行中，对话问号表示等待用户回复或审批，Spec 另有异常、暂停、待开始和完成图标。需求仅汇总 Todo 的实际运行、交互与异常状态；已入队任务异常停止或当前轮验收失败时也显示警告，普通停止、暂停及空闲不显示状态图标；状态图标紧跟节点名称，与右侧功能按钮分开。Spec 汇总主 Agent、文档同步和关联任务；当前文档待确认或流程可提交验证／完成时，显示进入下一阶段的箭头，优先于自动执行的暂停标记。交互优先展示，悬停可查看同时存在的其他状态。需求页显示该需求的全部任务；左侧需求的编辑按钮旁可新建 Spec。每份 Spec 使用 Waypoints 节点图标和独立的主 Agent 会话，中间标题为“需求名称 - Spec 名称”，右侧显示需求、设计、任务、验证四个页签。Agent 对话沿用 Markdown、折叠执行过程、原生审批/输入、历史和停止执行，没有模拟消息回退。
 
 rein-spec 在生成需求前先审视问题定义、跨领域搜索经典问题与成熟解法，再按依赖决策树分轮澄清；同轮问题给出推荐选项和自定义回答，用户确认共同理解后才起草 `requirements.md`，随后仍需审阅需求、设计与任务文档。Console 支持 Codex 多题选项及说明、Pi 选择请求和自定义输入，不默认选择推荐项；问题卡仍限制在当前聊天区一半高度，内容过长可在卡内滚动。
@@ -164,7 +166,7 @@ Spec 任务页默认展示任务进度，保留编辑和预览入口查看或修
 
 执行器复用现有原生/A2A 通道；自动编排要求执行端能访问这些本机产物路径，未返回有效文件的执行不会误报完成。技能安装需在 Console 明确确认，不自动批准 CLI 的权限请求。
 
-Pi 和 Codex 入口分别在 `src/agents/pi.rs`、`src/agents/codex.rs`，原生协议复用 `a2alinker::native`。沿用原生认证和扩展，权限及技能覆盖由单 Agent 配置决定；运行中收到的交互仍需用户明确回复。同一目录最多一个原生执行，全局最多四个执行，同一 Agent 串行。
+Pi 和 Codex 入口分别在 `src/agents/pi.rs`、`src/agents/codex.rs`，原生协议复用 `a2alinker::native`。沿用原生认证和扩展，权限及技能覆盖由单 Agent 配置决定；运行中收到的交互仍需用户明确回复。执行目录及额外可写项目目录存在重叠时串行执行。全局最多四个执行，同一 Agent 串行。
 
 历史与会话引用重启后保留；正常结束后通过 Codex thread ID / Pi session 文件或 A2A context 恢复。stop / SIGINT / SIGTERM 会先取消并清理执行。异常退出不会自动重跑任务：未确认结束的历史标记失败并禁止旧会话续接，远端或脱离进程组的工具可能仍需手动检查。SQLite 历史尚无自动清理策略。
 
@@ -206,10 +208,6 @@ npm run test:e2e --prefix console
 知识原文保存在 `reind.sqlite`，可通过本地 API 添加、编辑和删除。若需启用检索，在 reind 根目录的 `knowledge.json` 中单独配置索引服务的 `url` 和 `api_key`，然后启动或重启 reind。可选的 `rerank_url` 指向本地重排服务。Agent 记忆连接和项目索引分别授权。
 
 ```bash
-# 使用专用 OpenViking 和 Qwen 测试服务验证索引、作用域和任务提示词。
-REIN_TEST_OPENVIKING_CONFIG="/path/to/test-knowledge.json" \
-  cargo test --test cli knowledge_openviking_recall_reaches_native_task -- --ignored
-
 # 替换索引后，从 SQLite 重建。
 curl -fsS -X POST http://127.0.0.1:8920/api/knowledge/rebuild
 ```

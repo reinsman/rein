@@ -29,7 +29,7 @@ import { Action, Icon } from './shared'
 const personalizationCategory = {
   name: '个性化设置',
   icon: 'tune',
-  description: '记录此 Agent 的回复风格或个人偏好，内容保存在此 Agent 的配置中。',
+  description: '设置此 Agent 的回复风格或个人偏好。保存后的修改只对新会话生效。',
 }
 const memoryCategory = {
   name: '记忆',

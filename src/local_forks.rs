@@ -186,12 +186,14 @@ impl LocalRuntime {
         .await?;
         let mut transaction = self.store.pool.begin().await?;
         sqlx::query(
-            "INSERT INTO local_sessions (id,agent_id,config_hash,native_id) VALUES (?,?,?,?)",
+            "INSERT INTO local_sessions (id,agent_id,config_hash,native_id,instructions)
+             SELECT ?,?,?,?,instructions FROM local_sessions WHERE id=?",
         )
         .bind(&id)
         .bind(&record.agent_id)
         .bind(hash)
         .bind(forked)
+        .bind(&run.session_id)
         .execute(&mut *transaction)
         .await?;
         sqlx::query("INSERT INTO local_chat_forks (id,source_session_id,source_run_id,working_directory) VALUES (?,?,?,?)")

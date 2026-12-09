@@ -27,6 +27,16 @@ impl LocalStore {
         sqlx::raw_sql(include_str!("../migrations/0005_knowledge.sql"))
             .execute(&pool)
             .await?;
+        let has_instructions: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('local_sessions') WHERE name='instructions')",
+        )
+        .fetch_one(&pool)
+        .await?;
+        if !has_instructions {
+            sqlx::query("ALTER TABLE local_sessions ADD COLUMN instructions TEXT")
+                .execute(&pool)
+                .await?;
+        }
         Ok(Self { pool })
     }
 }

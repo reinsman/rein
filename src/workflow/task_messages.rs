@@ -118,6 +118,7 @@ impl Workflow {
             let (project, _) = self.requirement(&spec.requirement_id)?;
             let directory = project
                 .preferred_directory
+                .clone()
                 .or(project.directories.first().cloned())
                 .context("configure a project working directory first")?;
             let target = self.spec_dir(&spec).join("tasks.md");
@@ -188,7 +189,7 @@ impl Workflow {
                     request_id.clone(),
                     RunContext {
                         directory: Some(directory),
-                        custom_instructions: project.custom_instructions,
+                        project: Some(project),
                         ..Default::default()
                     },
                 )

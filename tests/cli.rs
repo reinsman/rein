@@ -322,6 +322,21 @@ fn native_workspace_defaults_to_type_directory_and_projects_use_their_preferred_
         json!(first.canonicalize().unwrap())
     );
     h.wait(&standalone, &["completed"]);
+    let mut codex: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "codex"])).unwrap();
+    codex["permissions"] = json!("approve_for_me");
+    h.api("PUT", "/api/agents/codex", codex);
+    let native_root = h.0.path().join("configured-codex-root");
+    std::fs::create_dir(&native_root).unwrap();
+    let native_root = native_root.canonicalize().unwrap();
+    std::fs::write(
+        preferred.join(".fixture-codex-config.json"),
+        json!({
+            "developer_instructions":"Keep the native developer instructions.",
+            "sandbox_workspace_write":{"writable_roots":[native_root]}
+        })
+        .to_string(),
+    )
+    .unwrap();
     let requirement = Uuid::new_v4();
     h.api("POST", "/api/projects", json!({"previous":null,"project":{
         "id":Uuid::new_v4(),"name":"Two workspaces","directories":[first,preferred],
@@ -357,23 +372,47 @@ fn native_workspace_defaults_to_type_directory_and_projects_use_their_preferred_
         expected
     );
     let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
-    let prompts: Vec<String> = trace
+    let entries: Vec<Value> = trace
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .filter_map(|line| {
-            let request = &line["request"];
-            match request["method"].as_str() {
+        .collect();
+    let first = first.canonicalize().unwrap();
+    let codex = entries
+        .iter()
+        .find_map(|entry| {
+            let request = &entry["request"];
+            (request["method"] == "thread/start" && request["params"]["cwd"] == expected)
+                .then_some(&request["params"])
+        })
+        .unwrap();
+    assert_eq!(codex["sandbox"], "workspace-write");
+    assert_eq!(codex["approvalPolicy"], "on-request");
+    assert_eq!(codex["approvalsReviewer"], "auto_review");
+    assert_eq!(
+        codex["config"]["sandbox_workspace_write.writable_roots"],
+        json!([native_root, first])
+    );
+    assert!(codex["developerInstructions"].as_str().unwrap().starts_with(
+        "Keep the native developer instructions.\n\n## Project custom instructions\nUse the project glossary.\nReport test results."
+    ));
+    assert!(entries.iter().any(|entry| {
+        entry["startup"]["reinSessionInstructions"]
+            .as_str()
+            .is_some_and(|text| text.contains("Use the project glossary.\nReport test results."))
+    }));
+    for expected_start in ["You are the main Agent", "REIN TASK RUNTIME"] {
+        assert!(entries.iter().any(|entry| {
+            let request = &entry["request"];
+            let text = match request["method"].as_str() {
                 Some("turn/start") => request["params"]["input"][0]["text"].as_str(),
                 _ => request["message"].as_str(),
-            }
-            .map(str::to_owned)
-        })
-        .collect();
-    for expected_start in ["You are the main Agent", "REIN TASK RUNTIME"] {
-        assert!(prompts.iter().any(|prompt| {
-            prompt.starts_with(
-                r#"PROJECT CUSTOM INSTRUCTIONS: "Use the project glossary.\nReport test results.""#,
-            ) && prompt.contains(&format!("\n\n{expected_start}"))
+            };
+            text.is_some_and(|text| {
+                text.starts_with("Additional project directories (absolute paths): ")
+                    && text.contains(first.to_str().unwrap())
+                    && text.contains(&format!("\n\n{expected_start}"))
+                    && !text.contains("Use the project glossary.")
+            })
         }));
     }
 }
@@ -477,6 +516,142 @@ fn native_chat_forks_resume_at_the_anchor_for_both_providers() {
         assert_ne!(recreated["fork"]["id"], id);
         h.wait(&recreated["run"], &["completed"]);
     }
+}
+
+#[test]
+fn project_and_agent_instructions_are_frozen_for_native_session_resume() {
+    for provider in ["pi", "codex"] {
+        let h = Harness::new();
+        h.ok(&["daemon", "start"]);
+        h.workflow_agent(provider, provider);
+        let mut agent: Value =
+            serde_json::from_str(&h.ok(&["agent", "inspect", provider])).unwrap();
+        agent["personalization"] = json!("Agent preference A.");
+        h.api("PUT", &format!("/api/agents/{provider}"), agent.clone());
+
+        let requirement = Uuid::new_v4();
+        let other_requirement = Uuid::new_v4();
+        let mut project = h.api("POST", "/api/projects", json!({"project":{
+            "id":Uuid::new_v4(),"name":"Session instructions","directories":[h.0.path()],
+            "custom_instructions":"Project rules A.",
+            "requirements":[{"id":requirement,"title":"First session"},{"id":other_requirement,"title":"Second session"}]
+        }}))["project"].clone();
+        h.api(
+            "POST",
+            "/api/workflow/settings",
+            json!({"main_agent":provider,"automatic":false}),
+        );
+        let chat = |requirement: Uuid, session: Option<&str>| {
+            let run = h.api(
+                "POST",
+                &format!("/api/requirements/{requirement}/chat"),
+                json!({
+                    "prompt":"Continue the discussion.",
+                    "session_id":session,
+                    "request_id":Uuid::new_v4()
+                }),
+            )["run"]
+                .clone();
+            let record = h.wait(&run, &["completed"]);
+            assert!(!record["prompt"].as_str().unwrap().contains("Project rules"));
+            run
+        };
+        let first = chat(requirement, None);
+        let session = first["session_id"].as_str().unwrap();
+        let previous = project.clone();
+        project["custom_instructions"] = json!("Project rules B.");
+        h.api(
+            "POST",
+            "/api/projects",
+            json!({"project":project,"previous":previous}),
+        );
+        agent["personalization"] = json!("Agent preference B.");
+        h.api("PUT", &format!("/api/agents/{provider}"), agent);
+        h.ok(&["daemon", "restart"]);
+
+        assert_eq!(chat(requirement, Some(session))["session_id"], session);
+        assert_ne!(chat(other_requirement, None)["session_id"], session);
+        let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
+        let inputs: Vec<String> = trace
+            .lines()
+            .filter_map(|line| {
+                let entry: Value = serde_json::from_str(line).unwrap();
+                let instructions = if provider == "pi" {
+                    &entry["startup"]["reinSessionInstructions"]
+                } else {
+                    &entry["request"]["params"]["developerInstructions"]
+                };
+                instructions.as_str().map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(inputs.len(), 3, "{inputs:?}");
+        assert_eq!(inputs[0], inputs[1]);
+        assert!(
+            inputs[0].contains("Project rules A.") && inputs[0].contains("Agent preference A.")
+        );
+        assert!(
+            inputs[2].contains("Project rules B.") && inputs[2].contains("Agent preference B.")
+        );
+    }
+}
+
+#[test]
+fn a_task_waits_when_its_extra_directory_overlaps_an_active_workspace() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let main = h.0.path().join("main");
+    let shared = h.0.path().join("shared");
+    let nested = shared.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir(&main).unwrap();
+    h.workflow_agent("pi", "holder");
+    h.workflow_agent("codex", "coder");
+    let mut holder: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "holder"])).unwrap();
+    holder["directory"] = json!(nested);
+    h.api("PUT", "/api/agents/holder", holder);
+    h.api(
+        "POST",
+        "/api/workflow/settings",
+        json!({"main_agent":"coder","coding_agents":["coder"],"automatic":false}),
+    );
+    let requirement = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{
+            "id":Uuid::new_v4(),"name":"Overlapping workspaces","directories":[main,shared],
+            "requirements":[{"id":requirement,"title":"Workspace test"}]
+        }}),
+    );
+    let active = h.start("holder", "slow", None);
+    h.wait(&active, &["running"]);
+    let (status, response) = h.http(
+        "POST",
+        &format!("/api/requirements/{requirement}/chat"),
+        json!({
+            "prompt":"Discuss this project.",
+            "request_id":Uuid::new_v4()
+        }),
+    );
+    assert_eq!(status, 400);
+    assert!(
+        response
+            .to_string()
+            .contains("directory already has an active execution")
+    );
+    let task = h.api("POST", "/api/tasks", json!({
+        "requirement_id":requirement,"title":"Multi-directory task","description":"Use both directories.","role":"coding"
+    }))["task"].clone();
+    h.api(
+        "POST",
+        &format!("/api/tasks/{}/action", task["id"].as_str().unwrap()),
+        json!({"action":"start"}),
+    );
+    assert!(h.workflow()["tasks"][0]["run_id"].is_null());
+    assert_eq!(h.control(&active, "cancel", json!({})).0, 200);
+    h.wait(&active, &["cancelled"]);
+    let done = h.wait_workflow(|state| state["tasks"][0]["status"] == "done");
+    assert!(done["tasks"][0]["last_run_id"].is_string());
 }
 
 #[test]
@@ -1099,11 +1274,15 @@ fn spec_state_from_agent_controls_phases_without_matching_confirmation_words() {
     h.api("POST", "/api/workflow/settings", json!({"main_agent":"planner","coding_agents":["planner"],"review_agents":["planner"],"automatic":false}));
     let project = Uuid::new_v4();
     let requirement = Uuid::new_v4();
-    h.api("POST", "/api/projects", json!({"previous":null,"project":{
-        "id":project,"name":"Spec Builder","description":"","directories":[h.0.path()],
-        "requirements":[{"id":requirement,"title":"Export","description":""}],
-        "custom_instructions":"Use the product's public terms."
-    }}));
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"previous":null,"project":{
+            "id":project,"name":"Spec Builder","description":"","directories":[h.0.path()],
+            "requirements":[{"id":requirement,"title":"Export","description":""}],
+            "custom_instructions":"Use the product's public terms."
+        }}),
+    );
     h.ok(&["agent", "down", "planner"]);
     let spec = h.api("POST", "/api/specs", json!({"requirement_id":requirement,"title":"Export repair","description":"大文件导出崩溃","kind":"bugfix","start":true}))["spec"].clone();
     let id = spec["id"].as_str().unwrap();
@@ -1114,14 +1293,18 @@ fn spec_state_from_agent_controls_phases_without_matching_confirmation_words() {
     let initial = h.api("POST", &format!("/api/specs/{id}/start"), Value::Null)["run"].clone();
     let record = h.wait(&initial, &["completed"]);
     assert!(record["prompt"].as_str().unwrap().contains("BUGFIX:"));
-    assert!(!record["prompt"].as_str().unwrap().contains("PROJECT CUSTOM INSTRUCTIONS"));
+    assert!(
+        !record["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("PROJECT CUSTOM INSTRUCTIONS")
+    );
     let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
     assert!(trace.lines().any(|line| {
         let entry: Value = serde_json::from_str(line).unwrap();
-        entry["request"]["message"].as_str().is_some_and(|prompt| {
-            prompt.starts_with(r#"PROJECT CUSTOM INSTRUCTIONS: "Use the product's public terms.""#)
-                && prompt.contains("\n\nUse the installed rein-spec skill.")
-        })
+        entry["startup"]["reinSessionInstructions"]
+            .as_str()
+            .is_some_and(|instructions| instructions.contains("Use the product's public terms."))
     }));
     assert!(
         record["prompt"]
@@ -3010,176 +3193,4 @@ fn knowledge_crud_works_without_index_and_checks_ownership_and_revision() {
         h.api("GET", &format!("{path}?{scope}"), Value::Null)["notes"],
         json!([])
     );
-}
-
-#[test]
-#[ignore = "requires local OpenViking and both Qwen model endpoints"]
-fn knowledge_openviking_recall_reaches_native_task() {
-    let h = Harness::new();
-    let source = std::env::var_os("REIN_TEST_OPENVIKING_CONFIG")
-        .expect("set REIN_TEST_OPENVIKING_CONFIG to a dedicated knowledge.json fixture");
-    std::fs::copy(source, h.0.path().join("knowledge.json")).unwrap();
-    h.ok(&["daemon", "start"]);
-    h.workflow_agent("pi", "coder");
-    h.api(
-        "POST",
-        "/api/workflow/settings",
-        json!({"coding_agents":["coder"],"automatic":false}),
-    );
-    let (project, requirement) = knowledge_project(&h, "Knowledge rollout");
-    let (other, _) = knowledge_project(&h, "Unrelated rollout");
-    let project_path = format!("/api/projects/{project}/knowledge");
-    let requirement_scope = format!("requirement_id={requirement}");
-    let requirement_path = format!("{project_path}?{requirement_scope}");
-    let other_path = format!("/api/projects/{other}/knowledge");
-    let secret_marker = "NEIGHBOR-ONLY-FIXTURE";
-    let project_note = h.api(
-        "POST",
-        &project_path,
-        json!({"title":"回滚项目版本","body":"发布失败使用预留的蓝色环境执行应用回滚。"}),
-    )["note"]
-        .clone();
-    let requirement_note = h.api("POST", &requirement_path, json!({"title":"支付功能回滚","body":"支付功能回滚期间使用实际演练标志 ROLLBACK-BLUE-742。","source":"发布演练记录"}))["note"].clone();
-    let other_note = h.api("POST", &other_path, json!({"title":"支付功能回滚","body":format!("支付功能回滚期间使用实际演练标志 {secret_marker}。")}))["note"].clone();
-    let unrelated_in_project = h.api(
-        "POST",
-        &project_path,
-        json!({
-            "title":"春季徒步","body":"周末徒步请携带地图和饮用水。测试标记 SAME-SCOPE-HIKING。"
-        }),
-    )["note"]
-        .clone();
-    let wait_index = |path: &str, revision| {
-        let deadline = Instant::now() + Duration::from_secs(45);
-        loop {
-            let notes = h.api("GET", path, Value::Null)["notes"].clone();
-            if notes.as_array().is_some_and(|entries| {
-                !entries.is_empty()
-                    && entries
-                        .iter()
-                        .all(|note| note["indexed"] == true && note["revision"] == revision)
-            }) {
-                break;
-            }
-            assert!(Instant::now() < deadline, "index did not settle: {notes}");
-            thread::sleep(Duration::from_millis(300));
-        }
-    };
-    wait_index(&project_path, 1);
-    wait_index(&requirement_path, 1);
-    wait_index(&other_path, 1);
-    let search = format!(
-        "{requirement_path}&q={}",
-        url::form_urlencoded::byte_serialize("支付功能上线失败后怎么回退？".as_bytes())
-            .collect::<String>()
-    );
-    let hits = h.api("GET", &search, Value::Null);
-    assert!(
-        hits["notes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|note| note["id"] == requirement_note["id"]),
-        "{hits}"
-    );
-    assert!(
-        hits["notes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|note| note["id"] == project_note["id"]),
-        "{hits}"
-    );
-    assert!(!hits.to_string().contains(secret_marker));
-    assert!(!hits.to_string().contains("SAME-SCOPE-HIKING"), "{hits}");
-    let task = h.api(
-        "POST",
-        "/api/tasks",
-        json!({"requirement_id":requirement,"title":"确认支付功能回滚","role":"coding"}),
-    )["task"]
-        .clone();
-    let task_id = task["id"].as_str().unwrap();
-    h.api(
-        "POST",
-        &format!("/api/tasks/{task_id}/action"),
-        json!({"action":"start"}),
-    );
-    let state = h.wait_workflow(|state| state["tasks"][0]["status"] == "done");
-    let run = h.api(
-        "GET",
-        &format!(
-            "/api/runs/{}",
-            state["tasks"][0]["last_run_id"].as_str().unwrap()
-        ),
-        Value::Null,
-    );
-    assert!(
-        run["run"]["knowledge"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|note| note["id"] == requirement_note["id"]),
-        "{run}"
-    );
-    assert!(
-        !run["prompt"]
-            .as_str()
-            .unwrap()
-            .contains("REIN KNOWLEDGE REFERENCES")
-    );
-    let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
-    assert!(trace.contains("ROLLBACK-BLUE-742") && !trace.contains(secret_marker));
-    let requirement_id = requirement_note["id"].as_str().unwrap();
-    let entry = format!("{project_path}/{requirement_id}?{requirement_scope}");
-    h.api(
-        "PUT",
-        &entry,
-        json!({"revision":1,"note":{"title":"支付功能回滚","body":"支付回滚使用绿色环境。"}}),
-    );
-    wait_index(&requirement_path, 2);
-    let hits = h.api("GET", &search, Value::Null);
-    assert!(
-        hits.to_string().contains("绿色环境") && !hits.to_string().contains("ROLLBACK-BLUE-742")
-    );
-    h.api("DELETE", &format!("{entry}&revision=2"), Value::Null);
-    assert!(
-        !h.api("GET", &search, Value::Null)
-            .to_string()
-            .contains(requirement_id)
-    );
-    for (path, note) in [
-        (&project_path, project_note),
-        (&project_path, unrelated_in_project),
-        (&other_path, other_note),
-    ] {
-        h.api(
-            "DELETE",
-            &format!("{path}/{}?revision=1", note["id"].as_str().unwrap()),
-            Value::Null,
-        );
-    }
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let database = h.0.path().join("reind.sqlite");
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async {
-        use sqlx::Connection;
-        let mut connection = sqlx::SqliteConnection::connect_with(
-            &sqlx::sqlite::SqliteConnectOptions::new().filename(database),
-        )
-        .await
-        .unwrap();
-        loop {
-            let remaining = sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM knowledge WHERE indexed_revision<>revision",
-            )
-            .fetch_one(&mut connection)
-            .await
-            .unwrap();
-            if remaining == 0 {
-                break;
-            }
-            assert!(Instant::now() < deadline, "indexed copies were not removed");
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    });
 }

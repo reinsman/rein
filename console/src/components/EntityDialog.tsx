@@ -73,12 +73,12 @@ export function EntityDialog({
     directories: {
       label: '工作目录',
       icon: 'computer',
-      description: '管理项目可用的本机目录，并指定任务执行时优先使用的目录。',
+      description: '首选目录用于启动 Agent，其他目录也可供本地 Agent 访问，读写范围取决于 Agent 权限。',
     },
     instructions: {
       label: '自定义指令',
       icon: 'doc',
-      description: '保存后应用于此项目的需求讨论、Spec 与任务执行。可填写回复语言、代码约定或验证要求。',
+      description: '为项目设置回复语言、代码约定或验证要求。保存后的修改只对新会话生效。',
     },
   } as const
   return (

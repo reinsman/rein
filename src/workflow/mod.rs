@@ -308,6 +308,7 @@ impl Workflow {
         let (project, requirement) = self.requirement(id)?;
         let directory = project
             .preferred_directory
+            .clone()
             .or(project.directories.first().cloned())
             .context("configure a project working directory first")?;
         let direct = ["添加任务：", "添加任务:", "新建任务：", "新建任务:"]
@@ -366,7 +367,7 @@ impl Workflow {
                 request_id,
                 RunContext {
                     directory: Some(directory),
-                    custom_instructions: project.custom_instructions,
+                    project: Some(project),
                     ..Default::default()
                 },
             )

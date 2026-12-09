@@ -6,6 +6,7 @@ pub mod native;
 
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -62,9 +63,9 @@ pub struct LocalEvent {
     pub event: Value,
 }
 
-// Native agents sharing a directory must not write to it concurrently.
+// Project directories can overlap even when the two primary directories differ.
 #[derive(Clone, Default)]
-pub struct ExecutionManager(Arc<Mutex<HashMap<String, Option<std::path::PathBuf>>>>);
+pub struct ExecutionManager(Arc<Mutex<HashMap<String, Vec<PathBuf>>>>);
 pub struct ExecutionPermit {
     manager: ExecutionManager,
     id: String,
@@ -75,17 +76,19 @@ impl Drop for ExecutionPermit {
     }
 }
 impl ExecutionManager {
-    pub fn reserve(&self, directory: Option<std::path::PathBuf>) -> Result<ExecutionPermit> {
+    pub fn reserve(&self, directories: Vec<PathBuf>) -> Result<ExecutionPermit> {
         let mut active = self.0.lock().unwrap();
         ensure!(active.len() < 4, "execution capacity reached");
-        if let Some(path) = &directory {
-            ensure!(
-                !active.values().any(|d| d.as_ref() == Some(path)),
-                "directory already has an active execution"
-            );
-        }
+        ensure!(
+            !active.values().flatten().any(|locked| {
+                directories
+                    .iter()
+                    .any(|path| path.starts_with(locked) || locked.starts_with(path))
+            }),
+            "directory already has an active execution"
+        );
         let id = Uuid::new_v4().to_string();
-        active.insert(id.clone(), directory);
+        active.insert(id.clone(), directories);
         Ok(ExecutionPermit {
             manager: self.clone(),
             id,
