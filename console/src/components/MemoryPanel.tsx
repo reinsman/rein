@@ -12,14 +12,16 @@ import {
 import { reinService } from '../services/reinService'
 import { MemoryActivity } from './MemoryActivity'
 import { MemoryBubbles, type BubbleSelection, type MemoryBubble } from './MemoryBubbles'
+import { MemoryGraph, type MemoryBranch as GraphBranch, type MemoryLink } from './MemoryGraph'
 import { memoryFragments } from './memoryFragments'
 import { MemoryFileActions, MemoryFileDialog, type MemoryFileRequest } from './MemoryFileActions'
 import { Action, Icon } from './shared'
 
 type MemoryCard = Pick<MemoryBubble, 'id' | 'category' | 'tone' | 'title'> & {
-  branch: string
   excerpt?: string
   markdown?: string | null
+  score?: number
+  related?: MemoryLink[]
   file?: Omit<MemoryFileRequest, 'action'>
   unsynced?: boolean
 }
@@ -42,7 +44,7 @@ function projectBranch(
   id: string,
   label: string,
   tone: string,
-  items?: { id: string; title: string }[],
+  items?: GraphBranch['items'],
 ): MemoryBranch {
   return {
     id,
@@ -51,9 +53,9 @@ function projectBranch(
     items: items?.map((item) => ({
       id: `${id}:${item.id}`,
       title: item.title,
-      branch: id,
       category: label,
       tone,
+      related: item.related?.map(([branch, id]) => [branch, `${branch}:${id}`]),
     })),
   }
 }
@@ -100,12 +102,17 @@ function projectBranches(agentId: string, data: AppData, memory?: ProjectMemory)
     const task = tasksById.get(message.task_id)
     if (task && message.run_id) tasksByRun.set(message.run_id, task)
   }
-  const sessions = memory?.sessions.map(({ id, run_id, title }) => {
+  const sessions = memory?.sessions.map(({ id, run_id, title, source_session_id }) => {
     const spec = specsBySession.get(id)
-    const requirementId = requirementsBySession.get(id)
-    const scope =
-      spec?.title ?? tasksByRun.get(run_id)?.title ?? requirementTitles.get(requirementId ?? '')
-    return { id, title: scope ? `${scope} · 会话` : title.trim() || '未命名会话' }
+    const task = tasksByRun.get(run_id)
+    const requirement = requirementsBySession.get(id)
+    const related: MemoryLink[] = []
+    if (spec) related.push(['specs', spec.id])
+    if (task) related.push(['tasks', task.id])
+    if (requirement) related.push(['requirements', requirement])
+    if (source_session_id) related.push(['sessions', source_session_id])
+    const scope = spec?.title ?? task?.title ?? requirementTitles.get(requirement ?? '')
+    return { id, title: scope ? `${scope} · 会话` : title.trim() || '未命名会话', related }
   })
 
   return [
@@ -118,10 +125,51 @@ function projectBranches(agentId: string, data: AppData, memory?: ProjectMemory)
         .map(({ id, name }) => ({ id, title: name })),
     ),
     projectBranch('sessions', '会话', 'violet', sessions),
-    projectBranch('knowledge', '知识', 'blue', memory?.knowledge),
-    projectBranch('requirements', '需求', 'gold', requirements),
-    projectBranch('tasks', '任务', 'violet', tasks),
-    projectBranch('specs', 'Spec', 'blue', specs),
+    projectBranch(
+      'knowledge',
+      '知识',
+      'blue',
+      memory?.knowledge.map(({ id, title, session_ids }) => ({
+        id,
+        title,
+        related: session_ids?.map((sessionId) => ['sessions', sessionId]),
+      })),
+    ),
+    projectBranch(
+      'requirements',
+      '需求',
+      'gold',
+      requirements.map(({ id, title, projectId }) => ({
+        id,
+        title,
+        related: [['projects', projectId]],
+      })),
+    ),
+    projectBranch(
+      'tasks',
+      '任务',
+      'violet',
+      tasks.map(({ id, title, requirementId, queue }) => ({
+        id,
+        title,
+        related: queue?.spec_id
+          ? [
+              ['specs', queue.spec_id],
+              ['requirements', requirementId],
+            ]
+          : [['requirements', requirementId]],
+      })),
+    ),
+    projectBranch(
+      'specs',
+      'Spec',
+      'blue',
+      specs.map(({ id, title, requirement_id }) => ({
+        id,
+        title,
+        related: [['requirements', requirement_id]],
+      })),
+    ),
   ]
 }
 
@@ -160,7 +208,6 @@ function openVikingBranches(entries: OpenVikingMemory['entries']): MemoryBranch[
     }
     branch.items.push({
       id: path,
-      branch: id,
       category: branch.label,
       tone: branch.tone,
       title: fileName(path),
@@ -175,18 +222,18 @@ function openVikingBranches(entries: OpenVikingMemory['entries']): MemoryBranch[
 function searchCards(search: MemorySearchResult | undefined, entries: OpenVikingMemory['entries']) {
   const snapshot = new Map(entries.map(({ path, content }) => [path, content]))
   return (search?.hits ?? []).flatMap(
-    ({ uri, path, category, text, content, editable }): MemoryCard[] => {
+    ({ uri, path, category, text, score, content, editable }): MemoryCard[] => {
       if (!isMarkdownFile(path) || !isMarkdownFile(uri) || snapshot.get(path) === null) return []
       const info = categories.get(category ?? '') ?? categories.get(path.split('/')[0])
       return [
         {
           id: uri,
-          branch: '',
           category: info?.label ?? category ?? '记忆',
           tone: info?.tone ?? 'neutral',
           title: fileName(path),
           excerpt: excerpt(text === uri ? content : (text ?? content)),
           markdown: content ?? snapshot.get(path),
+          score,
           file: { path, uri, editable },
           unsynced: !snapshot.has(path),
         },
@@ -196,20 +243,18 @@ function searchCards(search: MemorySearchResult | undefined, entries: OpenViking
 }
 
 function documentBubbles(cards: MemoryCard[]): MemoryBubble[] {
-  return cards.flatMap((card) => {
-    const parts = card.file
-      ? memoryFragments(card.markdown)
-      : [{ title: card.title, summary: card.title }]
-    return parts.map(({ title, summary }, index) => ({
+  return cards.flatMap((card) =>
+    memoryFragments(card.markdown).map(({ title, summary }, index) => ({
       id: JSON.stringify([card.id, index]),
       cardId: card.id,
       category: card.category,
       tone: card.tone,
       title,
       summary,
-      source: card.file ? card.title : undefined,
-    }))
-  })
+      source: card.title,
+      score: card.score,
+    })),
+  )
 }
 
 function MemoryCards({
@@ -243,6 +288,9 @@ function MemoryCards({
                 <span>{item.category}</span>
               </span>
               {item.unsynced && <span className="memory-card-status">未同步</span>}
+              {item.score !== undefined && (
+                <span className="memory-score">相关性 {item.score.toFixed(2)}</span>
+              )}
             </div>
             {file ? (
               <button
@@ -324,7 +372,10 @@ export function MemoryPanel({
   )
   const results = useMemo(() => searchCards(search, entries), [search, entries])
   const visible = submitted ? results : listed
-  const bubbles = useMemo(() => documentBubbles(visible), [visible])
+  const bubbles = useMemo(
+    () => (usesOpenViking ? documentBubbles(visible) : []),
+    [visible, usesOpenViking],
+  )
 
   useEffect(() => {
     const controller = new AbortController()
@@ -357,11 +408,11 @@ export function MemoryPanel({
   }, [agent.id, submitted])
 
   useEffect(() => {
-    if (selection?.fragmentId)
+    if (selection && (!usesOpenViking || selection.fragmentId))
       document
         .getElementById(`memory-card-${selection.cardId}`)
         ?.scrollIntoView({ block: 'nearest' })
-  }, [selection, branchId])
+  }, [selection, branchId, usesOpenViking])
 
   function resetResults(next?: string) {
     setFileNotice('')
@@ -385,7 +436,6 @@ export function MemoryPanel({
   function selectBubble(bubble: MemoryBubble) {
     const card = visible.find(({ id }) => id === bubble.cardId)
     if (!card) return
-    if (!card.file) setBranchId(card.branch)
     setSelection({ cardId: card.id, fragmentId: bubble.id })
   }
 
@@ -531,13 +581,26 @@ export function MemoryPanel({
             {fileNotice}
           </p>
         )}
-        <MemoryBubbles
-          items={bubbles}
-          selection={selection}
-          suspended={tab !== 'memory' || fileRequest !== undefined}
-          onSelect={selectBubble}
-          onClear={() => setSelection(undefined)}
-        />
+        {usesOpenViking ? (
+          <MemoryBubbles
+            items={bubbles}
+            selection={selection}
+            suspended={tab !== 'memory' || fileRequest !== undefined}
+            onSelect={selectBubble}
+            onClear={() => setSelection(undefined)}
+          />
+        ) : (
+          <MemoryGraph
+            agent={agent.name}
+            branches={projectIndex}
+            ready={!load.pending && Boolean(data.workflow || data.workflowError)}
+            onBranch={selectBranch}
+            onItem={(branch, id) => {
+              setBranchId(branch)
+              setSelection({ cardId: id })
+            }}
+          />
+        )}
         {submitted ? (
           <section className="memory-search-results" aria-labelledby="memory-search-results-title">
             <header className="memory-records-header">

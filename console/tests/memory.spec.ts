@@ -62,6 +62,8 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
   const providerSettings = connection.getByRole('region', { name: 'OpenViking', exact: true })
   const urlInput = providerSettings.getByRole('textbox', { name: 'API URL' })
   const keyInput = providerSettings.getByLabel('API Key', { exact: true })
+  const thresholdInput = providerSettings.getByRole('spinbutton', { name: '相关性阈值' })
+  const saveConnection = providerSettings.getByRole('button', { name: '保存配置', exact: true })
   const connectionTest = providerSettings.getByRole('region', { name: '连接测试', exact: true })
   const testConnection = connectionTest.getByRole('button', { name: '测试连接', exact: true })
   const showDetails = connectionTest.getByRole('button', { name: '查看状态详情', exact: true })
@@ -72,6 +74,7 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
   await expect(providerSettings).toHaveCSS('border-bottom-width', '1px')
   await expect(urlInput).toHaveValue('')
   await expect(keyInput).toHaveAttribute('placeholder', '输入 API Key')
+  await expect(thresholdInput).toHaveValue('0.60')
   await urlInput.fill(apiUrl)
   await keyInput.fill('wrong-test-key')
   await expect(keyInput).toHaveAttribute('type', 'password')
@@ -106,15 +109,41 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
   await expect(testOutput).not.toContainText(apiKey)
   await hideDetails.click()
   await expect(testOutput).toBeHidden()
-  await providerSettings.getByRole('button', { name: '保存配置', exact: true }).click()
+  await saveConnection.click()
   await expect(keyInput).toHaveValue('')
   await expect(keyInput).toHaveAttribute('placeholder', '••••1234')
   const configFile = join(runtime, 'memory.json')
-  expect(JSON.parse(await readFile(configFile, 'utf8'))).toEqual({ url: apiUrl, api_key: apiKey })
+  expect(JSON.parse(await readFile(configFile, 'utf8'))).toEqual({
+    url: apiUrl,
+    api_key: apiKey,
+    score_threshold: 0.6,
+  })
   expect((await stat(configFile)).mode & 0o777).toBe(0o600)
   expect(await (await request.get('/api/openviking/settings')).json()).toEqual({
     url: apiUrl,
     api_key_hint: '••••1234',
+    score_threshold: 0.6,
+  })
+  await thresholdInput.fill('1.1')
+  await expect(saveConnection).toBeDisabled()
+  await expect(thresholdInput).toHaveAttribute('aria-invalid', 'true')
+  await providerSettings.getByRole('button', { name: '放弃修改', exact: true }).click()
+  await expect(thresholdInput).toHaveValue('0.60')
+  expect(
+    (
+      await request.put('/api/openviking/settings', {
+        data: { url: apiUrl, score_threshold: -0.1 },
+      })
+    ).status(),
+  ).toBe(400)
+  await thresholdInput.fill('0.40')
+  await saveConnection.click()
+  await expect(providerSettings.getByRole('button', { name: '放弃修改', exact: true })).toHaveCount(
+    0,
+  )
+  expect(JSON.parse(await readFile(configFile, 'utf8'))).toMatchObject({
+    api_key: apiKey,
+    score_threshold: 0.4,
   })
   await unlink(oldConnection)
   await rm(join(runtime, 'openviking'), { recursive: true })
@@ -145,6 +174,10 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
   const memory = page.getByRole('region', { name: 'Memory 栏' })
   const categories = memory.getByRole('group', { name: '记忆分类' })
   await expect(categories.getByRole('button', { name: /^项目/ })).toBeVisible()
+  const graph = memory.getByRole('img', { name: `${name} 的记忆图谱` })
+  await expect(graph.locator('canvas')).toBeVisible()
+  await expect(memory.getByRole('button', { name: '适应视图' })).toBeVisible()
+  await expect(memory.getByRole('region', { name: '记忆碎片' })).toHaveCount(0)
   const searchBox = memory.getByRole('searchbox', { name: '搜索记忆' })
   await expect(searchBox).toHaveCount(0)
   expect(
@@ -153,6 +186,7 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
   const settings = page.getByRole('button', { name: `${name}设置` })
   const dialog = page.getByRole('dialog', { name: `Agent 设置 · ${name}` })
   const source = dialog.getByRole('combobox', { name: '接入记忆' })
+  const injectMemory = dialog.getByRole('switch', { name: '新对话注入记忆' })
   const sync = dialog.getByRole('button', { name: '同步记忆', exact: true })
   async function openMemorySettings() {
     await settings.click()
@@ -161,12 +195,19 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
 
   await openMemorySettings()
   await expect(source).toHaveText('关闭记忆')
+  await expect(injectMemory).toHaveCount(0)
   await source.click()
   const options = page.getByRole('listbox')
   await expect(options.getByRole('option', { name: '关闭记忆' }).locator('svg')).toBeVisible()
   const openViking = options.getByRole('option', { name: 'OpenViking 托管' })
   await expect(openViking.locator('svg')).toBeVisible()
   await openViking.click()
+  await expect(injectMemory).toHaveAttribute('aria-checked', 'false')
+  await dialog.getByRole('button', { name: '新对话记忆说明' }).hover()
+  await expect(page.getByRole('tooltip')).toContainText('系统设置的相关性阈值')
+  await expect(page.getByRole('tooltip')).toContainText('取首尾各 250 个字符')
+  await injectMemory.click()
+  await expect(injectMemory).toHaveAttribute('aria-checked', 'true')
   await expect(dialog.getByRole('textbox', { name: 'OV 基础路径' })).toHaveValue(basePath)
   await expect(dialog.getByRole('button', { name: '测试连接' })).toHaveCount(0)
   await expect(dialog.getByLabel('API Key', { exact: true })).toHaveCount(0)
@@ -184,6 +225,7 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
     await page.mouse.move(0, 0)
   }
   const bubbles = memory.getByRole('region', { name: '记忆碎片' })
+  await expect(graph).toHaveCount(0)
   await searchBox.fill('编辑器')
   await expect(results).toBeHidden()
   await searchBox.press('Enter')
@@ -193,6 +235,7 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
     .filter({ has: page.getByRole('button', { name: 'context-search.md', exact: true }) })
   const unsyncedActions = unsyncedRow.getByRole('group', { name: '记忆文件操作' })
   await expect(unsyncedRow).toContainText('未同步')
+  await expect(unsyncedRow.getByText('相关性 0.42', { exact: true })).toBeVisible()
   await page.mouse.move(0, 0)
   await expect(unsyncedActions).toHaveCSS('opacity', '0')
   await unsyncedHit.hover()
@@ -209,12 +252,14 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
   await openMemorySettings()
   await sync.click()
   await expect(dialog.getByText('最近同步')).toBeVisible()
+  await expect(injectMemory).toHaveAttribute('aria-checked', 'true')
   const { memory: disk } = JSON.parse(
     await readFile(join(dirname(base.directory), 'agents', `${name}.json`), 'utf8'),
   )
   expect(disk).toEqual({
     provider: 'openviking',
     base_path: basePath,
+    inject_on_new_chat: true,
     last_synced_at: expect.any(Number),
   })
   await expect(sync).toBeEnabled()
@@ -277,11 +322,11 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
   await expect(results).not.toContainText('目录外记录')
   await expect(results).not.toContainText('其他 Agent 的记录')
   const syncedHit = results.getByRole('button', { name: 'shortcuts.md', exact: true })
-  await expect(
-    results
-      .getByRole('listitem')
-      .filter({ has: page.getByRole('button', { name: 'shortcuts.md', exact: true }) }),
-  ).not.toContainText('未同步')
+  const syncedRow = results
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('button', { name: 'shortcuts.md', exact: true }) })
+  await expect(syncedRow).not.toContainText('未同步')
+  await expect(syncedRow.getByText('相关性 0.87', { exact: true })).toBeVisible()
   await syncedHit.click()
   const selectSynced = results.getByRole('button', { name: '选择记忆 shortcuts.md' })
   await expect(previewMode).toHaveAttribute('aria-pressed', 'true')
@@ -318,6 +363,7 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
   const selectionSummary = bubbles.getByRole('region', { name: '碎片摘要' })
   await expect(selectionSummary).toContainText('保留编辑器快捷键。')
   await expect(selectionSummary).toContainText('shortcuts.md')
+  await expect(selectionSummary).toContainText('相关性 0.87')
   await expect(results).not.toContainText('偏好概览')
   await expect(results).not.toContainText('folder.md')
   await expect(results).not.toContainText('data.json')
@@ -328,6 +374,7 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('button', { name: 'Memory', exact: true }).click()
   await expectTwoColumns(results)
+  await expect(unsyncedRow.getByText('相关性 0.42', { exact: true })).toBeVisible()
   await selectUnsynced.press('Enter')
   await expect(selectUnsynced).toHaveAttribute('aria-pressed', 'true')
   const unsyncedBubble = motionField.getByRole('button', {
@@ -370,6 +417,22 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
   })
   expect(aliasSearch.ok()).toBeTruthy()
   expect((await aliasSearch.json()).hits).toHaveLength(2)
+  const stricter = await request.put('/api/openviking/settings', {
+    data: { url: apiUrl, score_threshold: 0.6 },
+  })
+  expect(stricter.ok()).toBeTruthy()
+  const strictSearch = await request.post('/api/agents/memory-alias/memory/search', {
+    data: { query: '编辑器' },
+  })
+  expect(strictSearch.ok()).toBeTruthy()
+  expect((await strictSearch.json()).hits.map((hit: { score: number }) => hit.score)).toEqual([
+    0.87,
+  ])
+  expect(
+    (
+      await request.put('/api/openviking/settings', { data: { url: apiUrl, score_threshold: 0.4 } })
+    ).ok(),
+  ).toBeTruthy()
 
   const invalid = await request.put(agentUrl, {
     data: { ...base, name, memory: { provider: 'openviking', base_path: `${basePath}/../other` } },
@@ -607,9 +670,86 @@ test('Agent settings sync OpenViking memory, persist it, and switch back to the 
   await expect(categories.getByRole('button', { name: /^项目/ })).toBeVisible()
   await expect(categories.getByRole('button', { name: /^偏好/ })).toHaveCount(0)
   await expect(searchBox).toHaveCount(0)
+  await expect(graph.locator('canvas')).toBeVisible()
+  await expect(bubbles).toHaveCount(0)
 })
 
-test('Agent Memory shows scoped bubbles, two-column records and activity on desktop and mobile', async ({
+test('Opted-in Pi and Codex receive relevant memories only on a new chat', async ({ request }) => {
+  const { agents } = await (await request.get('/api/agents')).json()
+  const runtime = dirname(agents.find((agent: { name: string }) => agent.name === 'pi').directory)
+  const savedConnection = await (await request.get('/api/openviking/settings')).json()
+  const credentials = savedConnection.url
+    ? { url: savedConnection.url }
+    : JSON.parse(await readFile(join(runtime, 'ov-connection.json'), 'utf8'))
+  expect(
+    (
+      await request.put('/api/openviking/settings', {
+        data: { ...credentials, score_threshold: 0.6 },
+      })
+    ).ok(),
+  ).toBeTruthy()
+
+  const query = '检查新对话记忆'
+  for (const provider of ['pi', 'codex']) {
+    const { skills: _skills, ...base } = agents.find(
+      (agent: { name: string }) => agent.name === provider,
+    )
+    const name = `memory-chat-${provider}`
+    const memory = { provider: 'openviking', base_path: 'viking://~/peers/memory-agent/memories' }
+    const agent = { ...base, name, memory }
+    const agentUrl = `/api/agents/${name}`
+    expect((await request.post('/api/agents', { data: agent })).ok()).toBeTruthy()
+    expect(
+      (await request.post(`${agentUrl}/availability`, { data: { enabled: true } })).ok(),
+    ).toBeTruthy()
+
+    async function send(prompt: string, session_id?: string) {
+      const response = await request.post('/api/runs', {
+        data: { agent_id: name, prompt, session_id, request_id: randomUUID() },
+      })
+      expect(response.ok()).toBeTruthy()
+      const { run } = await response.json()
+      await expect
+        .poll(async () => {
+          const record = await (await request.get(`/api/runs/${run.run_id}`)).json()
+          expect(record.prompt).toBe(prompt)
+          return record.run.state
+        })
+        .toBe('completed')
+      const lines = (await readFile(join(runtime, 'agent-trace.jsonl'), 'utf8')).trim().split('\n')
+      const turns = lines
+        .map((line) => JSON.parse(line).request)
+        .filter((entry) => entry?.type === 'prompt' || entry?.method === 'turn/start')
+      const native = turns.at(-1)
+      return { sessionId: run.session_id, prompt: native.message ?? native.params.input[0].text }
+    }
+
+    const off = await send(query)
+    expect(off.prompt).toBe(query)
+    expect(
+      (
+        await request.put(agentUrl, {
+          data: { ...agent, enabled: true, memory: { ...memory, inject_on_new_chat: true } },
+        })
+      ).ok(),
+    ).toBeTruthy()
+    expect((await send(query, off.sessionId)).prompt).toBe(query)
+    const fresh = await send(query)
+    expect(fresh.prompt).toContain('REIN MEMORY REFERENCES')
+    expect(fresh.prompt).toContain('preferences/chat.md')
+    expect(fresh.prompt).toContain('新对话测试记忆片段')
+    expect(fresh.prompt).not.toMatch(/低相关性片段|未评分片段|目录外片段/)
+    expect((await send(query, fresh.sessionId)).prompt).toBe(query)
+    const longPrompt = `${'🌱'.repeat(249)}首中间省略的背景${query.padStart(250, '尾')}`
+    const longChat = await send(longPrompt)
+    expect(longChat.prompt).toContain('新对话测试记忆片段')
+    expect(longChat.prompt.endsWith(longPrompt)).toBe(true)
+    expect((await send('无关')).prompt).toBe('无关')
+    expect((await send('检索失败')).prompt).toBe('检索失败')
+  }
+})
+
+test('Agent Memory shows the local graph, scoped records and activity on desktop and mobile', async ({
   page,
   request,
 }, testInfo) => {
@@ -671,24 +811,22 @@ test('Agent Memory shows scoped bubbles, two-column records and activity on desk
   const activityPanel = memory.getByRole('tabpanel', { name: '活动' })
   const taskTitle = '验证发布流程'
   const categories = memory.getByRole('group', { name: '记忆分类' })
-  const bubbles = memory.getByRole('region', { name: '记忆碎片' })
+  const graph = memory.getByRole('img', { name: 'pi 的记忆图谱' })
+  const canvas = graph.locator('canvas')
   await expect(memoryTab).toHaveAttribute('aria-selected', 'true')
   const header = await memory.locator('header.panel-header').boundingBox()
   const tabs = await memory.getByRole('tablist', { name: 'Agent 信息页签' }).boundingBox()
   expect(tabs!.y).toBeGreaterThanOrEqual(header!.y + header!.height)
   await expect(categories.getByRole('button')).toHaveCount(6)
   await expect(categories.getByRole('button', { name: /^项目 [1-9]/ })).toBeVisible()
-  await expect(bubbles).toBeVisible()
-  const field = bubbles.locator('.memory-bubble-field')
-  const motion = field.getByRole('button', { name: `项目：${project.name}`, exact: true })
-  const firstPosition = await motion.evaluate((button) => button.getBoundingClientRect().y)
-  await expect
-    .poll(() => motion.evaluate((button) => button.getBoundingClientRect().y))
-    .toBeLessThan(firstPosition - 10)
+  await expect(canvas).toBeVisible()
+  await memory.getByRole('button', { name: '放大图谱' }).click()
+  await memory.getByRole('button', { name: '缩小图谱' }).click()
+  await memory.getByRole('button', { name: '适应视图' }).click()
   await expectTwoColumns(memory.getByRole('region', { name: '记忆条目' }))
 
   const separator = page.getByRole('separator', { name: '调整聊天与任务栏宽度' })
-  const panelWidth = () => bubbles.evaluate((element) => element.clientWidth)
+  const panelWidth = () => canvas.evaluate((element) => element.clientWidth)
   const originalWidth = await panelWidth()
   for (let i = 0; i < 6; i++) await separator.press('ArrowRight')
   await expect.poll(panelWidth).toBeLessThan(originalWidth - 100)
@@ -698,12 +836,8 @@ test('Agent Memory shows scoped bubbles, two-column records and activity on desk
     await memory.screenshot({ path: testInfo.outputPath('memory-desktop.png') })
 
   await expect(memory.getByRole('region', { name: '项目节点' })).toHaveCount(0)
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  await bubbles.getByRole('button', { name: `项目：${project.name}`, exact: true }).click()
+  await categories.getByRole('button', { name: /^项目 [1-9]/ }).click()
   await expect(memory.getByRole('region', { name: '项目节点' })).toContainText(project.name)
-  await expect(
-    memory.getByRole('region', { name: '项目节点' }).getByRole('listitem'),
-  ).toHaveAttribute('data-selected', 'true')
   for (const [branch, title] of [
     ['需求', requirement.title],
     ['任务', '验证发布流程'],
@@ -717,7 +851,7 @@ test('Agent Memory shows scoped bubbles, two-column records and activity on desk
   await memoryTab.press('ArrowRight')
   await expect(activityTab).toBeFocused()
   await activityTab.press('Enter')
-  await expect(bubbles).toBeHidden()
+  await expect(graph).toBeHidden()
   const taskCards = activityPanel
     .getByRole('list', { name: '任务活动时间线' })
     .getByRole('listitem')
@@ -744,7 +878,7 @@ test('Agent Memory shows scoped bubbles, two-column records and activity on desk
   await page.keyboard.press('Escape')
   await expect(detail).toBeHidden()
   await memoryTab.click()
-  await expect(bubbles).toBeVisible()
+  await expect(canvas).toBeVisible()
   await expect(memory.getByRole('region', { name: '会话节点' })).toBeVisible()
 
   await page.getByRole('button', { name: '与codex对话', exact: true }).click()
@@ -763,9 +897,7 @@ test('Agent Memory shows scoped bubbles, two-column records and activity on desk
   await expectTwoColumns(memory.getByRole('region', { name: '记忆条目' }))
   await categories.getByRole('button', { name: /^Spec [1-9]/ }).click()
   await expect(memory.getByRole('region', { name: 'Spec节点' })).toContainText('发布流程 Spec')
-  await expect(
-    bubbles.getByRole('button', { name: 'Spec：发布流程 Spec', exact: true }),
-  ).toBeVisible()
+  await expect(canvas).toBeVisible()
   if (process.env.REIN_MEMORY_SCREENSHOTS)
     await page.screenshot({ path: testInfo.outputPath('memory-mobile.png') })
   await activityTab.click()
@@ -783,17 +915,27 @@ test('Agent Memory shows scoped bubbles, two-column records and activity on desk
 
 test('Memory bubbles fit their labels and wait for the field to clear between rounds', async ({
   page,
+  request,
 }) => {
-  const longTitle = '带有很长标题的会话'.repeat(10)
-  await page.route('**/api/agents/codex/memory', (route) =>
+  const { agents } = await (await request.get('/api/agents')).json()
+  const { skills: _skills, ...base } = agents.find((agent: { name: string }) => agent.name === 'pi')
+  const name = 'bubble-agent'
+  expect(
+    (
+      await request.post('/api/agents', {
+        data: { ...base, name, memory: { provider: 'openviking' } },
+      })
+    ).ok(),
+  ).toBeTruthy()
+  const longTitle = '带有很长标题的记忆'.repeat(10)
+  await page.route(`**/api/agents/${name}/memory`, (route) =>
     route.fulfill({
       json: {
-        provider: 'disabled',
-        sessions: [
-          { id: 'short', run_id: 'short', title: '短会话' },
-          { id: 'long', run_id: 'long', title: longTitle },
+        provider: 'openviking',
+        entries: [
+          { path: 'events/short.md', content: '短记忆' },
+          { path: 'events/long.md', content: longTitle },
         ],
-        knowledge: [],
       },
     }),
   )
@@ -816,12 +958,12 @@ test('Memory bubbles fit their labels and wait for the field to clear between ro
     }).observe(document, { childList: true, subtree: true })
   })
   await page.goto('/')
-  await page.getByRole('button', { name: '与codex对话', exact: true }).click()
+  await page.getByRole('button', { name: `与${name}对话`, exact: true }).click()
   const field = page.locator('.memory-bubble-field')
-  const short = field.getByRole('button', { name: '会话：短会话', exact: true })
-  const long = field.getByRole('button', { name: `会话：${longTitle}`, exact: true })
+  const short = field.getByRole('button', { name: '事件：短记忆', exact: true })
+  const long = field.getByRole('button', { name: `事件：${longTitle}`, exact: true })
   await expect(long).toHaveText(/\.\.\.$/)
-  await expect(short).toHaveText('会话：短会话')
+  await expect(short).toHaveText('事件：短记忆')
   expect((await short.boundingBox())!.width).toBeLessThan((await long.boundingBox())!.width)
   await expect(long).toHaveCSS('width', '300px')
   const readSpawns = () =>
@@ -830,9 +972,9 @@ test('Memory bubbles fit their labels and wait for the field to clear between ro
     .poll(async () => (await readSpawns()).length, { timeout: 8500 })
     .toBeGreaterThanOrEqual(3)
   expect((await readSpawns()).slice(0, 3)).toEqual([
-    { title: '会话：短会话', present: 1 },
-    { title: `会话：${longTitle}`, present: 2 },
-    { title: '会话：短会话', present: 1 },
+    { title: '事件：短记忆', present: 1 },
+    { title: `事件：${longTitle}`, present: 2 },
+    { title: '事件：短记忆', present: 1 },
   ])
 })
 

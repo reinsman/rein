@@ -2103,6 +2103,31 @@ textarea {
   isolation: isolate;
   background: #f8fafc;
 }
+.memory-graph {
+  background: transparent;
+}
+.memory-canvas-host {
+  position: absolute;
+  inset: 0;
+}
+.memory-canvas-host canvas {
+  display: block;
+  touch-action: none;
+}
+.memory-graph > .memory-status {
+  position: relative;
+}
+.memory-zoom {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+}
 .memory-bubble-field,
 .memory-bubbles-static {
   position: absolute;
@@ -2330,12 +2355,21 @@ textarea {
   min-width: 0;
   max-width: 100%;
 }
+.memory-card-meta:has(.memory-score) {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
 .memory-card-meta .memory-category > :last-child,
 .memory-card-status,
 .memory-card-title,
 .memory-card-excerpt {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memory-score {
+  flex: none;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .memory-card > .memory-file-actions {

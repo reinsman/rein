@@ -24,6 +24,8 @@ pub enum MemoryConfig {
     Openviking {
         #[serde(default)]
         base_path: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        inject_on_new_chat: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_synced_at: Option<u64>,
     },
@@ -58,7 +60,11 @@ pub(crate) fn configure(
     previous: Option<&MemoryConfig>,
 ) -> Option<MemoryConfig> {
     match next {
-        Some(MemoryConfig::Openviking { base_path, .. }) => {
+        Some(MemoryConfig::Openviking {
+            base_path,
+            inject_on_new_chat,
+            ..
+        }) => {
             let base_path = if base_path.trim().is_empty() {
                 format!("viking://user/default/peers/{name}")
             } else {
@@ -68,11 +74,13 @@ pub(crate) fn configure(
                 Some(MemoryConfig::Openviking {
                     base_path: saved,
                     last_synced_at,
+                    ..
                 }) if saved == &base_path => *last_synced_at,
                 _ => None,
             };
             Some(MemoryConfig::Openviking {
                 base_path,
+                inject_on_new_chat,
                 last_synced_at,
             })
         }
@@ -104,6 +112,7 @@ impl AgentFiles {
         let Some(MemoryConfig::Openviking {
             base_path,
             last_synced_at,
+            ..
         }) = &config.memory
         else {
             return Ok(None);
@@ -141,6 +150,7 @@ impl AgentFiles {
         let Some(MemoryConfig::Openviking {
             base_path,
             last_synced_at,
+            ..
         }) = &mut config.memory
         else {
             anyhow::bail!("此 Agent 未配置 OpenViking");
@@ -177,6 +187,7 @@ impl AgentFiles {
         let Some(MemoryConfig::Openviking {
             base_path,
             last_synced_at: Some(timestamp),
+            ..
         }) = &config.memory
         else {
             return Ok(());
@@ -212,6 +223,8 @@ struct ApiConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    score_threshold: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     api_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     root_api_key: Option<String>,
@@ -228,9 +241,11 @@ struct ApiConfig {
 pub(crate) struct ConnectionEdit {
     url: String,
     api_key: Option<String>,
+    score_threshold: Option<f64>,
 }
 
 const SETTINGS: &str = "memory.json";
+const DEFAULT_SCORE_THRESHOLD: f64 = 0.60;
 
 fn connection(directory: &Path) -> Result<ApiConfig> {
     let path = directory.join(SETTINGS);
@@ -265,7 +280,11 @@ impl ApiConfig {
                     .map_or("", |(index, ch)| &key[index + ch.len_utf8()..]);
                 format!("••••{suffix}")
             });
-        json!({ "url": self.url(), "api_key_hint": key_hint })
+        json!({
+            "url": self.url(),
+            "api_key_hint": key_hint,
+            "score_threshold": self.score_threshold.unwrap_or(DEFAULT_SCORE_THRESHOLD)
+        })
     }
 }
 
@@ -273,10 +292,16 @@ fn edited_connection(directory: &Path, edit: ConnectionEdit) -> Result<ApiConfig
     let url = edit.url.trim().trim_end_matches('/');
     base_url(url)?;
     let mut config = connection(directory)?;
+    let score_threshold = edit.score_threshold.or(config.score_threshold);
+    ensure!(
+        score_threshold.is_none_or(|score| (0.0..=1.0).contains(&score)),
+        "相关性阈值必须在 0 到 1 之间"
+    );
     if url != config.url() {
         config = ApiConfig::default();
     }
     config.url = Some(url.into());
+    config.score_threshold = score_threshold;
     if let Some(key) = edit.api_key {
         let key = key.trim();
         if !key.is_empty() {
@@ -306,6 +331,7 @@ pub(crate) fn save_connection_settings(directory: &Path, edit: ConnectionEdit) -
 struct Api {
     http: Client,
     url: Url,
+    score_threshold: f64,
 }
 
 impl Api {
@@ -315,6 +341,11 @@ impl Api {
             "请先在系统设置 → 记忆中配置 OpenViking API URL"
         );
         let url = base_url(config.url())?;
+        let score_threshold = config.score_threshold.unwrap_or(DEFAULT_SCORE_THRESHOLD);
+        ensure!(
+            (0.0..=1.0).contains(&score_threshold),
+            "相关性阈值必须在 0 到 1 之间"
+        );
         let mut headers = header::HeaderMap::new();
         for (name, value) in [
             ("x-api-key", config.api_key.or(config.root_api_key)),
@@ -334,7 +365,11 @@ impl Api {
             .default_headers(headers)
             .timeout(Duration::from_secs(8))
             .build()?;
-        Ok(Self { http, url })
+        Ok(Self {
+            http,
+            url,
+            score_threshold,
+        })
     }
 
     fn request_url(&self, path: &str, query: &[(&str, &str)]) -> Result<Url> {
@@ -568,6 +603,7 @@ struct ContextEntry {
     uri: String,
     category: Option<String>,
     text: Option<String>,
+    score: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -576,6 +612,8 @@ struct SearchHit {
     path: String,
     category: Option<String>,
     text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    score: Option<f64>,
     content: Option<String>,
     editable: bool,
 }
@@ -586,13 +624,12 @@ pub(crate) struct SearchResult {
     partial: bool,
 }
 
-pub(crate) async fn search(runtime: &Path, base_path: &str, query: &str) -> Result<SearchResult> {
-    let query = query.trim();
-    ensure!(
-        !query.is_empty() && query.chars().count() <= 500,
-        "请输入 1–500 个字符的搜索词"
-    );
-    let (api, directory, peer_scoped) = scoped_api(runtime, base_path).await?;
+async fn context_entries(
+    api: &Api,
+    directory: &str,
+    peer_scoped: bool,
+    query: &str,
+) -> Result<(Vec<ContextEntry>, bool)> {
     let request = api
         .http
         .post(api.request_url("api/v1/search/search", &[])?)
@@ -601,8 +638,9 @@ pub(crate) async fn search(runtime: &Path, base_path: &str, query: &str) -> Resu
             "mode": "context",
             "context_type": "memory",
             "peer_scope": if peer_scoped { "actor" } else { "all" },
-            "filter": { "op": "must", "field": "uri", "conds": [&directory], "para": "-d=-1" },
+            "filter": { "op": "must", "field": "uri", "conds": [directory], "para": "-d=-1" },
             "limit": 10,
+            "score_threshold": api.score_threshold,
             "max_tokens": 1600,
             "detail": "abstract",
             "rewrite": false
@@ -611,12 +649,79 @@ pub(crate) async fn search(runtime: &Path, base_path: &str, query: &str) -> Resu
     let result = &mut response["result"];
     let entries: Vec<ContextEntry> = serde_json::from_value(result["entries"].take())
         .context("OpenViking 未返回有效的语义搜索结果")?;
-    let mut partial = match &result["stats"]["retrieval_errors"] {
+    let partial = match &result["stats"]["retrieval_errors"] {
         Value::Array(errors) => !errors.is_empty(),
         Value::Object(errors) => !errors.is_empty(),
         Value::Null | Value::Bool(false) => false,
         _ => true,
     };
+    Ok((entries, partial))
+}
+
+pub(crate) async fn new_chat_context(
+    runtime: &Path,
+    base_path: &str,
+    prompt: &str,
+) -> Result<String> {
+    let prompt = prompt.trim();
+    let length = prompt.chars().count();
+    let query = if length > 500 {
+        let beginning: String = prompt.chars().take(250).collect();
+        let ending: String = prompt.chars().skip(length - 250).collect();
+        format!("{beginning}\n…\n{ending}")
+    } else {
+        prompt.to_owned()
+    };
+    let (api, directory, peer_scoped) = scoped_api(runtime, base_path).await?;
+    let (entries, partial) = context_entries(&api, &directory, peer_scoped, &query).await?;
+    if partial {
+        return Ok(String::new());
+    }
+
+    let mut seen = HashSet::new();
+    let mut context = String::new();
+    for entry in entries.into_iter().filter(|entry| {
+        entry
+            .score
+            .is_some_and(|score| score >= api.score_threshold)
+    }) {
+        let Some(path) =
+            relative_memory_path(&directory, &entry.uri).filter(|path| markdown_file(path))
+        else {
+            continue;
+        };
+        let Some(text) = entry
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty() && *text != entry.uri)
+        else {
+            continue;
+        };
+        if !seen.insert(path.to_owned()) {
+            continue;
+        }
+        let text = text.chars().take(600).collect::<String>();
+        let snippet = json!({"source":path,"text":text}).to_string();
+        if context.len() + snippet.len() + 1 <= 4096 {
+            context.push_str(&snippet);
+            context.push('\n');
+        }
+        if seen.len() == 3 {
+            break;
+        }
+    }
+    Ok(context)
+}
+
+pub(crate) async fn search(runtime: &Path, base_path: &str, query: &str) -> Result<SearchResult> {
+    let query = query.trim();
+    ensure!(
+        !query.is_empty() && query.chars().count() <= 500,
+        "请输入 1–500 个字符的搜索词"
+    );
+    let (api, directory, peer_scoped) = scoped_api(runtime, base_path).await?;
+    let (entries, mut partial) = context_entries(&api, &directory, peer_scoped, query).await?;
     let mut seen = HashSet::new();
     let mut reads = JoinSet::new();
     for (index, entry) in entries.into_iter().enumerate() {
@@ -642,6 +747,7 @@ pub(crate) async fn search(runtime: &Path, base_path: &str, query: &str) -> Resu
                     path,
                     category: entry.category,
                     text: entry.text,
+                    score: entry.score,
                     content,
                     editable,
                 },

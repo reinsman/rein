@@ -197,11 +197,14 @@ npm run test:e2e --prefix console
 
 ### Agent 记忆
 
-在 **系统设置 → 记忆** 中配置远程 OpenViking 的 API URL 和 API Key，并测试连接。共享配置保存在 `~/.reind/memory.json`。使用 `REIND_HOME` 时保存到该目录下的 `memory.json`。页面只显示已保存密钥的部分字符。
+在 **系统设置 → 记忆 → OpenViking** 中设置远程服务的 API URL、API Key 和相关性阈值。阈值默认为 `0.60`，范围为 `0` 到 `1`，用于手动搜索和首轮召回。共享配置保存在 `<REIND_HOME>/memory.json`，其中 `REIND_HOME` 默认为 `~/.reind`。
 
-在 **Agent 设置 → 记忆 → OpenViking 托管** 中填写记忆基础路径并保存。点击 **同步记忆** 后，可以在聊天右栏查看图谱。reind 直接调用远程 OpenViking HTTP API。
+在 **Agent 设置 → 记忆 → OpenViking 托管** 中填写该 Agent 的记忆基础路径。聊天右栏支持手动搜索，点击 **同步记忆** 后可以浏览记忆片段。**新对话注入记忆** 默认关闭。开启后，独立新对话的第一条消息用于搜索该 Agent 的记忆目录。超过 500 个字符时，取开头和结尾各 250 个字符作为检索词。最多三段达到阈值的记忆摘要随完整消息作为首轮参考资料发送。查询无匹配、失败或超时时，对话照常开始。续聊沿用同一会话历史。
 
-旧的 `~/.reind/openviking/` 保存的是早期本地部署数据，可独立备份或清理。
+OpenViking 服务端在 `ov.conf` 中管理以下检索开关。默认值以 [OpenViking v0.5.5 配置文档](https://github.com/volcengine/OpenViking/blob/v0.5.5/docs/zh/guides/01-configuration.md) 为准。
+
+- `retrieval.enable_intent` 默认 `true`。请求带有含消息或摘要的 OpenViking `session_id`，且服务有可用的查询规划模型时，才进行意图分析和查询扩展。Rein 的首轮召回直接以检索词搜索，省略 `session_id`。
+- `retrieval.apply_rerank_to_context` 默认 `false`。开启并配置可用的 `rerank` 模型后，OpenViking 可以对 Rein 使用的 `context` 模式进行重排。相关性阈值应用于 OpenViking 最终使用的分数。
 
 ### 项目知识库
 

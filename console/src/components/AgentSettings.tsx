@@ -5,12 +5,14 @@ import {
   ButtonBase,
   Dialog,
   DialogTitle,
+  IconButton,
   ListItemButton,
   MenuItem,
   Select,
   TextField,
+  Tooltip,
 } from '@mui/material'
-import { Ban, Database } from 'lucide-react'
+import { Ban, Database, Info } from 'lucide-react'
 import type { Agent, AgentConfiguration } from '../types'
 import type { AgentPermissions, AgentSkills } from '../localTypes'
 import {
@@ -34,7 +36,7 @@ const personalizationCategory = {
 const memoryCategory = {
   name: '记忆',
   icon: 'flow',
-  description: '选择此 Agent 在聊天右栏中使用的记忆来源。',
+  description: '选择记忆来源，以及此 Agent 在新对话中如何使用记忆。',
 }
 const categories = [
   { name: '基本设置', icon: 'settings', description: '设置此 Agent 的身份与运行类型。' },
@@ -90,6 +92,7 @@ export function AgentSettings({
   const navRef = useRef<HTMLElement>(null)
   const remote = !!value.a2a
   const openViking = value.memory?.provider === 'openviking' ? value.memory : undefined
+  const injectMemory = openViking?.inject_on_new_chat ?? false
   const defaultMemoryPath = `viking://user/default/peers/${value.name.trim() || '{Agent 名称}'}`
   const savedMemory = agent?.memory?.provider === 'openviking' ? agent.memory : undefined
   const memoryPathSaved =
@@ -202,7 +205,11 @@ export function AgentSettings({
     setMemoryError('')
     try {
       const memory = await reinService.syncAgentMemory(agent.id)
-      setValue((previous) => ({ ...previous, memory }))
+      setValue((previous) =>
+        memory.provider === 'openviking' && previous.memory?.provider === 'openviking'
+          ? { ...previous, memory: { ...previous.memory, last_synced_at: memory.last_synced_at } }
+          : previous,
+      )
     } catch (failure) {
       setMemoryError((failure as Error).message)
     } finally {
@@ -696,6 +703,36 @@ export function AgentSettings({
                           update({ memory: { ...openViking, base_path: event.target.value } })
                         }}
                       />
+                    </Row>
+                    <Row
+                      label="新对话注入记忆"
+                      description="为此 Agent 的新对话首轮添加相关记忆参考。"
+                    >
+                      <div className="agent-memory-actions">
+                        <Tooltip
+                          title="发送独立新对话的第一条消息时，Rein 会搜索此 Agent 的 OpenViking 记忆。消息超过 500 个字符时，取首尾各 250 个字符检索。Rein 按系统设置的相关性阈值选取最多三段摘要，随完整消息作为首轮参考。没有匹配或检索失败时，对话照常开始。"
+                          describeChild
+                        >
+                          <IconButton size="small" aria-label="新对话记忆说明">
+                            <Info size={16} aria-hidden />
+                          </IconButton>
+                        </Tooltip>
+                        <ButtonBase
+                          role="switch"
+                          aria-label="新对话注入记忆"
+                          aria-checked={injectMemory}
+                          className="setting-switch"
+                          disabled={saving || syncingMemory}
+                          onClick={() =>
+                            update({ memory: { ...openViking, inject_on_new_chat: !injectMemory } })
+                          }
+                        >
+                          <img
+                            src={`/icons/switch-MuiSwitchSmall${injectMemory ? 'On' : 'Off'}.svg`}
+                            alt=""
+                          />
+                        </ButtonBase>
+                      </div>
                     </Row>
                     <Row
                       label="记忆同步"

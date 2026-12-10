@@ -55,6 +55,9 @@ const openViking = createServer(async (request, response) => {
       body.mode !== 'context' ||
       body.context_type !== 'memory' ||
       body.peer_scope !== 'actor' ||
+      typeof body.score_threshold !== 'number' ||
+      body.score_threshold < 0 ||
+      body.score_threshold > 1 ||
       'target_uri' in body ||
       request.headers['x-openviking-actor-peer'] !== 'memory-agent' ||
       filter?.field !== 'uri' ||
@@ -71,6 +74,24 @@ const openViking = createServer(async (request, response) => {
         result: { entries: [], stats: { retrieval_errors: [{ domain: 'memory' }] } },
       })
     }
+    const longQuery = `${'🌱'.repeat(249)}首\n…\n${'检查新对话记忆'.padStart(250, '尾')}`
+    if (body.query === '检查新对话记忆' || body.query === longQuery) {
+      return send(200, {
+        status: 'ok',
+        result: {
+          entries: [
+            {
+              uri: `${memoryDirectory}/preferences/chat.md`,
+              text: '新对话测试记忆片段',
+              score: 0.94,
+            },
+            { uri: `${memoryDirectory}/preferences/weak.md`, text: '低相关性片段', score: 0.42 },
+            { uri: `${memoryDirectory}/preferences/unknown.md`, text: '未评分片段' },
+            { uri: `${memoryDirectory}-other/preferences/chat.md`, text: '目录外片段', score: 1 },
+          ],
+        },
+      })
+    }
     const entries =
       body.query === '编辑器'
         ? [
@@ -78,11 +99,13 @@ const openViking = createServer(async (request, response) => {
               uri: shortcutsUri,
               category: 'preferences',
               text: '# 编辑器快捷键\n保留常用编辑设置。',
+              score: 0.87,
             },
             {
               uri: unsyncedUri,
               category: 'experiences',
               text: '# 编辑器搜索经验\n在远程找到相关笔记。',
+              score: 0.42,
             },
             { uri: overviewUri, category: 'preferences', text: '# 偏好概览' },
             { uri: `${memoryDirectory}/folder.md`, text: '# 名称以 .md 结尾的目录' },
@@ -92,7 +115,9 @@ const openViking = createServer(async (request, response) => {
               uri: 'viking://user/default/peers/memory-agent-other/memories/private.md',
               text: '# 其他 Agent 的记录',
             },
-          ].filter(({ uri }) => ![shortcutsUri, unsyncedUri].includes(uri) || files.has(uri))
+          ]
+            .filter(({ uri }) => ![shortcutsUri, unsyncedUri].includes(uri) || files.has(uri))
+            .filter(({ score }) => score === undefined || score >= body.score_threshold)
         : []
     return send(200, { status: 'ok', result: { entries, stats: {} } })
   }
@@ -223,6 +248,7 @@ const child = spawn(resolve(root, 'target/debug/reind'), {
     CODEX_HOME: `${home}/native`,
     PI_CODING_AGENT_DIR: `${home}/native`,
     OPENVIKING_CLI_CONFIG_FILE: connectionFile,
+    A2ALINKER_TEST_TRACE: `${home}/agent-trace.jsonl`,
   },
   stdio: 'inherit',
 })

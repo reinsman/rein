@@ -17,6 +17,7 @@ export type MemorySearchHit = {
   path: string
   category: string | null
   text: string | null
+  score?: number
   content: string | null
   editable: boolean
 }

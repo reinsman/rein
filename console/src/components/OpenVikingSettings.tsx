@@ -4,11 +4,16 @@ import { ChevronDown, CircleCheck, CircleX } from 'lucide-react'
 import { request } from '../services/localService'
 import { Row } from './Settings'
 
-type Connection = { url: string; api_key_hint: string | null }
+type Connection = { url: string; api_key_hint: string | null; score_threshold: number }
 type ConnectionTest = {
   healthy: boolean
   error?: string
   checks: { request: string; http_status: number | null; output: string; error: string | null }[]
+}
+
+function thresholdText(score: number) {
+  const rounded = score.toFixed(2)
+  return Number(rounded) === score ? rounded : String(score)
 }
 
 export function OpenVikingSettings({
@@ -21,6 +26,7 @@ export function OpenVikingSettings({
   const [saved, setSaved] = useState<Connection>()
   const [url, setUrl] = useState('')
   const [key, setKey] = useState<string>()
+  const [scoreInput, setScoreInput] = useState('')
   const [loading, setLoading] = useState(true)
   const [reload, setReload] = useState(0)
   const [operation, setOperation] = useState<'test' | 'save'>()
@@ -30,7 +36,10 @@ export function OpenVikingSettings({
   const headingId = useId()
   const detailsId = useId()
   const addressChanged = url.trim().replace(/\/+$/, '') !== saved?.url
-  const dirty = addressChanged || key !== undefined
+  const score = Number(scoreInput)
+  const validScore = scoreInput !== '' && score >= 0 && score <= 1
+  const dirty =
+    addressChanged || key !== undefined || !validScore || score !== saved?.score_threshold
   const keyHint = !addressChanged && key === undefined ? saved?.api_key_hint : null
   const testError = testResult?.error ?? testResult?.checks.find((check) => check.error)?.error
   const detailLabel = detailsOpen ? '收起状态详情' : '查看状态详情'
@@ -45,6 +54,7 @@ export function OpenVikingSettings({
         if (controller.signal.aborted) return
         setSaved(config)
         setUrl(config.url)
+        setScoreInput(thresholdText(config.score_threshold))
         setLoading(false)
       },
       (failure) => {
@@ -56,13 +66,19 @@ export function OpenVikingSettings({
     return () => controller.abort()
   }, [reload])
 
-  function update(nextUrl: string, nextKey: string | undefined) {
+  function update(nextUrl: string, nextKey: string | undefined, nextScore = scoreInput) {
     setUrl(nextUrl)
     setKey(nextKey)
+    setScoreInput(nextScore)
     setTestResult(undefined)
     setDetailsOpen(false)
     setError('')
-    onDirty(nextUrl.trim().replace(/\/+$/, '') !== saved?.url || nextKey !== undefined)
+    onDirty(
+      nextUrl.trim().replace(/\/+$/, '') !== saved?.url ||
+        nextKey !== undefined ||
+        nextScore === '' ||
+        Number(nextScore) !== saved?.score_threshold,
+    )
   }
 
   async function submit(action: 'test' | 'save') {
@@ -72,7 +88,11 @@ export function OpenVikingSettings({
       setDetailsOpen(false)
     }
     setError('')
-    const body = JSON.stringify({ url: url.trim(), api_key: key })
+    const body = JSON.stringify({
+      url: url.trim(),
+      api_key: key,
+      score_threshold: action === 'save' ? score : undefined,
+    })
     try {
       if (action === 'test') {
         const response = await fetch('/api/openviking/health', {
@@ -95,6 +115,7 @@ export function OpenVikingSettings({
         setSaved(result)
         setUrl(result.url)
         setKey(undefined)
+        setScoreInput(thresholdText(result.score_threshold))
         onDirty(false)
         notify('OpenViking 配置已保存')
       }
@@ -165,6 +186,26 @@ export function OpenVikingSettings({
               },
             }}
             onChange={(event) => update(url, event.target.value || undefined)}
+          />
+        </Row>
+        <Row label="相关性阈值" description="只返回达到此相关性分数的搜索结果。范围 0 到 1。">
+          <TextField
+            fullWidth
+            type="number"
+            value={scoreInput}
+            disabled={!!operation}
+            error={!validScore}
+            helperText={!validScore ? '请输入 0 到 1 之间的数值。' : undefined}
+            slotProps={{
+              htmlInput: {
+                'aria-label': '相关性阈值',
+                min: 0,
+                max: 1,
+                step: 'any',
+                inputMode: 'decimal',
+              },
+            }}
+            onChange={(event) => update(url, key, event.target.value)}
           />
         </Row>
         <section className="openviking-connection-test" aria-label="连接测试">
@@ -247,13 +288,16 @@ export function OpenVikingSettings({
       </div>
       <div className="memory-provider-actions">
         {dirty && (
-          <Button disabled={!!operation} onClick={() => update(saved.url, undefined)}>
+          <Button
+            disabled={!!operation}
+            onClick={() => update(saved.url, undefined, thresholdText(saved.score_threshold))}
+          >
             放弃修改
           </Button>
         )}
         <Button
           variant="contained"
-          disabled={!dirty || !url.trim() || !!operation}
+          disabled={!dirty || !url.trim() || !validScore || !!operation}
           onClick={() => void submit('save')}
         >
           {operation === 'save' ? '正在保存…' : '保存配置'}

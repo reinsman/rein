@@ -8,6 +8,7 @@ export type MemoryBubble = {
   title: string
   summary: string
   source?: string
+  score?: number
 }
 
 export type BubbleSelection = { cardId: string; fragmentId?: string }
@@ -313,6 +314,9 @@ export function MemoryBubbles({
               {active.category}
             </span>
             {active.source && <span className="memory-bubble-source">{active.source}</span>}
+            {active.score !== undefined && (
+              <span className="memory-score">相关性 {active.score.toFixed(2)}</span>
+            )}
           </div>
           <strong>{active.summary}</strong>
         </div>
