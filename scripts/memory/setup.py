@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start a local OpenViking index for development and provision Rein's data API key."""
+"""Start a local OpenViking server for development and provision a data API key."""
 import argparse
 import hashlib
 import json
@@ -63,8 +63,7 @@ def main():
     directory = home / "openviking"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     config_file = directory / "ov.conf"
-    client_file = home / "knowledge.json"
-    previous_client_file = directory / "client.json"
+    client_file = directory / "client.json"
     data = directory / "data"
     fresh_index = not data.exists() or not any(data.iterdir())
     models = f"http://host.docker.internal:{args.model_port}/v1"
@@ -75,9 +74,14 @@ def main():
     if args.action == "stop":
         subprocess.run(compose + ["stop"], check=True, env=env)
         return
-    if client_file.exists() and load(client_file)["url"].rstrip("/") != base:
-        raise SystemExit("Use a separate REIND_HOME for the development OpenViking index")
-    existing_client_file = client_file if client_file.exists() else previous_client_file
+    client = load(client_file) if client_file.exists() else None
+    if client is not None and client["url"].rstrip("/") != base:
+        raise SystemExit("Use a separate REIND_HOME for the development OpenViking server")
+    legacy_client_file = home / "knowledge.json"
+    if client is None and not fresh_index and legacy_client_file.exists():
+        legacy_client = load(legacy_client_file)
+        if legacy_client["url"].rstrip("/") == base:
+            client = legacy_client
     request(f"http://127.0.0.1:{args.model_port}", "/health")
     root = load(config_file)["server"]["root_api_key"] if config_file.exists() else secrets.token_urlsafe(32)
     config = {
@@ -93,7 +97,7 @@ def main():
         # The file is atomically replaced, so recreate its bind mount.
         flags = ["--force-recreate"]
     else:
-        flags = ["--force-recreate"] if fresh_index and existing_client_file.exists() else []
+        flags = ["--force-recreate"] if fresh_index and client is not None else []
     subprocess.run(compose + ["up", "-d"] + flags, check=True, env=env)
     deadline = time.monotonic() + 90
     while True:
@@ -104,17 +108,17 @@ def main():
             if time.monotonic() >= deadline:
                 raise SystemExit("OpenViking did not become ready. Check its Docker logs.")
             time.sleep(1)
-    if existing_client_file.exists() and not fresh_index:
-        key = load(existing_client_file)["api_key"]
+    if client is not None and not fresh_index:
+        key = client["api_key"]
     else:
         result = request(base, "/api/v1/admin/accounts", root,
                          {"account_id": "rein", "admin_user_id": "rein"})["result"]
         key = result["user_key"]
-    client = {"url": base, "api_key": key, "rerank_url": f"http://127.0.0.1:{args.model_port}/v1/rerank"}
-    if not client_file.exists() or load(client_file) != client:
-        save(client_file, client)
+    settings = {"url": base, "api_key": key}
+    if not client_file.exists() or client != settings:
+        save(client_file, settings)
     request(base, "/api/v1/fs/ls?uri=viking%3A%2F%2Fresources", key)
-    print(f"Rein's OpenViking index is ready at {base}")
+    print(f"OpenViking is ready at {base}. Client credentials are in {client_file}.")
 
 
 if __name__ == "__main__":

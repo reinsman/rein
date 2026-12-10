@@ -111,7 +111,7 @@ impl LocalRuntime {
         let native = run.native_session_id.as_ref().context("无法识别原生会话")?;
         let mut config = self.agents.get(&record.agent_id)?;
         ensure!(
-            config.a2a.is_none() && config.provider.name() == run.provider,
+            !config.retired_remote && config.provider.name() == run.provider,
             "原会话的 Agent 类型已更改"
         );
         ensure!(config.enabled, "Agent 已下线，请上线后再发送消息");

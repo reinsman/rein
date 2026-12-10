@@ -42,7 +42,6 @@ export const agentConfigService = {
       name: agent?.name ?? '',
       provider: agent?.provider ?? 'codex',
       enabled: agent?.enabled ?? false,
-      a2a: agent?.a2a ? { ...agent.a2a } : null,
       directory: agent?.directory ?? null,
       executable: agent?.executable ?? null,
       native_config: agent?.native_config ?? null,

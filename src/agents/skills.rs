@@ -194,10 +194,7 @@ fn home() -> Result<PathBuf> {
 }
 
 fn roots(config: &AgentConfig) -> Result<Vec<PathBuf>> {
-    ensure!(
-        config.a2a.is_none(),
-        "远程 A2A Agent 的技能需在远端安装，reind 无法检查"
-    );
+    config.ensure_native()?;
     let home = home()?;
     let mut options = a2alinker::Options::default();
     options.agent.kind = match config.provider {
@@ -301,7 +298,7 @@ pub fn status(config: &AgentConfig, directory: &Path) -> SkillStatus {
     };
     let result = (|| -> Result<()> {
         let mut config = config.clone();
-        if config.a2a.is_none() {
+        if !config.retired_remote {
             let agents = super::AgentFiles(directory.join("agents"));
             let type_directory = agents.type_directory(config.provider);
             config.native_config = agents

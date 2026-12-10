@@ -1,7 +1,5 @@
 //! Loopback-only Console and same-origin JSON API, served by reind itself.
 
-#[path = "web_knowledge.rs"]
-mod knowledge;
 use crate::{
     agents::{AgentConfig, AgentType, Permissions, memory},
     local::{LocalRuntime, Project},
@@ -138,15 +136,6 @@ pub fn router(
         .route("/api/runs/{id}/reply", post(reply))
         .route("/api/runs/{id}/instruction", post(instruction))
         .route("/api/projects", get(projects).post(save_project))
-        .route(
-            "/api/projects/{project}/knowledge",
-            get(knowledge::list).post(knowledge::create),
-        )
-        .route(
-            "/api/projects/{project}/knowledge/{id}",
-            axum::routing::put(knowledge::update).delete(knowledge::remove),
-        )
-        .route("/api/knowledge/rebuild", post(knowledge::rebuild))
         .route("/api/workflow", get(workflow_snapshot))
         .route("/api/workflow/chat-mentions/read", post(read_chat_mentions))
         .route("/api/workflow/settings", post(workflow_settings))
@@ -691,28 +680,11 @@ async fn agent_memory(State(s): State<WebState>, Path(name): Path<String>) -> Ap
     .fetch_all(&s.local.store.pool)
     .await
     .context("read Agent memory sessions")?;
-    let knowledge: String = sqlx::query_scalar(
-        "SELECT json_group_array(json_set(value,'$.session_ids',json(session_ids))) FROM (
-             SELECT reference.value,json_group_array(DISTINCT run.session_id) AS session_ids
-             FROM local_runs AS run, json_each(run.snapshot,'$.knowledge') AS reference
-             WHERE run.agent_id=? AND NOT EXISTS (
-                 SELECT 1 FROM local_chat_forks WHERE id=run.session_id AND deleted=1
-             )
-             GROUP BY reference.value->>'id' HAVING MAX(reference.value->>'revision') IS NOT NULL
-             ORDER BY reference.value->>'title', reference.value->>'id'
-         )",
-    )
-    .bind(&name)
-    .fetch_one(&s.local.store.pool)
-    .await
-    .context("read Agent memory knowledge references")?;
     Ok(Json(json!({
         "provider": "disabled",
         "sessions": sessions.iter().map(|(id, run_id, title, source_session_id)| {
             json!({"id":id, "run_id":run_id, "title":title, "source_session_id":source_session_id})
         }).collect::<Vec<_>>(),
-        "knowledge": serde_json::from_str::<Value>(&knowledge)
-            .context("decode Agent memory knowledge references")?,
     })))
 }
 async fn openviking_settings(State(s): State<WebState>) -> ApiResult {

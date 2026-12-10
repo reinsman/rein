@@ -12,7 +12,7 @@ export interface AgentConfig {
   name: string
   provider: 'pi' | 'codex'
   enabled: boolean
-  a2a: { url: string; token_env?: string | null } | null
+  retired_remote?: boolean
   directory?: string | null
   executable?: string | null
   native_config?: string | null
@@ -40,7 +40,6 @@ export interface Agent extends AgentConfig {
   online: boolean
   disabled: boolean
   cli: string
-  backend: 'native' | 'a2a'
 }
 export type TaskType = 'spec' | 'design' | 'tasks' | 'verification'
 export interface Criterion {

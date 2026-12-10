@@ -105,7 +105,6 @@ async fn serve(path: PathBuf, lock: std::fs::File) -> Result<()> {
     let stop_signal = http_stop.clone();
     let tasks = workflow.spawn_tasks(http_stop.clone());
     let specs = workflow.spawn_specs(http_stop.clone());
-    let knowledge = state.local.knowledge.spawn(http_stop.clone());
     let router = crate::web::router(
         state.local.clone(),
         workflow,
@@ -151,7 +150,6 @@ async fn serve(path: PathBuf, lock: std::fs::File) -> Result<()> {
     http_stop.cancel();
     tasks.await?;
     specs.await?;
-    knowledge.await?;
     state.local.shutdown().await;
     web.await??;
     drop(lock);

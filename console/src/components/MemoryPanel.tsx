@@ -126,16 +126,6 @@ function projectBranches(agentId: string, data: AppData, memory?: ProjectMemory)
     ),
     projectBranch('sessions', '会话', 'violet', sessions),
     projectBranch(
-      'knowledge',
-      '知识',
-      'blue',
-      memory?.knowledge.map(({ id, title, session_ids }) => ({
-        id,
-        title,
-        related: session_ids?.map((sessionId) => ['sessions', sessionId]),
-      })),
-    ),
-    projectBranch(
       'requirements',
       '需求',
       'gold',

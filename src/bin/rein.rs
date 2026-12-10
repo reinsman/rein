@@ -20,7 +20,7 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Commands {
-    /// Manage named local or remote agents
+    /// Manage named local agents
     Agent {
         #[command(subcommand)]
         command: AgentCommand,
@@ -51,12 +51,6 @@ struct AddAgent {
     #[arg(value_enum)]
     provider: AgentType,
     name: String,
-    /// Connect to a remote A2A agent of the specified type
-    #[arg(long, conflicts_with_all = ["directory", "executable", "native_config", "model", "prepare"])]
-    a2a: Option<String>,
-    /// Environment variable containing the remote A2A bearer token
-    #[arg(long, requires = "a2a")]
-    token_env: Option<String>,
     /// Standalone working directory (defaults to the Agent type directory)
     #[arg(long, visible_alias = "workspace")]
     directory: Option<PathBuf>,
@@ -79,9 +73,7 @@ enum DaemonCommand {
     Restart,
 }
 fn main() -> Result<()> {
-    // Accept the requested Go-style spelling as well as the standard --a2a.
-    let args = std::env::args_os().map(|arg| if arg == "-a2a" { "--a2a".into() } else { arg });
-    let request = match Cli::parse_from(args).command {
+    let request = match Cli::parse().command {
         Commands::Daemon {
             command: DaemonCommand::Restart,
         } => {
@@ -118,10 +110,7 @@ fn main() -> Result<()> {
                         provider: options.provider,
                         name: options.name,
                         enabled: false,
-                        a2a: options.a2a.map(|url| rein::execution::a2a::A2aRunOptions {
-                            url,
-                            token_env: options.token_env,
-                        }),
+                        retired_remote: false,
                         directory: options
                             .directory
                             .map(std::fs::canonicalize)

@@ -30,7 +30,6 @@ const maxLabelWidth = 128
 const branchColors: Record<string, string> = {
   projects: '#206854',
   sessions: '#5c4b91',
-  knowledge: '#205b96',
   requirements: '#7b5413',
   tasks: '#5c4b91',
   specs: '#205b96',

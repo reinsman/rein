@@ -24,9 +24,6 @@ impl LocalStore {
         sqlx::raw_sql(include_str!("../migrations/0004_local.sql"))
             .execute(&pool)
             .await?;
-        sqlx::raw_sql(include_str!("../migrations/0005_knowledge.sql"))
-            .execute(&pool)
-            .await?;
         let has_instructions: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('local_sessions') WHERE name='instructions')",
         )

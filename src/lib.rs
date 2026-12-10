@@ -4,7 +4,6 @@ pub mod agents;
 mod chat;
 pub mod daemon;
 pub mod execution;
-mod knowledge;
 pub mod local;
 mod openviking;
 pub mod store;

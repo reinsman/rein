@@ -39,7 +39,7 @@ async function bubbleCenter(bubble: Locator) {
   })
 }
 
-test('Agent settings sync OpenViking memory, persist it, and switch back to the project index', async ({
+test('Agent settings sync OpenViking memory, persist it, and return to local activity', async ({
   page,
   request,
 }, testInfo) => {
@@ -817,7 +817,8 @@ test('Agent Memory shows the local graph, scoped records and activity on desktop
   const header = await memory.locator('header.panel-header').boundingBox()
   const tabs = await memory.getByRole('tablist', { name: 'Agent 信息页签' }).boundingBox()
   expect(tabs!.y).toBeGreaterThanOrEqual(header!.y + header!.height)
-  await expect(categories.getByRole('button')).toHaveCount(6)
+  await expect(categories.getByRole('button')).toHaveCount(5)
+  await expect(categories.getByRole('button', { name: /^知识(?:\s|$)/ })).toHaveCount(0)
   await expect(categories.getByRole('button', { name: /^项目 [1-9]/ })).toBeVisible()
   await expect(canvas).toBeVisible()
   await memory.getByRole('button', { name: '放大图谱' }).click()

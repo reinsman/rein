@@ -681,7 +681,7 @@ test('original split layout, compact rail and mobile chat keep working', async (
   await expect(page.getByRole('complementary', { name: '项目导航' })).toBeVisible()
 })
 
-test('original Agent settings create local and remote providers', async ({ page, request }) => {
+test('Agent settings create a local Agent and show availability', async ({ page, request }) => {
   const { agents } = await (await request.get('/api/agents')).json()
   const directory = agents.find((agent: { name: string }) => agent.name === 'pi').directory
   await page.goto('/')
@@ -710,16 +710,7 @@ test('original Agent settings create local and remote providers', async ({ page,
   await expect(page.locator('.chat-heading')).toContainText('Agent 已下线')
   await expect(page.getByRole('button', { name: '发送消息按钮' })).toBeDisabled()
   await page.getByRole('button', { name: '新建 Agent', exact: true }).click()
-  await page.getByRole('textbox', { name: '名称', exact: true }).fill('ui-remote')
-  await page.getByRole('button', { name: 'A2A 配置', exact: true }).click()
-  await page.getByRole('switch', { name: '远程 Agent', exact: true }).click()
-  await page.getByRole('textbox', { name: '服务地址', exact: true }).fill('http://127.0.0.1:19999')
-  await page.getByRole('button', { name: '创建 Agent', exact: true }).click()
-  await expect(page.getByRole('button', { name: '与ui-remote对话', exact: true })).toBeVisible()
-  const saved = await (await request.get('/api/agents')).json()
-  expect(saved.agents.find((agent: { name: string }) => agent.name === 'ui-remote').enabled).toBe(
-    false,
-  )
+  await expect(page.getByRole('button', { name: 'A2A 配置', exact: true })).toHaveCount(0)
 })
 
 test('project directory editor stays compact on mobile and falls back when a preference is removed', async ({

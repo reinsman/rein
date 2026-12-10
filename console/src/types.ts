@@ -25,11 +25,10 @@ export interface Agent extends AgentConfig {
   cli: string
   provider: 'codex' | 'pi'
   disabled: boolean
-  backend: 'native' | 'a2a'
   hubManaged?: boolean
   description?: string
 }
-export type AgentConfiguration = Omit<AgentConfig, 'skills'>
+export type AgentConfiguration = Omit<AgentConfig, 'skills' | 'retired_remote'>
 export interface Task extends StoredTask {
   queue?: import('./services/workflow').QueueTask
   displayId?: string

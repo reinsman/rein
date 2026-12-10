@@ -1549,7 +1549,6 @@ dependencies = [
  "clap",
  "prost",
  "pulldown-cmark",
- "ra2a",
  "rein-proto",
  "reqwest",
  "rustix",
@@ -1562,7 +1561,6 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "toml",
- "url",
  "uuid",
 ]
 

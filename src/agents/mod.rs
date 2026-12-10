@@ -5,7 +5,7 @@ pub mod pi;
 pub mod skills;
 pub mod type_config;
 
-use crate::execution::{a2a::A2aRunOptions, native::NativeRunOptions};
+use crate::execution::native::NativeRunOptions;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -56,14 +56,18 @@ impl SkillSource {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct AgentConfig {
     pub name: String,
     pub provider: AgentType,
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default)]
-    pub a2a: Option<A2aRunOptions>,
+    #[serde(
+        default,
+        alias = "a2a",
+        deserialize_with = "read_retired_remote",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub retired_remote: bool,
     #[serde(default)]
     pub directory: Option<PathBuf>,
     #[serde(default)]
@@ -89,7 +93,22 @@ pub struct AgentConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_skills: Vec<PathBuf>,
 }
+fn read_retired_remote<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(!matches!(
+        value,
+        serde_json::Value::Null | serde_json::Value::Bool(false)
+    ))
+}
+
 impl AgentConfig {
+    pub(crate) fn ensure_native(&self) -> Result<()> {
+        ensure!(!self.retired_remote, "此远程 Agent 已停用，只能查看历史");
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.name.is_empty()
@@ -103,22 +122,7 @@ impl AgentConfig {
         if let Some(memory::MemoryConfig::Openviking { base_path, .. }) = &self.memory {
             memory::validate_base_path(base_path)?;
         }
-        if let Some(remote) = &self.a2a {
-            remote.validate()?;
-            ensure!(
-                self.directory.is_none()
-                    && self.executable.is_none()
-                    && self.native_config.is_none()
-                    && self.model.is_none()
-                    && self.prepare.is_none()
-                    && self.permissions.unwrap_or_default() == Permissions::FullAccess
-                    && self.reasoning_effort.is_none()
-                    && self.skill_directories.is_empty()
-                    && self.skill_source == SkillSource::Rein
-                    && self.disabled_skills.is_empty(),
-                "A2A agents cannot have local execution options"
-            );
-        } else {
+        if !self.retired_remote {
             self.provider
                 .validate_permissions(self.permissions.unwrap_or_default())?;
             if let Some(effort) = &self.reasoning_effort {
@@ -163,6 +167,7 @@ impl AgentConfig {
         Ok(())
     }
     pub fn native_options(&self, directory: &Path) -> Result<NativeRunOptions> {
+        self.ensure_native()?;
         self.validate()?;
         let mut options = match self.provider {
             AgentType::Pi => pi::options(self),
@@ -229,7 +234,10 @@ impl AgentFiles {
         for entry in fs::read_dir(&self.0)? {
             let path = entry?.path();
             if path.extension().is_some_and(|e| e == "json") {
-                let config: AgentConfig = read_json(&path)?;
+                let mut config: AgentConfig = read_json(&path)?;
+                if config.retired_remote {
+                    config.enabled = false;
+                }
                 config
                     .validate()
                     .with_context(|| format!("invalid agent config {}", path.display()))?;
@@ -251,6 +259,7 @@ impl AgentFiles {
             .context("agent not found")
     }
     pub fn add(&self, config: &AgentConfig) -> Result<()> {
+        config.ensure_native()?;
         config.validate()?;
         let path = self.0.join(format!("{}.json", config.name));
         let temp = self.0.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
@@ -265,12 +274,18 @@ impl AgentFiles {
     }
     pub fn set_enabled(&self, name: &str, enabled: bool) -> Result<AgentConfig> {
         let mut config = self.get(name)?;
+        if config.retired_remote && !enabled {
+            return Ok(config);
+        }
+        config.ensure_native()?;
         config.enabled = enabled;
         self.write(&config)?;
         Ok(config)
     }
     pub fn update(&self, name: &str, mut config: AgentConfig) -> Result<AgentConfig> {
         let previous = self.get(name)?;
+        previous.ensure_native()?;
+        config.ensure_native()?;
         ensure!(
             config.name == name,
             "agent name cannot change; history uses this identity"

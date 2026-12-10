@@ -54,7 +54,6 @@ impl Workflow {
                 RunContext {
                     directory: Some(directory),
                     project,
-                    ..Default::default()
                 },
             )
             .await
@@ -313,15 +312,6 @@ impl Workflow {
                                     t.request_id.clone().unwrap(),
                                     RunContext {
                                         directory: Some(cwd),
-                                        recall: Some(crate::knowledge::Recall {
-                                            project: project.id.clone(),
-                                            requirement: t.requirement_id.clone(),
-                                            query: format!(
-                                                "{}\n{}",
-                                                t.title,
-                                                t.description.chars().take(512).collect::<String>()
-                                            ),
-                                        }),
                                         project: Some(project),
                                     },
                                 )

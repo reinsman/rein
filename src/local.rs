@@ -10,10 +10,8 @@ use crate::{
     },
     execution::{
         Backend, ExecutionManager, LocalEvent, LocalRun,
-        a2a::{A2aBackend, A2aControl},
         native::{NativeBackend, NativeControl},
     },
-    knowledge::{self, Knowledge, Recall},
     store::LocalStore,
 };
 use anyhow::{Context, Result, ensure};
@@ -31,49 +29,15 @@ use tokio::{
 };
 use uuid::Uuid;
 
-#[derive(Clone)]
-enum Control {
-    Native(NativeControl),
-    A2a(A2aControl),
-}
-impl Control {
-    fn cancel(&self) {
-        match self {
-            Self::Native(c) => c.cancel(),
-            Self::A2a(c) => c.cancel(),
-        }
-    }
-    fn references(&self) -> (Option<String>, Option<String>) {
-        match self {
-            Self::Native(c) => (c.native_id(), None),
-            Self::A2a(c) => (None, c.reference().0),
-        }
-    }
-    async fn command(&self, command: &pb::ControlCommand) -> Result<pb::CommandAck> {
-        match self {
-            Self::Native(c)
-                if matches!(
-                    command.payload,
-                    Some(pb::control_command::Payload::Instruction(_))
-                ) =>
-            {
-                c.instruct(command).await
-            }
-            Self::Native(c) => c.command(command),
-            Self::A2a(c) => c.command(command).await,
-        }
-    }
-}
 struct Active {
     agent: String,
-    control: Control,
+    control: NativeControl,
     task: Option<JoinHandle<()>>,
 }
 #[derive(Clone)]
 pub struct LocalRuntime {
     pub agents: AgentFiles,
     pub store: LocalStore,
-    pub(crate) knowledge: Knowledge,
     pub directory: PathBuf,
     execution: ExecutionManager,
     active: Arc<Mutex<HashMap<String, Active>>>,
@@ -127,7 +91,6 @@ pub enum TaskStatus {
 pub(crate) struct RunContext {
     pub directory: Option<PathBuf>,
     pub project: Option<Project>,
-    pub recall: Option<Recall>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -181,7 +144,6 @@ impl LocalRuntime {
         }
         let runtime = Self {
             agents: AgentFiles(directory.join("agents")),
-            knowledge: Knowledge::open(store.pool.clone(), &directory)?,
             directory,
             store,
             execution: ExecutionManager::default(),
@@ -215,10 +177,9 @@ impl LocalRuntime {
         let _guard = self.operations.lock().await;
         config.enabled = false;
         config.memory = memory::configure(&config.name, config.memory, None);
+        config.ensure_native()?;
         config.validate()?;
-        if config.a2a.is_none() {
-            self.agents.prepare_type_directory(config.provider)?;
-        }
+        self.agents.prepare_type_directory(config.provider)?;
         self.agents.add(&config)?;
         Ok(config)
     }
@@ -241,7 +202,7 @@ impl LocalRuntime {
             self.agents
                 .list()?
                 .into_iter()
-                .filter(|agent| agent.provider == provider && agent.a2a.is_none())
+                .filter(|agent| agent.provider == provider && !agent.retired_remote)
                 .filter_map(|agent| agent.native_config)
                 .find(|path| path.exists())
         } else {
@@ -267,7 +228,7 @@ impl LocalRuntime {
         let active = self.active.lock().await;
         ensure!(
             !active.values().any(|active| agents.iter().any(|agent| {
-                agent.name == active.agent && agent.provider == provider && agent.a2a.is_none()
+                agent.name == active.agent && agent.provider == provider && !agent.retired_remote
             })),
             "请等此类型的 Agent 执行结束后再保存配置"
         );
@@ -570,6 +531,7 @@ impl LocalRuntime {
             return Ok(serde_json::from_str(row.get("snapshot"))?);
         }
         let mut config = self.agents.get(&agent_id)?;
+        config.ensure_native()?;
         let directory = fork_directory
             .or(context.directory)
             .map(|path| -> Result<PathBuf> {
@@ -580,13 +542,7 @@ impl LocalRuntime {
                 Ok(fs::canonicalize(path)?)
             })
             .transpose()?;
-        if config.a2a.is_none()
-            && let Some(directory) = &directory
-        {
-            ensure!(
-                directory.is_absolute() && directory.is_dir(),
-                "working directory is unavailable"
-            );
+        if let Some(directory) = &directory {
             config.directory = Some(directory.clone());
         }
         ensure!(config.enabled, "agent is down; run `rein agent up <name>`");
@@ -600,49 +556,44 @@ impl LocalRuntime {
         session_config.permissions = session_config
             .permissions
             .filter(|p| *p != Permissions::FullAccess);
-        let fingerprint = if config.a2a.is_some() && directory.is_some() {
-            serde_json::to_vec(&json!({"agent":session_config,"directory":directory}))?
-        } else {
-            serde_json::to_vec(&session_config)?
-        };
-        let legacy_configuration = format!("{:x}", Sha256::digest(&fingerprint));
-        let managed_directory =
-            (config.a2a.is_none()).then(|| self.agents.type_directory(config.provider));
-        let managed_configuration = managed_directory
-            .as_ref()
-            .map(|directory| -> Result<_> {
-                Ok(format!(
-                    "{:x}",
-                    Sha256::digest(serde_json::to_vec(&json!([
-                        legacy_configuration,
-                        directory
-                    ]))?)
-                ))
-            })
-            .transpose()?;
+        // Hash the old on-disk representation when matching pre-native-key sessions.
+        let fingerprint = serde_json::to_string(&session_config)?.replacen(
+            ",\"directory\":",
+            ",\"a2a\":null,\"directory\":",
+            1,
+        );
+        let legacy_configuration = format!("{:x}", Sha256::digest(fingerprint.as_bytes()));
+        let managed_configuration = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&json!([
+                legacy_configuration,
+                self.agents.type_directory(config.provider)
+            ]))?)
+        );
         let provider = config.provider.name();
         let independent_key = format!("native:{provider}");
         let default_key = format!("{independent_key}:default");
-        let mut session_independent = config
-            .a2a
-            .is_none()
-            .then(|| self.agents.independent_config(config.provider))
-            .transpose()?;
-        let configuration = match session_independent {
-            Some(true) => &independent_key,
-            Some(false) => &default_key,
-            None => &legacy_configuration,
+        let mut session_independent = Some(self.agents.independent_config(config.provider)?);
+        let configuration = if session_independent == Some(true) {
+            &independent_key
+        } else {
+            &default_key
         };
         let session_id = session_id.unwrap_or_else(|| Uuid::new_v4().to_string());
         ensure!(
             Uuid::parse_str(&session_id).is_ok(),
             "session_id must be a UUID"
         );
-        let existing = sqlx::query("SELECT * FROM local_sessions WHERE id=?")
-            .bind(&session_id)
-            .fetch_optional(&self.store.pool)
-            .await?;
-        let (native_id, context_id) = if let Some(row) = &existing {
+        let existing = sqlx::query(
+            "SELECT *, context_id IS NOT NULL OR EXISTS (
+                SELECT 1 FROM local_runs WHERE session_id=local_sessions.id
+                    AND json_extract(snapshot,'$.native')=0
+             ) AS retired_remote FROM local_sessions WHERE id=?",
+        )
+        .bind(&session_id)
+        .fetch_optional(&self.store.pool)
+        .await?;
+        let native_id = if let Some(row) = &existing {
             ensure!(
                 row.get::<String, _>("agent_id") == agent_id,
                 "session belongs to a different agent"
@@ -651,21 +602,23 @@ impl LocalRuntime {
                 row.get::<i64, _>("blocked") == 0,
                 "previous execution could not confirm shutdown; start a new conversation"
             );
+            ensure!(
+                !row.get::<bool, _>("retired_remote"),
+                "旧远程会话只能查看历史，请开始新对话"
+            );
             let saved_configuration = row.get::<String, _>("config_hash");
             let native_id = row.get::<Option<String>, _>("native_id");
-            if config.a2a.is_none() && saved_configuration == default_key {
+            if saved_configuration == default_key {
                 session_independent = Some(false);
-            } else if config.a2a.is_none()
-                && (saved_configuration == independent_key
-                    || Some(&saved_configuration) == managed_configuration.as_ref())
+            } else if saved_configuration == independent_key
+                || saved_configuration == managed_configuration
             {
                 session_independent = Some(true);
             } else if saved_configuration == legacy_configuration {
                 session_independent = None;
             } else {
                 // Older native sessions recorded their provider in the run and saved a config hash.
-                let same_native_provider = config.a2a.is_none()
-                    && native_id.is_some()
+                let same_native_provider = native_id.is_some()
                     && !saved_configuration.starts_with("native:")
                     && sqlx::query_scalar::<_, String>(
                         "SELECT json_extract(snapshot,'$.provider') FROM local_runs WHERE session_id=? LIMIT 1",
@@ -680,9 +633,9 @@ impl LocalRuntime {
                 );
                 session_independent = Some(true);
             }
-            (native_id, row.get::<Option<String>, _>("context_id"))
+            native_id
         } else {
-            (None, None)
+            None
         };
         let saved_instructions = existing
             .as_ref()
@@ -721,14 +674,13 @@ impl LocalRuntime {
             state: "dispatched".into(),
             cancel_requested: false,
             native_session_id: native_id.clone(),
-            native: Some(config.a2a.is_none()),
+            native: Some(true),
             fork: is_fork,
             working_directory: None,
             last_sequence: 0,
             finished_at: None,
             error: None,
             mentions: Default::default(),
-            knowledge: Vec::new(),
         };
         let attempt = pb::AttemptRef {
             run_id: run.run_id.clone(),
@@ -736,79 +688,71 @@ impl LocalRuntime {
         };
         let mut additional_directories = Vec::new();
         let mut writable_directories = Vec::new();
-        let (backend, control, directory): (Box<dyn Backend>, Control, _) =
-            if let Some(options) = &config.a2a {
-                let backend = A2aBackend::new(options.clone(), attempt, context_id);
-                let control = Control::A2a(backend.control_handle());
-                (Box::new(backend), control, directory)
-            } else {
-                if config.permissions.is_none() {
-                    config.permissions = Some(self.agents.default_permissions(config.provider)?);
+        if config.permissions.is_none() {
+            config.permissions = Some(self.agents.default_permissions(config.provider)?);
+        }
+        if let Some(independent) = session_independent {
+            config.native_config = independent
+                .then(|| {
+                    self.agents
+                        .prepare_type(config.provider, config.native_config.as_deref())
+                })
+                .transpose()?;
+        }
+        if config.directory.is_none() {
+            config.directory = Some(self.agents.prepare_type_directory(config.provider)?);
+        }
+        let mut options = config.native_options(&self.directory)?.resolve()?;
+        let workspace = &options.agent.workspace;
+        for path in project.into_iter().flat_map(|project| &project.directories) {
+            let path = path.canonicalize().with_context(|| {
+                format!(
+                    "project working directory is unavailable: {}",
+                    path.display()
+                )
+            })?;
+            ensure!(
+                path.is_dir(),
+                "project working directory is unavailable: {}",
+                path.display()
+            );
+            if &path != workspace && !additional_directories.contains(&path) {
+                ensure!(
+                    path.to_str().is_some(),
+                    "project working directory must be UTF-8"
+                );
+                additional_directories.push(path);
+            }
+        }
+        let directory = workspace.clone();
+        if config.permissions != Some(Permissions::ReadOnly) {
+            writable_directories.clone_from(&additional_directories);
+        }
+        match config.provider {
+            AgentType::Pi => crate::agents::pi::add_session_instructions(
+                &mut options,
+                &self.directory,
+                &instructions_text,
+            )?,
+            AgentType::Codex => {
+                if !instructions_text.is_empty() {
+                    options.agent.developer_instructions = Some(instructions_text.clone());
                 }
-                if let Some(independent) = session_independent {
-                    config.native_config = independent
-                        .then(|| {
-                            self.agents
-                                .prepare_type(config.provider, config.native_config.as_deref())
-                        })
-                        .transpose()?;
+                if options.agent.sandbox.as_deref() == Some("workspace-write") {
+                    options
+                        .agent
+                        .additional_writable_roots
+                        .clone_from(&additional_directories);
                 }
-                if config.directory.is_none() {
-                    config.directory = Some(self.agents.prepare_type_directory(config.provider)?);
-                }
-                let mut options = config.native_options(&self.directory)?.resolve()?;
-                let workspace = &options.agent.workspace;
-                for path in project.into_iter().flat_map(|project| &project.directories) {
-                    let path = path.canonicalize().with_context(|| {
-                        format!(
-                            "project working directory is unavailable: {}",
-                            path.display()
-                        )
-                    })?;
-                    ensure!(
-                        path.is_dir(),
-                        "project working directory is unavailable: {}",
-                        path.display()
-                    );
-                    if &path != workspace && !additional_directories.contains(&path) {
-                        ensure!(
-                            path.to_str().is_some(),
-                            "project working directory must be UTF-8"
-                        );
-                        additional_directories.push(path);
-                    }
-                }
-                let directory = Some(workspace.clone());
-                if config.permissions != Some(Permissions::ReadOnly) {
-                    writable_directories.clone_from(&additional_directories);
-                }
-                match config.provider {
-                    AgentType::Pi => crate::agents::pi::add_session_instructions(
-                        &mut options,
-                        &self.directory,
-                        &instructions_text,
-                    )?,
-                    AgentType::Codex => {
-                        if !instructions_text.is_empty() {
-                            options.agent.developer_instructions = Some(instructions_text.clone());
-                        }
-                        if options.agent.sandbox.as_deref() == Some("workspace-write") {
-                            options
-                                .agent
-                                .additional_writable_roots
-                                .clone_from(&additional_directories);
-                        }
-                    }
-                }
-                let mut backend = NativeBackend::new(options);
-                backend.restore_native_id(native_id);
-                backend.prepare(attempt);
-                let control = Control::Native(backend.control_handle());
-                (Box::new(backend), control, directory)
-            };
-        writable_directories.extend(directory.iter().cloned());
+            }
+        }
+        let mut backend = NativeBackend::new(options);
+        backend.restore_native_id(native_id);
+        backend.prepare(attempt);
+        let control = backend.control_handle();
+        writable_directories.push(directory.clone());
         let permit = self.execution.reserve(writable_directories)?;
-        run.working_directory = directory;
+        run.working_directory = Some(directory);
         let mut tx = self.store.pool.begin().await?;
         if existing.is_none() {
             sqlx::query(
@@ -838,9 +782,6 @@ impl LocalRuntime {
                 json!(additional_directories)
             );
         }
-        if config.a2a.is_some() && !instructions_text.is_empty() {
-            prompt = format!("{instructions_text}\n\n{prompt}");
-        }
         let mut lease = pb::RunLease {
             run: Some(pb::Run {
                 id: run.run_id.clone(),
@@ -865,8 +806,8 @@ impl LocalRuntime {
         let id = run.run_id.clone();
         let task = tokio::spawn(async move {
             let _permit = permit;
-            if let (Some(path), Control::Native(native)) = (memory_path, &control) {
-                let stop = native.cancellation_token();
+            if let Some(path) = memory_path {
+                let stop = control.cancellation_token();
                 tokio::select! {
                     biased;
                     _ = stop.cancelled() => {}
@@ -884,21 +825,6 @@ impl LocalRuntime {
                             if prompt.len() <= 48 * 1024 {
                                 lease.prompt = prompt;
                             }
-                        }
-                    }
-                }
-            }
-            if let (Some(recall), Control::Native(native)) = (context.recall, &control)
-                && runtime.knowledge.configured()
-            {
-                let stop = native.cancellation_token();
-                tokio::select! {
-                    biased;
-                    _ = stop.cancelled() => {}
-                    result = runtime.knowledge.search(&recall) => {
-                        match result {
-                            Ok(notes) => run.knowledge = knowledge::augment(&mut lease.prompt, notes),
-                            Err(error) => eprintln!("reind: knowledge recall skipped for {}: {error:#}", run.run_id),
                         }
                     }
                 }
@@ -930,8 +856,8 @@ impl LocalRuntime {
     async fn execute(
         &self,
         run: &mut LocalRun,
-        mut backend: Box<dyn Backend>,
-        control: Control,
+        mut backend: NativeBackend,
+        control: NativeControl,
         lease: pb::RunLease,
     ) -> Result<()> {
         let (tx, mut rx) = mpsc::channel(32);
@@ -963,8 +889,7 @@ impl LocalRuntime {
                 }
             }
         };
-        let (native_id, context_id) = control.references();
-        run.native_session_id = native_id.clone();
+        run.native_session_id = control.native_id();
         if let Err(error) = result {
             run.state = "failed".into();
             run.error = Some(format!("{error:#}"));
@@ -973,9 +898,8 @@ impl LocalRuntime {
             run.state = "failed".into();
             run.error = Some("execution ended without a terminal result".into());
         }
-        sqlx::query("UPDATE local_sessions SET native_id=?,context_id=?,blocked=? WHERE id=?")
-            .bind(native_id)
-            .bind(context_id)
+        sqlx::query("UPDATE local_sessions SET native_id=?,blocked=? WHERE id=?")
+            .bind(&run.native_session_id)
             .bind(!stopped)
             .bind(&run.session_id)
             .execute(&self.store.pool)
@@ -989,7 +913,7 @@ impl LocalRuntime {
         &self,
         run: &mut LocalRun,
         event: pb::ExecutionEvent,
-        control: &Control,
+        control: &NativeControl,
     ) -> Result<()> {
         crate::execution::log_execution_event(&event);
         let event = crate::execution::local_event(event);
@@ -1023,7 +947,7 @@ impl LocalRuntime {
         }
         stamp_finished(run)?;
         run.last_sequence = event.sequence;
-        run.native_session_id = control.references().0;
+        run.native_session_id = control.native_id();
         let mut tx = self.store.pool.begin().await?;
         sqlx::query("INSERT INTO local_events VALUES(?,?,?)")
             .bind(&run.run_id)
@@ -1032,10 +956,8 @@ impl LocalRuntime {
             .execute(&mut *tx)
             .await?;
         if event.event["type"] == "result" {
-            let (native_id, context_id) = control.references();
-            sqlx::query("UPDATE local_sessions SET native_id=?,context_id=?,blocked=? WHERE id=?")
-                .bind(native_id)
-                .bind(context_id)
+            sqlx::query("UPDATE local_sessions SET native_id=?,blocked=? WHERE id=?")
+                .bind(&run.native_session_id)
                 .bind(event.event["execution_stopped"] != true)
                 .bind(&run.session_id)
                 .execute(&mut *tx)
@@ -1180,7 +1102,14 @@ impl LocalRuntime {
             .context("execution is no longer active")?
             .control
             .clone();
-        let ack = control.command(&command).await?;
+        let ack = if matches!(
+            &command.payload,
+            Some(pb::control_command::Payload::Instruction(_))
+        ) {
+            control.instruct(&command).await?
+        } else {
+            control.command(&command)?
+        };
         let mut value = json!({ "commandId":ack.command_id, "state":ack.state().as_str_name(), "errorCode":ack.error_code });
         if let Some(pb::control_command::Payload::Instruction(instruction)) = &command.payload {
             value["instruction"] = json!(instruction.instruction);

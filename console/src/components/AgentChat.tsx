@@ -217,7 +217,7 @@ export function AgentChat({
     return () => onForkVisibilityChange?.(false)
   }, [hasSideChat, onForkVisibilityChange])
   useEffect(() => {
-    if (!onForkVisibilityChange || !session || agent.backend !== 'native') return
+    if (!onForkVisibilityChange || !session || agent.retired_remote) return
     const controller = new AbortController()
     forkRequest.current = controller
     void localService.chatForks(session, controller.signal).then(
@@ -227,7 +227,7 @@ export function AgentChat({
       () => {},
     )
     return () => controller.abort()
-  }, [onForkVisibilityChange, session, agent.backend, forkActivity])
+  }, [onForkVisibilityChange, session, agent.retired_remote, forkActivity])
   function openFork(record: LoadedRun, source: HTMLElement) {
     forkOpener.current = source
     setMainPaneWidth(undefined)
@@ -458,7 +458,7 @@ export function AgentChat({
   ].sort((a, b) => a.time - b.time)
   const active = visible.find((record) => !terminalRun(record.run))
   const canGuide =
-    agent.backend === 'native' &&
+    !agent.retired_remote &&
     active?.run.state === 'RUN_STATE_RUNNING' &&
     !active.run.cancelRequested
   const running = Boolean(active || sending || starting || loading)
@@ -617,10 +617,17 @@ export function AgentChat({
                 ? `需求讨论 · ${agent.name}`
                 : spec
                   ? `主 Agent · ${agent.name}`
-                  : agent.backend === 'native'
-                    ? `${agent.cli} · 原生`
-                    : 'A2A'}{' '}
-              · {agent.disabled ? 'Agent 已下线' : agent.online ? '在线' : 'reind 离线'}
+                  : agent.retired_remote
+                    ? '原远程 Agent'
+                    : `${agent.cli} · 原生`}{' '}
+              ·{' '}
+              {agent.retired_remote
+                ? '已停用'
+                : agent.disabled
+                  ? 'Agent 已下线'
+                  : agent.online
+                    ? '在线'
+                    : 'reind 离线'}
             </span>
           </div>
           {contextId ? (
@@ -674,9 +681,11 @@ export function AgentChat({
       )}
       {!agent.online && (
         <Alert severity="warning" className="hub-alert">
-          {agent.disabled
-            ? `此 Agent 已下线，历史记录仍可查看。通过 rein agent up ${agent.name} 上线后可继续对话。`
-            : 'Daemon 当前离线。执行记录仍可查看，连接恢复后可继续对话。'}
+          {agent.retired_remote
+            ? '此远程 Agent 已停用，仍可查看聊天记录。'
+            : agent.disabled
+              ? `此 Agent 已下线，历史记录仍可查看。通过 rein agent up ${agent.name} 上线后可继续对话。`
+              : 'Daemon 当前离线。执行记录仍可查看，连接恢复后可继续对话。'}
         </Alert>
       )}
       {historyOpen && (
@@ -764,7 +773,7 @@ export function AgentChat({
               sideChat={forks.find((entry) => entry.source_run_id === item.record.run.id)}
               sideChatSelected={openedFork?.source_run_id === item.record.run.id}
               createSideChat={
-                onForkVisibilityChange && item.record.run.canFork && agent.backend === 'native'
+                onForkVisibilityChange && item.record.run.canFork && !agent.retired_remote
                   ? (button) => openFork(item.record, button)
                   : undefined
               }
@@ -888,9 +897,9 @@ export function AgentChat({
                 ? canGuide
                   ? `Enter 排队 · ${steerShortcut} 立即指导`
                   : 'Enter 排队，结束后发送'
-                : agent.backend === 'native'
-                  ? '原生 Agent'
-                  : 'A2A Agent'}
+                : agent.retired_remote
+                  ? '仅查看历史'
+                  : '原生 Agent'}
             </span>
             <span className="spacer" />
             {canGuide && (
@@ -1725,8 +1734,6 @@ function InteractionForm({
               })
             } else if (params.method === 'select' && !value.trim()) {
               setError('请选择一个选项或填写自定义回复。')
-            } else if (interaction.method === 'a2a.message') {
-              void reply({ text: value })
             } else if (interaction.method === 'extension_ui_request') {
               void reply({ value })
             } else {
@@ -1768,12 +1775,7 @@ function InteractionForm({
               fullWidth
               multiline
               size="small"
-              label={
-                interaction.method === 'extension_ui_request' ||
-                interaction.method === 'a2a.message'
-                  ? '回复内容'
-                  : '回复 JSON'
-              }
+              label={interaction.method === 'extension_ui_request' ? '回复内容' : '回复 JSON'}
               value={value}
               onChange={(event) => setValue(event.target.value)}
             />

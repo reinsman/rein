@@ -936,18 +936,17 @@ fn native_agents_import_and_share_type_config_with_per_agent_model_and_effort() 
         json!({"independent":true}),
     );
     assert_eq!(restored["files"][0]["content"], changed);
-    for changed in [
+    h.api(
+        "PUT",
+        "/api/agents/deep",
         json!({"name":"deep","provider":"pi"}),
-        json!({"name":"deep","provider":"codex","a2a":{"url":"http://127.0.0.1:9/a2a"}}),
-    ] {
-        h.api("PUT", "/api/agents/deep", changed);
-        let (status, error) = h.http(
-            "POST", "/api/runs",
-            json!({"agent_id":"deep","prompt":"continue","session_id":prior_session,"request_id":Uuid::new_v4()}),
-        );
-        assert_eq!(status, 400);
-        assert!(error.to_string().contains("different execution backend"));
-    }
+    );
+    let (status, error) = h.http(
+        "POST", "/api/runs",
+        json!({"agent_id":"deep","prompt":"continue","session_id":prior_session,"request_id":Uuid::new_v4()}),
+    );
+    assert_eq!(status, 400);
+    assert!(error.to_string().contains("different execution backend"));
 }
 
 #[test]
@@ -1156,27 +1155,6 @@ fn native_skill_install_requires_consent_preserves_files_and_reports_shared_skil
             .unwrap()
             .iter()
             .all(|a| a["skills"]["rein_spec_installed"] == true)
-    );
-
-    h.ok(&[
-        "agent",
-        "add",
-        "pi",
-        "remote",
-        "--a2a",
-        "http://127.0.0.1:1",
-    ]);
-    let remote = h.api("GET", "/api/agents/remote/skills", Value::Null);
-    assert!(remote["install_path"].is_null());
-    assert!(remote["error"].as_str().unwrap().contains("远端"));
-    assert_eq!(
-        h.http(
-            "POST",
-            "/api/agents/remote/skills",
-            json!({"confirmed":true})
-        )
-        .0,
-        400
     );
 }
 
@@ -2305,6 +2283,9 @@ fn local_cli_lifecycle_files_and_console_are_real() {
     );
     assert!(!h.run(&["agent", "add", "pi", "helper"]).status.success());
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(config.get("a2a").is_none());
+    config["a2a"] = Value::Null;
+    config["future_option"] = json!({"nested":true});
     config["model"] = json!("manual-model");
     std::fs::write(&path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
     assert_eq!(
@@ -2322,21 +2303,14 @@ fn local_cli_lifecycle_files_and_console_are_real() {
         400
     );
     h.ok(&["agent", "up", "helper"]);
-    h.ok(&[
-        "agent",
-        "add",
-        "codex",
-        "remote",
-        "-a2a",
-        "http://127.0.0.1:9999",
-    ]);
-    assert_eq!(
-        h.api("GET", "/api/agents", Value::Null)["agents"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    h.ok(&["agent", "add", "codex", "second"]);
+    for flag in ["--a2a", "-a2a", "--token-env"] {
+        assert!(
+            !h.run(&["agent", "add", "codex", "remote", flag, "value"])
+                .status
+                .success()
+        );
+    }
     assert!(
         !h.run(&["agent", "add", "codex", "../unsafe"])
             .status
@@ -2348,7 +2322,7 @@ fn local_cli_lifecycle_files_and_console_are_real() {
         true
     );
     assert_eq!(
-        serde_json::from_str::<Value>(&h.ok(&["agent", "inspect", "remote"])).unwrap()["enabled"],
+        serde_json::from_str::<Value>(&h.ok(&["agent", "inspect", "second"])).unwrap()["enabled"],
         false
     );
     assert_eq!(
@@ -2733,80 +2707,84 @@ fn startup_preserves_non_socket_files_and_recovers_stale_sockets() {
 }
 
 #[test]
-fn remote_a2a_preserves_provider_context_history_pages_and_cancellation() {
-    use std::process::Stdio;
-    struct Server(std::process::Child);
-    impl Drop for Server {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let mut server = Server(
-        Command::new("python3")
-            .arg(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/fixtures/a2a_server.py"
-            ))
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut endpoint = String::new();
-    BufReader::new(server.0.stdout.take().unwrap())
-        .read_line(&mut endpoint)
-        .unwrap();
+fn retired_remote_agent_keeps_history_and_cannot_execute() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.ok(&["agent", "add", "codex", "remote", "--a2a", endpoint.trim()]);
-    h.ok(&["agent", "up", "remote"]);
-    let config: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "remote"])).unwrap();
-    assert_eq!(config["provider"], "codex");
-    let first = h.start("remote", "hello", None);
-    let record = h.wait(&first, &["completed", "failed"]);
-    assert_eq!(record["run"]["state"], "completed", "{record}");
-    assert!(
-        record["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["event"]["text"] == "Remote 1")
-    );
+    h.add_native("codex", "former-remote");
+    let old_run = h.start("former-remote", "old remote turn", None);
+    let record = h.wait(&old_run, &["completed"]);
+    let session = old_run["session_id"].as_str().unwrap();
+    let run_id = old_run["run_id"].as_str().unwrap();
+    h.sql(&format!(
+        "UPDATE local_sessions SET native_id=NULL,context_id='old-context' WHERE id='{session}'"
+    ));
+    h.sql(&format!(
+        "UPDATE local_runs SET snapshot=json_set(snapshot,'$.native',json('false'),'$.native_session_id',NULL) WHERE id='{run_id}'"
+    ));
+    let legacy = json!({
+        "name":"former-remote","provider":"codex","enabled":true,
+        "a2a":{"url":"http://127.0.0.1:1","token_env":"LEGACY_TOKEN"},
+        "future_option":42
+    });
+    let path = h.0.path().join("agents/former-remote.json");
+    let legacy_file = serde_json::to_vec(&legacy).unwrap();
+    std::fs::write(&path, &legacy_file).unwrap();
     h.ok(&["daemon", "restart"]);
-    for turn in 2..=22 {
-        let run = h.start(
-            "remote",
-            "again",
-            Some(first["session_id"].as_str().unwrap()),
-        );
-        let record = h.wait(&run, &["completed", "failed"]);
-        assert_eq!(record["run"]["state"], "completed", "{record}");
-        assert!(
-            record["events"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|e| e["event"]["text"] == format!("Remote {turn}"))
-        );
-    }
-    let page = h.api("GET", "/api/agents/remote/history", Value::Null);
-    assert_eq!(page["runs"].as_array().unwrap().len(), 20);
-    let older = h.api(
-        "GET",
-        &format!(
-            "/api/agents/remote/history?session_id={}&before={}",
-            page["session_id"].as_str().unwrap(),
-            page["next_cursor"].as_str().unwrap()
-        ),
-        Value::Null,
-    );
-    assert_eq!(older["runs"].as_array().unwrap().len(), 2);
-    let run = h.start("remote", "slow", None);
-    h.wait(&run, &["running"]);
-    assert_eq!(h.control(&run, "cancel", json!({})).0, 200);
+    let agents = h.api("GET", "/api/agents", Value::Null);
+    let retired = &agents["agents"][0];
+    assert_eq!(retired["name"], "former-remote");
+    assert_eq!(retired["provider"], "codex");
+    assert_eq!(retired["retired_remote"], true);
+    assert_eq!(retired["enabled"], false);
+    assert!(retired.get("a2a").is_none());
+    assert!(retired["skills"]["install_path"].is_null());
+    assert!(!h.run(&["agent", "up", "former-remote"]).status.success());
+    h.ok(&["agent", "down", "former-remote"]);
+    assert_eq!(std::fs::read(&path).unwrap(), legacy_file);
     assert_eq!(
-        h.wait(&run, &["cancelled", "failed"])["run"]["state"],
-        "cancelled"
+        h.http(
+            "PUT",
+            "/api/agents/former-remote",
+            json!({"name":"former-remote","provider":"codex"})
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        h.http(
+            "POST",
+            "/api/agents",
+            json!({"name":"new-remote","provider":"pi","a2a":legacy["a2a"]})
+        )
+        .0,
+        400
+    );
+    let history_url = "/api/agents/former-remote/history";
+    let history = h.api("GET", history_url, Value::Null);
+    assert_eq!(history["runs"][0]["events"], record["events"]);
+    assert_eq!(history["runs"][0]["run"]["native"], false);
+    let trace = std::fs::read(h.0.path().join("agent-trace.jsonl")).unwrap();
+    let (status, error) = h.http(
+        "POST",
+        "/api/runs",
+        json!({"agent_id":"former-remote","prompt":"do not run","request_id":Uuid::new_v4()}),
+    );
+    assert_eq!(status, 400);
+    assert!(error.to_string().contains("只能查看历史"));
+
+    // Even explicit removal and recreation under the same name cannot resume a remote session.
+    h.ok(&["agent", "rm", "former-remote"]);
+    h.add_native("codex", "former-remote");
+    let (status, error) = h.http(
+        "POST", "/api/runs",
+        json!({"agent_id":"former-remote","session_id":session,"prompt":"do not resume","request_id":Uuid::new_v4()}),
+    );
+    assert_eq!(status, 400);
+    assert!(error.to_string().contains("旧远程会话"));
+    assert_eq!(h.api("GET", history_url, Value::Null), history);
+    assert_eq!(
+        std::fs::read(h.0.path().join("agent-trace.jsonl")).unwrap(),
+        trace
     );
 }
 
@@ -3107,90 +3085,40 @@ fn spec_next_phase_status_requires_review_ready_documents_even_when_automatic_ex
     );
 }
 
-fn knowledge_project(h: &Harness, name: &str) -> (Uuid, Uuid) {
-    let (project, requirement) = (Uuid::new_v4(), Uuid::new_v4());
-    h.api(
-        "POST",
-        "/api/projects",
-        json!({"previous":null,"project":{
-            "id":project,"name":name,"directories":[h.0.path()],
-            "requirements":[{"id":requirement,"title":"部署","description":""}]
-        }}),
-    );
-    (project, requirement)
-}
-
 #[test]
-fn knowledge_crud_works_without_index_and_checks_ownership_and_revision() {
+fn removed_project_knowledge_is_ignored_in_legacy_configs_and_runs() {
     let h = Harness::new();
+    std::fs::write(h.0.path().join("knowledge.json"), "obsolete config").unwrap();
     h.ok(&["daemon", "start"]);
-    let (project, requirement) = knowledge_project(&h, "Primary");
-    let (other, _) = knowledge_project(&h, "Other");
-    let path = format!("/api/projects/{project}/knowledge");
-    let scope = format!("requirement_id={requirement}");
-    let draft = json!({"title":"回滚","body":"恢复上一个镜像。","source":"上线手册"});
-    let note = h.api("POST", &format!("{path}?{scope}"), draft.clone())["note"].clone();
-    let id = note["id"].as_str().unwrap();
-    let entry = format!("{path}/{id}?{scope}");
-    assert_eq!(note["indexed"], false);
-    assert_eq!(h.api("GET", &path, Value::Null)["notes"], json!([]));
-    assert_eq!(
-        h.http(
-            "GET",
-            &format!("/api/projects/{other}/knowledge?{scope}"),
-            Value::Null
-        )
-        .0,
-        400
-    );
-    assert_eq!(
-        h.http("PUT", &entry, json!({"revision":0,"note":draft})).0,
-        400
-    );
-    let updated = h.api(
-        "PUT",
-        &entry,
-        json!({"revision":1,"note":{"title":"回滚","body":"恢复基线版本。"}}),
-    );
-    assert_eq!(updated["note"]["revision"], 2);
-    // Simulate an index that accepts TCP connections but never replies.
-    let stalled = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    std::fs::write(
-        h.0.path().join("knowledge.json"),
-        json!({"url":format!("http://{}", stalled.local_addr().unwrap()),"api_key":"fixture"})
-            .to_string(),
-    )
-    .unwrap();
-    h.sql("UPDATE knowledge SET indexed_revision=revision");
-    h.ok(&["daemon", "stop"]);
-    h.ok(&["daemon", "start"]);
-    assert_eq!(
-        h.api("GET", &format!("{path}?{scope}"), Value::Null)["notes"][0]["body"],
-        "恢复基线版本。"
-    );
-    h.workflow_agent("pi", "knowledge-coder");
-    h.api(
-        "POST",
-        "/api/workflow/settings",
-        json!({"coding_agents":["knowledge-coder"],"automatic":false}),
-    );
-    let task = h.api(
-        "POST",
-        "/api/tasks",
-        json!({"requirement_id":requirement,"title":"回滚演练","role":"coding"}),
-    );
-    let task = task["task"]["id"].as_str().unwrap();
-    h.api(
-        "POST",
-        &format!("/api/tasks/{task}/action"),
-        json!({"action":"start"}),
-    );
-    h.wait_workflow(|state| state["tasks"][0]["status"] == "done");
-    let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
-    assert!(!trace.contains("恢复基线版本") && !trace.contains("REIN KNOWLEDGE REFERENCES"));
-    h.api("DELETE", &format!("{entry}&revision=2"), Value::Null);
-    assert_eq!(
-        h.api("GET", &format!("{path}?{scope}"), Value::Null)["notes"],
-        json!([])
-    );
+
+    let project = Uuid::new_v4();
+    let requirement = Uuid::new_v4();
+    let note = Uuid::new_v4();
+    let collection = format!("/api/projects/{project}/knowledge");
+    let item = format!("{collection}/{note}?requirement_id={requirement}");
+    for (method, path) in [
+        ("GET", collection.clone()),
+        ("POST", format!("{collection}?requirement_id={requirement}")),
+        ("PUT", item.clone()),
+        ("DELETE", item),
+        ("POST", "/api/knowledge/rebuild".into()),
+    ] {
+        assert_eq!(h.http(method, &path, Value::Null).0, 404, "{method} {path}");
+    }
+
+    h.add_native("pi", "helper");
+    let run = h.start("helper", "hello", None);
+    h.wait(&run, &["completed"]);
+    let run_id = run["run_id"].as_str().unwrap();
+    h.sql(&format!(
+        "UPDATE local_runs SET snapshot=json_set(snapshot,'$.knowledge',
+          json_array(json_object('id','legacy','revision',1,'title','Old note','source','')))
+          WHERE id='{run_id}'"
+    ));
+    let historical = h.get(&run);
+    assert_eq!(historical["run"]["state"], "completed");
+    assert!(historical["run"].get("knowledge").is_none());
+    let memory = h.api("GET", "/api/agents/helper/memory", Value::Null);
+    assert_eq!(memory["sessions"][0]["run_id"], run_id);
+    assert!(memory.get("knowledge").is_none());
 }

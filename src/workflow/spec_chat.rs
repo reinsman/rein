@@ -380,7 +380,6 @@ impl Workflow {
                 RunContext {
                     directory: Some(directory),
                     project: Some(project),
-                    ..Default::default()
                 },
             )
             .await?;

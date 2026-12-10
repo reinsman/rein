@@ -368,7 +368,6 @@ impl Workflow {
                 RunContext {
                     directory: Some(directory),
                     project: Some(project),
-                    ..Default::default()
                 },
             )
             .await
@@ -1114,7 +1113,6 @@ mod deletion_tests {
                 fork: false,
                 working_directory: None,
                 mentions: Default::default(),
-                knowledge: Vec::new(),
                 last_sequence: 0,
                 finished_at: None,
                 error: None,

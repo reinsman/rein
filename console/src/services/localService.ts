@@ -2,11 +2,9 @@ import type { Agent } from '../types'
 import type { AgentConfig, AgentSkills, Project } from '../localTypes'
 export type { Agent } from '../types'
 
-export type KnowledgeReference = { id: string; revision: number; title: string; source: string }
 export type ProjectMemory = {
   provider: 'disabled'
   sessions: { id: string; run_id: string; title: string; source_session_id?: string | null }[]
-  knowledge: (KnowledgeReference & { session_ids?: string[] })[]
 }
 export type OpenVikingMemory = {
   provider: 'openviking'
@@ -39,7 +37,6 @@ export type AgentRun = {
   agentId: string
   workingDirectory?: string
   canPreviewFiles?: boolean
-  knowledge?: KnowledgeReference[]
   canFork?: boolean
   fork?: boolean
   state: string
@@ -107,7 +104,6 @@ interface LocalRun {
   fork?: boolean
   native_session_id?: string | null
   cancel_requested: boolean
-  knowledge?: KnowledgeReference[]
   last_sequence: number
   finished_at?: number | null
   error?: string
@@ -129,7 +125,6 @@ function toRun(run: LocalRun, agentId: string): AgentRun {
     sessionId: run.session_id,
     agentId,
     workingDirectory: run.working_directory,
-    knowledge: run.knowledge,
     canPreviewFiles: !!run.working_directory && (run.native ?? !!run.native_session_id),
     canFork:
       run.state === 'completed' && run.native !== false && !!run.native_session_id && !run.fork,
@@ -215,7 +210,6 @@ export function toAgent(a: AgentConfig): Agent {
     online: a.enabled,
     disabled: !a.enabled,
     cli: a.provider === 'pi' ? 'Pi' : 'Codex',
-    backend: a.a2a ? 'a2a' : 'native',
   }
 }
 export const localService = {

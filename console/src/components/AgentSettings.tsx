@@ -52,7 +52,6 @@ const categories = [
   },
   { name: 'SKILL 配置', icon: 'doc', description: '管理此 Agent 的技能启停和附加技能目录。' },
   { name: '本地配置', icon: 'computer', description: '配置此 Agent 的工作目录与原生运行环境。' },
-  { name: 'A2A 配置', icon: 'flow', description: '连接由远端管理的 Agent。' },
   memoryCategory,
   personalizationCategory,
 ]
@@ -90,7 +89,6 @@ export function AgentSettings({
   const [memoryError, setMemoryError] = useState('')
   const [directories, setDirectories] = useState((agent?.skill_directories ?? []).join('\n'))
   const navRef = useRef<HTMLElement>(null)
-  const remote = !!value.a2a
   const openViking = value.memory?.provider === 'openviking' ? value.memory : undefined
   const injectMemory = openViking?.inject_on_new_chat ?? false
   const defaultMemoryPath = `viking://user/default/peers/${value.name.trim() || '{Agent 名称}'}`
@@ -105,8 +103,7 @@ export function AgentSettings({
     values?: TypeDefaults
     error?: string
   }>()
-  const showTypeDefaults =
-    !remote && (category === 2 || (category === 1 && value.provider === 'codex'))
+  const showTypeDefaults = category === 2 || (category === 1 && value.provider === 'codex')
   const defaults = typeDefaults?.provider === value.provider ? typeDefaults : undefined
   const effectivePermissions = value.permissions ?? defaults?.values?.permissions
   const defaultPermissionsLabel = defaults?.values
@@ -170,19 +167,6 @@ export function AgentSettings({
         name: value.name.trim(),
         model: value.model?.trim() || null,
       }
-      if (configuration.a2a)
-        Object.assign(configuration, {
-          directory: null,
-          executable: null,
-          native_config: null,
-          model: null,
-          prepare: null,
-          permissions: null,
-          reasoning_effort: null,
-          skill_directories: [],
-          skill_source: 'rein',
-          disabled_skills: [],
-        })
       const saved = await reinService.saveAgent(configuration, agent?.id)
       if (agent && legacyPersonalization !== undefined)
         preferencesService.clearLegacyAgentPersonalization(agent.id, legacyPersonalization)
@@ -269,6 +253,18 @@ export function AgentSettings({
           </option>
         ))}
       </Select>
+    )
+  }
+
+  if (agent?.retired_remote) {
+    return (
+      <Dialog open onClose={onClose} aria-labelledby="agent-settings-title">
+        <DialogTitle id="agent-settings-title">
+          <span>{'Agent 设置 · ' + agent.name}</span>
+          <Action label="关闭 Agent 设置" icon="close" onClick={onClose} />
+        </DialogTitle>
+        <Alert severity="info">此远程 Agent 已停用，仍可在对话页查看历史。</Alert>
+      </Dialog>
     )
   }
 
@@ -362,295 +358,255 @@ export function AgentSettings({
                 </Row>
               </>
             )}
-            {[1, 2, 3, 4].includes(category) && remote ? (
-              <Alert severity="info">此 Agent 通过 A2A 运行，权限、技能和模型由远端配置。</Alert>
-            ) : (
+            {category === 1 && (
               <>
-                {category === 1 && (
-                  <>
-                    {value.provider === 'codex' && defaults?.error && (
-                      <Alert severity="error">{defaults.error}</Alert>
+                {value.provider === 'codex' && defaults?.error && (
+                  <Alert severity="error">{defaults.error}</Alert>
+                )}
+                <Row
+                  label="权限模式"
+                  description={
+                    value.provider === 'codex'
+                      ? `类型默认值 · ${defaultPermissionsLabel}`
+                      : 'Pi 按启动账户和运行环境的权限执行。'
+                  }
+                >
+                  {value.provider === 'pi' ? (
+                    <span className="agent-setting-value">{permissionLabels.full_access}</span>
+                  ) : (
+                    select(
+                      '权限模式',
+                      value.permissions ?? '',
+                      [
+                        ['', '继承类型默认权限'],
+                        ...(value.permissions === 'read_only'
+                          ? [['read_only', permissionLabels.read_only]]
+                          : []),
+                        ...Object.entries(codexPermissionModes),
+                      ],
+                      (permissions) =>
+                        update({
+                          permissions: (permissions || null) as AgentPermissions | null,
+                        }),
+                    )
+                  )}
+                </Row>
+                {value.provider === 'codex' && effectivePermissions && (
+                  <Alert
+                    severity={effectivePermissions === 'full_access' ? 'warning' : 'info'}
+                    className="agent-config-error"
+                  >
+                    {codexPermissionDescriptions[effectivePermissions]}
+                  </Alert>
+                )}
+              </>
+            )}
+            {category === 2 && (
+              <>
+                {defaults?.error && <Alert severity="error">{defaults.error}</Alert>}
+                <Row label="模型" description={`类型默认值 · ${typeModel}`}>
+                  <div className="agent-setting-override">
+                    {input('model', '模型覆盖', '留空继承')}
+                    {value.model?.trim() && (
+                      <span className="agent-setting-source">此 Agent 独立设置</span>
                     )}
+                  </div>
+                </Row>
+                <Row label="思考强度" description={`类型默认值 · ${typeEffort}`}>
+                  <div className="agent-setting-override">
+                    {select(
+                      '思考强度',
+                      value.reasoning_effort ?? '',
+                      [
+                        ['', '继承类型默认值'],
+                        ...(value.provider === 'pi'
+                          ? ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+                          : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
+                        ).map((level) => [level, level]),
+                      ],
+                      (reasoning_effort) => update({ reasoning_effort: reasoning_effort || null }),
+                    )}
+                    {value.reasoning_effort && (
+                      <span className="agent-setting-source">此 Agent 独立设置</span>
+                    )}
+                  </div>
+                </Row>
+                <p className="settings-description agent-settings-note">
+                  类型默认值来自系统配置的「Agent 配置」。可用的思考强度取决于模型。
+                </p>
+              </>
+            )}
+            {category === 3 && (
+              <>
+                <section className="agent-skill-group" aria-label="默认技能来源">
+                  <Row
+                    label="默认技能来源"
+                    description="默认只加载 Rein 技能目录和附加目录；原生目录兼容模式用于不支持指定目录的 CLI。"
+                  >
+                    {select(
+                      '默认技能来源',
+                      value.skill_source ?? 'rein',
+                      [
+                        ['rein', 'Rein 技能目录（默认）'],
+                        ['native', '原生技能目录（兼容）'],
+                      ],
+                      (skill_source) => update({ skill_source: skill_source as 'rein' | 'native' }),
+                    )}
+                  </Row>
+                  <div className="agent-skill-children">
                     <Row
-                      label="权限模式"
+                      label="默认技能目录"
                       description={
-                        value.provider === 'codex'
-                          ? `类型默认值 · ${defaultPermissionsLabel}`
-                          : 'Pi 按启动账户和运行环境的权限执行。'
+                        value.skill_source === 'native'
+                          ? '使用原生 Agent 的用户级和项目技能目录。'
+                          : '由 Rein 管理，不自动加载原生用户或项目技能目录。'
                       }
                     >
-                      {value.provider === 'pi' ? (
-                        <span className="agent-setting-value">{permissionLabels.full_access}</span>
-                      ) : (
-                        select(
-                          '权限模式',
-                          value.permissions ?? '',
-                          [
-                            ['', '继承类型默认权限'],
-                            ...(value.permissions === 'read_only'
-                              ? [['read_only', permissionLabels.read_only]]
-                              : []),
-                            ...Object.entries(codexPermissionModes),
-                          ],
-                          (permissions) =>
-                            update({
-                              permissions: (permissions || null) as AgentPermissions | null,
-                            }),
-                        )
-                      )}
-                    </Row>
-                    {value.provider === 'codex' && effectivePermissions && (
-                      <Alert
-                        severity={effectivePermissions === 'full_access' ? 'warning' : 'info'}
-                        className="agent-config-error"
-                      >
-                        {codexPermissionDescriptions[effectivePermissions]}
-                      </Alert>
-                    )}
-                  </>
-                )}
-                {category === 2 && (
-                  <>
-                    {defaults?.error && <Alert severity="error">{defaults.error}</Alert>}
-                    <Row label="模型" description={`类型默认值 · ${typeModel}`}>
-                      <div className="agent-setting-override">
-                        {input('model', '模型覆盖', '留空继承')}
-                        {value.model?.trim() && (
-                          <span className="agent-setting-source">此 Agent 独立设置</span>
-                        )}
-                      </div>
-                    </Row>
-                    <Row label="思考强度" description={`类型默认值 · ${typeEffort}`}>
-                      <div className="agent-setting-override">
-                        {select(
-                          '思考强度',
-                          value.reasoning_effort ?? '',
-                          [
-                            ['', '继承类型默认值'],
-                            ...(value.provider === 'pi'
-                              ? ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-                              : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
-                            ).map((level) => [level, level]),
-                          ],
-                          (reasoning_effort) =>
-                            update({ reasoning_effort: reasoning_effort || null }),
-                        )}
-                        {value.reasoning_effort && (
-                          <span className="agent-setting-source">此 Agent 独立设置</span>
-                        )}
-                      </div>
-                    </Row>
-                    <p className="settings-description agent-settings-note">
-                      类型默认值来自系统配置的「Agent 配置」。可用的思考强度取决于模型。
-                    </p>
-                  </>
-                )}
-                {category === 3 && (
-                  <>
-                    <section className="agent-skill-group" aria-label="默认技能来源">
-                      <Row
-                        label="默认技能来源"
-                        description="默认只加载 Rein 技能目录和附加目录；原生目录兼容模式用于不支持指定目录的 CLI。"
-                      >
-                        {select(
-                          '默认技能来源',
-                          value.skill_source ?? 'rein',
-                          [
-                            ['rein', 'Rein 技能目录（默认）'],
-                            ['native', '原生技能目录（兼容）'],
-                          ],
-                          (skill_source) =>
-                            update({ skill_source: skill_source as 'rein' | 'native' }),
-                        )}
-                      </Row>
-                      <div className="agent-skill-children">
-                        <Row
-                          label="默认技能目录"
-                          description={
-                            value.skill_source === 'native'
-                              ? '使用原生 Agent 的用户级和项目技能目录。'
-                              : '由 Rein 管理，不自动加载原生用户或项目技能目录。'
-                          }
-                        >
-                          <code className="skill-default-path">
-                            {(value.skill_source === 'native'
-                              ? skills?.install_path
-                              : skills?.source_path
-                            )?.replace(/\/rein-spec$/, '') ?? '创建 Agent 后显示实际目录'}
-                          </code>
-                        </Row>
-                      </div>
-                    </section>
-                    <Row
-                      label="附加技能目录"
-                      description="默认留空。每行一个绝对目录，保存后扫描其中的 SKILL.md；清空可移除附加目录。"
-                    >
-                      <TextField
-                        fullWidth
-                        multiline
-                        minRows={2}
-                        maxRows={5}
-                        value={directories}
-                        disabled={saving}
-                        placeholder="/absolute/path/to/skills"
-                        slotProps={{ htmlInput: { 'aria-label': '技能目录' } }}
-                        onChange={(e) => {
-                          setDirectories(e.target.value)
-                          update({
-                            skill_directories: e.target.value
-                              .split('\n')
-                              .map((s) => s.trim())
-                              .filter(Boolean),
-                          })
-                        }}
-                      />
-                    </Row>
-                    <section className="agent-skill-group" aria-label="已发现的技能">
-                      <Row
-                        label="已发现的技能"
-                        description="扫描所选来源及已保存的附加目录。启停仅对本 Agent 生效，来源或目录更改后先保存再刷新。"
-                      >
-                        <Button
-                          variant="outlined"
-                          disabled={creating || loadingSkills || installing || dirty}
-                          onClick={() => void refreshSkills()}
-                        >
-                          {loadingSkills ? '正在刷新…' : '刷新技能'}
-                        </Button>
-                      </Row>
-                      <div className="agent-skill-children agent-skill-list">
-                        {creating ? (
-                          <p className="settings-description">
-                            创建 Agent 后可查看并管理已发现的技能。
-                          </p>
-                        ) : (
-                          <>
-                            {(skillError || skills?.error) && (
-                              <Alert severity="error" className="agent-config-error">
-                                {skillError || skills?.error}
-                              </Alert>
-                            )}
-                            {!skills?.entries?.length && !skills?.error && (
-                              <p className="settings-description">
-                                尚未发现技能。可以添加技能目录，或安装下方的 rein-spec。
-                              </p>
-                            )}
-                            {skills?.entries?.map((skill) => (
-                              <Row key={skill.path} label={skill.name} description={skill.path}>
-                                <ButtonBase
-                                  role="switch"
-                                  aria-label={`启用技能 ${skill.name}`}
-                                  aria-checked={!value.disabled_skills?.includes(skill.path)}
-                                  className="setting-switch"
-                                  disabled={saving}
-                                  onClick={() =>
-                                    update({
-                                      disabled_skills: value.disabled_skills?.includes(skill.path)
-                                        ? value.disabled_skills.filter(
-                                            (path) => path !== skill.path,
-                                          )
-                                        : [...(value.disabled_skills ?? []), skill.path],
-                                    })
-                                  }
-                                >
-                                  <img
-                                    src={`/icons/switch-MuiSwitchSmall${value.disabled_skills?.includes(skill.path) ? 'Off' : 'On'}.svg`}
-                                    alt=""
-                                  />
-                                </ButtonBase>
-                              </Row>
-                            ))}
-                          </>
-                        )}
-                      </div>
-                    </section>
-                    {!creating && (
-                      <>
-                        <Row
-                          label="原生目录备用安装"
-                          description={
-                            skills?.rein_spec_installed
-                              ? '已安装在原生用户技能目录；兼容模式可使用，已有文件不会被覆盖。'
-                              : '安装到原生用户技能目录，同一配置目录的其他 Agent 也可发现；不覆盖已有文件。'
-                          }
-                        >
-                          <Button
-                            variant="outlined"
-                            disabled={
-                              installing || loadingSkills || dirty || skills?.rein_spec_installed
-                            }
-                            onClick={() => void refreshSkills(true)}
-                          >
-                            {installing
-                              ? '正在安装…'
-                              : skills?.rein_spec_installed
-                                ? '已安装'
-                                : '安装 rein-spec'}
-                          </Button>
-                        </Row>
-                        {value.provider === 'pi' && (
-                          <p className="settings-description">
-                            Pi
-                            的技能筛选覆盖此处发现的文件技能；包和扩展提供的技能请通过原生配置管理。
-                          </p>
-                        )}
-                      </>
-                    )}
-                  </>
-                )}
-                {category === 4 && (
-                  <>
-                    <Row
-                      label="工作目录"
-                      description="独立对话留空使用 Agent 类型目录。项目内的任务和对话使用项目的首选工作目录。"
-                    >
-                      {input('directory', '工作目录', `<REIND_HOME>/agents/${value.provider}/`)}
-                    </Row>
-                    <Row
-                      label="可执行文件"
-                      description="留空使用 PATH 中的原生 CLI，或指定可执行文件绝对路径。"
-                    >
-                      {input('executable', '可执行文件', value.provider)}
-                    </Row>
-                    <Row
-                      label="原生配置"
-                      description="同类型 Agent 共用原生配置，可在系统配置的「Agent 配置」中编辑。"
-                    >
                       <code className="skill-default-path">
-                        {`<REIND_HOME>/agents/${value.provider}/`}
+                        {(value.skill_source === 'native'
+                          ? skills?.install_path
+                          : skills?.source_path
+                        )?.replace(/\/rein-spec$/, '') ?? '创建 Agent 后显示实际目录'}
                       </code>
                     </Row>
+                  </div>
+                </section>
+                <Row
+                  label="附加技能目录"
+                  description="默认留空。每行一个绝对目录，保存后扫描其中的 SKILL.md；清空可移除附加目录。"
+                >
+                  <TextField
+                    fullWidth
+                    multiline
+                    minRows={2}
+                    maxRows={5}
+                    value={directories}
+                    disabled={saving}
+                    placeholder="/absolute/path/to/skills"
+                    slotProps={{ htmlInput: { 'aria-label': '技能目录' } }}
+                    onChange={(e) => {
+                      setDirectories(e.target.value)
+                      update({
+                        skill_directories: e.target.value
+                          .split('\n')
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      })
+                    }}
+                  />
+                </Row>
+                <section className="agent-skill-group" aria-label="已发现的技能">
+                  <Row
+                    label="已发现的技能"
+                    description="扫描所选来源及已保存的附加目录。启停仅对本 Agent 生效，来源或目录更改后先保存再刷新。"
+                  >
+                    <Button
+                      variant="outlined"
+                      disabled={creating || loadingSkills || installing || dirty}
+                      onClick={() => void refreshSkills()}
+                    >
+                      {loadingSkills ? '正在刷新…' : '刷新技能'}
+                    </Button>
+                  </Row>
+                  <div className="agent-skill-children agent-skill-list">
+                    {creating ? (
+                      <p className="settings-description">
+                        创建 Agent 后可查看并管理已发现的技能。
+                      </p>
+                    ) : (
+                      <>
+                        {(skillError || skills?.error) && (
+                          <Alert severity="error" className="agent-config-error">
+                            {skillError || skills?.error}
+                          </Alert>
+                        )}
+                        {!skills?.entries?.length && !skills?.error && (
+                          <p className="settings-description">
+                            尚未发现技能。可以添加技能目录，或安装下方的 rein-spec。
+                          </p>
+                        )}
+                        {skills?.entries?.map((skill) => (
+                          <Row key={skill.path} label={skill.name} description={skill.path}>
+                            <ButtonBase
+                              role="switch"
+                              aria-label={`启用技能 ${skill.name}`}
+                              aria-checked={!value.disabled_skills?.includes(skill.path)}
+                              className="setting-switch"
+                              disabled={saving}
+                              onClick={() =>
+                                update({
+                                  disabled_skills: value.disabled_skills?.includes(skill.path)
+                                    ? value.disabled_skills.filter((path) => path !== skill.path)
+                                    : [...(value.disabled_skills ?? []), skill.path],
+                                })
+                              }
+                            >
+                              <img
+                                src={`/icons/switch-MuiSwitchSmall${value.disabled_skills?.includes(skill.path) ? 'Off' : 'On'}.svg`}
+                                alt=""
+                              />
+                            </ButtonBase>
+                          </Row>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                </section>
+                {!creating && (
+                  <>
+                    <Row
+                      label="原生目录备用安装"
+                      description={
+                        skills?.rein_spec_installed
+                          ? '已安装在原生用户技能目录；兼容模式可使用，已有文件不会被覆盖。'
+                          : '安装到原生用户技能目录，同一配置目录的其他 Agent 也可发现；不覆盖已有文件。'
+                      }
+                    >
+                      <Button
+                        variant="outlined"
+                        disabled={
+                          installing || loadingSkills || dirty || skills?.rein_spec_installed
+                        }
+                        onClick={() => void refreshSkills(true)}
+                      >
+                        {installing
+                          ? '正在安装…'
+                          : skills?.rein_spec_installed
+                            ? '已安装'
+                            : '安装 rein-spec'}
+                      </Button>
+                    </Row>
+                    {value.provider === 'pi' && (
+                      <p className="settings-description">
+                        Pi 的技能筛选覆盖此处发现的文件技能；包和扩展提供的技能请通过原生配置管理。
+                      </p>
+                    )}
                   </>
                 )}
               </>
             )}
-            {category === 5 && (
+            {category === 4 && (
               <>
-                <Row label="远程 Agent" description="通过 A2A 连接远端；开启后本地执行配置不适用。">
-                  <ButtonBase
-                    role="switch"
-                    aria-label="远程 Agent"
-                    aria-checked={remote}
-                    className="setting-switch"
-                    disabled={saving}
-                    onClick={() =>
-                      update({ a2a: remote ? null : { url: 'http://127.0.0.1:8080/a2a' } })
-                    }
-                  >
-                    <img src={`/icons/switch-MuiSwitchSmall${remote ? 'On' : 'Off'}.svg`} alt="" />
-                  </ButtonBase>
+                <Row
+                  label="工作目录"
+                  description="独立对话留空使用 Agent 类型目录。项目内的任务和对话使用项目的首选工作目录。"
+                >
+                  {input('directory', '工作目录', `<REIND_HOME>/agents/${value.provider}/`)}
                 </Row>
-                {remote && (
-                  <Row label="服务地址" description="远端 Agent 的完整 HTTP 或 HTTPS 地址。">
-                    <TextField
-                      fullWidth
-                      value={value.a2a!.url}
-                      disabled={saving}
-                      slotProps={{ htmlInput: { 'aria-label': '服务地址' } }}
-                      onChange={(e) => update({ a2a: { ...value.a2a!, url: e.target.value } })}
-                    />
-                  </Row>
-                )}
+                <Row
+                  label="可执行文件"
+                  description="留空使用 PATH 中的原生 CLI，或指定可执行文件绝对路径。"
+                >
+                  {input('executable', '可执行文件', value.provider)}
+                </Row>
+                <Row
+                  label="原生配置"
+                  description="同类型 Agent 共用原生配置，可在系统配置的「Agent 配置」中编辑。"
+                >
+                  <code className="skill-default-path">
+                    {`<REIND_HOME>/agents/${value.provider}/`}
+                  </code>
+                </Row>
               </>
             )}
             {activeCategory === memoryCategory && (
