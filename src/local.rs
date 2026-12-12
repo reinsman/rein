@@ -1,6 +1,10 @@
 //! Standalone execution: editable configuration files and durable chat/event history.
 #[path = "local_forks.rs"]
 mod forks;
+#[path = "local_history.rs"]
+mod history;
+#[path = "local_memory_recording.rs"]
+mod memory_recording;
 
 use crate::{
     agents::{
@@ -43,6 +47,7 @@ pub struct LocalRuntime {
     active: Arc<Mutex<HashMap<String, Active>>>,
     operations: Arc<Mutex<()>>,
     memory_operations: Arc<Mutex<()>>,
+    memory_uploads: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
     stopping: Arc<AtomicBool>,
 }
 #[derive(Debug, Clone, Serialize)]
@@ -91,6 +96,7 @@ pub enum TaskStatus {
 pub(crate) struct RunContext {
     pub directory: Option<PathBuf>,
     pub project: Option<Project>,
+    pub memory_prompt: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -150,6 +156,7 @@ impl LocalRuntime {
             active: Default::default(),
             operations: Default::default(),
             memory_operations: Default::default(),
+            memory_uploads: Default::default(),
             stopping: Default::default(),
         };
         for provider in [AgentType::Codex, AgentType::Pi] {
@@ -465,6 +472,7 @@ impl LocalRuntime {
         request_id: String,
         directory: Option<PathBuf>,
     ) -> Result<LocalRun> {
+        let memory_prompt = Some(prompt.clone());
         self.start_with_context(
             agent_id,
             session_id,
@@ -472,6 +480,7 @@ impl LocalRuntime {
             request_id,
             RunContext {
                 directory,
+                memory_prompt,
                 ..Default::default()
             },
         )
@@ -635,6 +644,10 @@ impl LocalRuntime {
             }
             native_id
         } else {
+            ensure!(
+                !self.session_was_deleted(&session_id).await?,
+                "会话已删除，请开始新对话"
+            );
             None
         };
         let saved_instructions = existing
@@ -775,6 +788,13 @@ impl LocalRuntime {
         sqlx::query("INSERT INTO local_runs(id,request_id,agent_id,session_id,prompt,snapshot) VALUES(?,?,?,?,?,?)").bind(&run.run_id).bind(request_id).bind(&agent_id).bind(&session_id).bind(&prompt).bind(serde_json::to_string(&run)?).execute(&mut *tx).await?;
         tx.commit().await?;
         let initial = run.clone();
+        let memory_turn = match (&config.memory, context.memory_prompt) {
+            (Some(MemoryConfig::Openviking { base_path, .. }), Some(text)) => Some(
+                self.schedule_memory_turn(&run, base_path.clone(), text)
+                    .await,
+            ),
+            _ => None,
+        };
         let mut prompt = prompt;
         if !additional_directories.is_empty() {
             prompt = format!(
@@ -838,6 +858,10 @@ impl LocalRuntime {
                     .bind(&run.session_id)
                     .execute(&runtime.store.pool)
                     .await;
+            } else if run.state == "completed"
+                && let Some(turn) = memory_turn
+            {
+                let _ = turn.send(());
             }
             runtime.active.lock().await.remove(&run.run_id);
         });
@@ -1023,8 +1047,15 @@ impl LocalRuntime {
         Ok(terminal(&state) && self.ensure_idle(&agent).await.is_ok())
     }
     pub async fn history(&self, agent: &str, session: &str, before: &str) -> Result<Value> {
-        let sessions = sqlx::query("SELECT session_id,prompt,created_at FROM local_runs WHERE agent_id=? AND NOT EXISTS (SELECT 1 FROM local_chat_forks WHERE id=local_runs.session_id) GROUP BY session_id HAVING rowid=MIN(rowid) ORDER BY MIN(rowid) DESC").bind(agent).fetch_all(&self.store.pool).await?;
-        let session = if session.is_empty() {
+        let _guard = self.operations.lock().await;
+        let sessions = sqlx::query(
+            "SELECT r.session_id,r.prompt,r.created_at,
+                    json_extract(s.instructions,'$.project_id') IS NOT NULL AS project_session
+             FROM local_runs r LEFT JOIN local_sessions s ON s.id=r.session_id
+             WHERE r.agent_id=? AND NOT EXISTS (SELECT 1 FROM local_chat_forks WHERE id=r.session_id)
+             GROUP BY r.session_id HAVING r.rowid=MIN(r.rowid) ORDER BY MIN(r.rowid) DESC",
+        ).bind(agent).fetch_all(&self.store.pool).await?;
+        let session = if session.is_empty() || self.session_was_deleted(session).await? {
             sessions
                 .first()
                 .map(|r| r.get::<String, _>("session_id"))
@@ -1050,6 +1081,7 @@ impl LocalRuntime {
                     "id": row.get::<String, _>("session_id"),
                     "prompt": row.get::<String, _>("prompt"),
                     "created_at": row.get::<String, _>("created_at"),
+                    "project_session": row.get::<bool, _>("project_session"),
                 })
             })
             .collect();
@@ -1157,6 +1189,10 @@ impl LocalRuntime {
             .collect();
         for task in tasks {
             let _ = task.await;
+        }
+        let uploads = std::mem::take(&mut *self.memory_uploads.lock().await);
+        for upload in uploads.into_values() {
+            let _ = upload.await;
         }
     }
     pub fn projects(&self) -> Result<Vec<Project>> {

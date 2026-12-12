@@ -78,13 +78,17 @@ impl LocalRuntime {
             Some(id) => id,
             None => self.create_chat_fork(&record).await?,
         };
+        let memory_prompt = Some(prompt.clone());
         let run = self
             .start_in_directory_locked(
                 record.agent_id,
                 Some(id.clone()),
                 prompt,
                 request_id,
-                RunContext::default(),
+                RunContext {
+                    memory_prompt,
+                    ..Default::default()
+                },
             )
             .await;
         if run.is_err() && new {
@@ -242,24 +246,21 @@ impl LocalRuntime {
         let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM local_runs WHERE session_id=? AND json_extract(snapshot,'$.state') NOT IN ('completed','cancelled','failed'))")
             .bind(id).fetch_one(&mut *transaction).await?;
         ensure!(!active, "请先停止侧边对话中的执行，再删除");
-        for statement in [
-            "DELETE FROM local_commands WHERE run_id IN (SELECT id FROM local_runs WHERE session_id=?)",
-            "DELETE FROM local_events WHERE run_id IN (SELECT id FROM local_runs WHERE session_id=?)",
-            "DELETE FROM local_runs WHERE session_id=?",
-            "DELETE FROM local_sessions WHERE id=?",
-            "UPDATE local_chat_forks SET deleted=1 WHERE id=?",
-        ] {
-            sqlx::query(statement)
-                .bind(id)
-                .execute(&mut *transaction)
-                .await?;
-        }
+        super::history::purge_session(&mut transaction, id).await?;
+        sqlx::query("UPDATE local_chat_forks SET deleted=1 WHERE id=?")
+            .bind(id)
+            .execute(&mut *transaction)
+            .await?;
         transaction.commit().await?;
+        self.remove_fork_file(id);
+        Ok(())
+    }
+
+    pub(super) fn remove_fork_file(&self, id: &str) {
         let native = self
             .directory
             .join("fork-sessions")
             .join(format!("{id}.jsonl"));
         let _ = std::fs::remove_file(native);
-        Ok(())
     }
 }

@@ -98,6 +98,10 @@ pub fn router(
             axum::routing::delete(remove_agent).put(update_agent),
         )
         .route("/api/agents/{name}/history", get(history))
+        .route(
+            "/api/agents/{name}/sessions/{id}",
+            axum::routing::delete(delete_agent_session),
+        )
         .route("/api/agents/{name}/memory", get(agent_memory))
         .route("/api/agents/{name}/memory/sync", post(sync_agent_memory))
         .route(
@@ -666,6 +670,30 @@ async fn history(
         s.local.history(&name, &q.session_id, &q.before).await?,
     ))
 }
+#[derive(Deserialize)]
+struct DeleteAgentSession {
+    #[serde(default)]
+    current_session_id: String,
+    #[serde(default)]
+    delete_remote: bool,
+}
+async fn delete_agent_session(
+    State(s): State<WebState>,
+    Path((name, id)): Path<(String, String)>,
+    Json(body): Json<DeleteAgentSession>,
+) -> ApiResult {
+    let project_session = s.workflow.owns_chat_session(&id).await;
+    s.local
+        .delete_agent_session(
+            &name,
+            &id,
+            &body.current_session_id,
+            body.delete_remote,
+            project_session,
+        )
+        .await?;
+    Ok(Json(json!({"deleted": true})))
+}
 async fn agent_memory(State(s): State<WebState>, Path(name): Path<String>) -> ApiResult {
     if let Some(entries) = s.local.openviking_memory(&name).await? {
         return Ok(Json(json!({"provider":"openviking","entries":entries})));
@@ -986,17 +1014,32 @@ async fn events(State(s): State<WebState>, Path(name): Path<String>) -> impl Int
     let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<Event, Infallible>>(8);
     tokio::spawn(async move {
         let mut versions = HashMap::<String, (i64, u64)>::new();
+        let mut deleted_cursor = 0i64;
         let mut interval = tokio::time::interval(Duration::from_millis(350));
         loop {
             tokio::select! { _ = s.stop.cancelled() => break, _ = tx.closed() => break, _ = interval.tick() => {} }
             let result: Result<()> = async {
+                let deleted: Vec<(i64, String)> = sqlx::query_as(
+                    "SELECT rowid,session_id FROM local_session_deletions
+                     WHERE agent_id=? AND rowid>? ORDER BY rowid LIMIT 128",
+                ).bind(&name).bind(deleted_cursor).fetch_all(&s.local.store.pool).await?;
+                if let Some((last, _)) = deleted.last() {
+                    deleted_cursor = *last;
+                    let ids: Vec<_> = deleted.iter().map(|(_, id)| id).collect();
+                    let event = Event::default().event("sessions_deleted").json_data(ids)?;
+                    tokio::select! { _ = s.stop.cancelled() => return Ok(()), result = tx.send(Ok(event)) => { result?; } }
+                }
                 let rows = sqlx::query("SELECT id,version FROM local_runs WHERE agent_id=? ORDER BY rowid DESC LIMIT 20").bind(&name).fetch_all(&s.local.store.pool).await?;
                 for row in rows.into_iter().rev() {
                     let id: String = row.get("id");
                     let version: i64 = row.get("version");
                     let previous = versions.get(&id).copied();
                     if previous.is_some_and(|v| v.0 == version) { continue; }
-                    let record = s.local.get(&id, previous.map_or(0,|v| v.1)).await?;
+                    let record = match s.local.get(&id, previous.map_or(0,|v| v.1)).await {
+                        Ok(record) => record,
+                        Err(error) if error.to_string() == "run not found" => continue,
+                        Err(error) => return Err(error),
+                    };
                     let event = Event::default().event("update").json_data(&record)?;
                     tokio::select! { _ = s.stop.cancelled() => return Ok(()), result = tx.send(Ok(event)) => { result?; } }
                     versions.insert(id, (record.version.parse()?, record.run.last_sequence));

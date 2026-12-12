@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import {
   Alert,
@@ -59,6 +59,8 @@ export default function App() {
   )
   const [split, setSplit] = useState(preferencesService.split)
   const [forkOpen, setForkOpen] = useState(false)
+  const [historyRevision, setHistoryRevision] = useState(0)
+  const refreshHistoryIndex = useCallback(() => setHistoryRevision((value) => value + 1), [])
   const [dragging, setDragging] = useState(false)
   const [selectedTask, setSelectedTask] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
@@ -419,6 +421,7 @@ export default function App() {
               sendMode={preferences.sendMode}
               canSplitChat={canSplitChat}
               onForkVisibilityChange={setForkOpen}
+              onSessionsDeleted={refreshHistoryIndex}
               userName={userName}
               onSettings={() => setSettings(true)}
             />
@@ -470,6 +473,7 @@ export default function App() {
               ])}
               agent={selectedAgent}
               data={data}
+              historyRevision={historyRevision}
               onTask={showTask}
             />
           ) : selectedSpec ? (

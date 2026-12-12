@@ -323,10 +323,12 @@ const emptyEntries: OpenVikingMemory['entries'] = []
 export function MemoryPanel({
   agent,
   data,
+  historyRevision,
   onTask,
 }: {
   agent: Agent
   data: AppData
+  historyRevision: number
   onTask: (id: string) => void
 }) {
   const [tab, setTab] = useState<'memory' | 'activity'>('memory')
@@ -380,7 +382,7 @@ export function MemoryPanel({
       },
     )
     return () => controller.abort()
-  }, [agent.id, reload, syncedAt])
+  }, [agent.id, historyRevision, reload, syncedAt])
 
   useEffect(() => {
     if (!submitted) return

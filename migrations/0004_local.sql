@@ -18,6 +18,15 @@ CREATE TABLE IF NOT EXISTS local_runs (
 );
 CREATE INDEX IF NOT EXISTS local_runs_agent ON local_runs(agent_id, created_at);
 CREATE INDEX IF NOT EXISTS local_runs_session ON local_runs(session_id);
+CREATE TABLE IF NOT EXISTS local_session_deletions (
+    session_id TEXT PRIMARY KEY NOT NULL,
+    agent_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS local_ov_sessions (
+    session_id TEXT NOT NULL REFERENCES local_sessions(id) ON DELETE CASCADE,
+    ov_session_id TEXT NOT NULL,
+    PRIMARY KEY (session_id, ov_session_id)
+);
 CREATE TABLE IF NOT EXISTS local_events (
     run_id TEXT NOT NULL,
     sequence INTEGER NOT NULL,

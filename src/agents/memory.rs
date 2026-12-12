@@ -568,6 +568,151 @@ fn peer_in_directory(directory: &str) -> Option<&str> {
     }
 }
 
+const RECORDING_IDLE_SECONDS: u64 = 30 * 60;
+
+pub(crate) struct Recording {
+    api: Api,
+    pub(crate) id: String,
+    directory: String,
+    peer: Option<String>,
+}
+
+impl Recording {
+    pub(crate) fn new(runtime: &Path, base_path: &str, session_id: &str) -> Result<Self> {
+        let directory = memory_directory(base_path);
+        validate_base_path(&directory)?;
+        let segments: Vec<_> = directory["viking://".len()..].split('/').collect();
+        ensure!(
+            matches!(
+                segments.as_slice(),
+                ["~", "memories"]
+                    | ["user", _, "memories"]
+                    | ["~", "peers", _, "memories"]
+                    | ["user", _, "peers", _, "memories"]
+            ),
+            "OpenViking 会话写入需要用户或 Peer 的记忆根目录"
+        );
+        let mut config = connection(runtime)?;
+        let peer = peer_in_directory(&directory).map(str::to_owned);
+        config.actor_peer_id.clone_from(&peer);
+        let scope = json!([
+            session_id,
+            directory,
+            config.url(),
+            config.account,
+            config.user,
+            config.api_key.as_ref().or(config.root_api_key.as_ref())
+        ]);
+        let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&scope)?));
+        Ok(Self {
+            api: Api::open(config)?,
+            id: format!("rein-{}", &digest[..32]),
+            directory,
+            peer,
+        })
+    }
+
+    pub(crate) async fn create(&self) -> Result<()> {
+        let path = "api/v1/sessions";
+        let payload = json!({
+            "session_id": self.id,
+            "auto_commit_policy": {
+                "idle_timeout_seconds": RECORDING_IDLE_SECONDS,
+                "pending_token_threshold": 0,
+                "message_count_threshold": 0
+            },
+            "memory_policy": {
+                "self": {"enabled": self.peer.is_none()},
+                "peer": {"enabled": self.peer.is_some()}
+            }
+        });
+        let response = Api::request(
+            self.api
+                .http
+                .post(self.api.request_url(path, &[])?)
+                .json(&payload),
+        )
+        .await?;
+        let data = if response.status() == StatusCode::CONFLICT {
+            self.api.get(&format!("{path}/{}", self.id), &[]).await?
+        } else {
+            Api::decode(response).await?
+        };
+        let session = &data["result"];
+        let policy = &session["auto_commit_policy"];
+        ensure!(
+            session["session_id"] == self.id
+                && policy["idle_timeout_seconds"] == RECORDING_IDLE_SECONDS
+                && policy["pending_token_threshold"] == 0
+                && policy["message_count_threshold"] == 0,
+            "OpenViking 未确认会话的闲置提交策略"
+        );
+        let owner = session["uri"]
+            .as_str()
+            .and_then(|uri| uri.strip_suffix(&format!("/sessions/{}", self.id)))
+            .filter(|uri| uri.starts_with("viking://user/"))
+            .context("OpenViking 未返回有效的会话 URI")?;
+        let suffix = self.peer.as_ref().map_or_else(
+            || "memories".to_owned(),
+            |peer| format!("peers/{peer}/memories"),
+        );
+        ensure!(
+            self.directory == format!("{owner}/{suffix}")
+                || self.directory == format!("viking://~/{suffix}"),
+            "OpenViking 会话与 Agent 的记忆目录不匹配"
+        );
+        Ok(())
+    }
+
+    pub(crate) async fn delete(&self) -> Result<()> {
+        let path = format!("api/v1/sessions/{}", self.id);
+        let response =
+            Api::request(self.api.http.delete(self.api.request_url(&path, &[])?)).await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            let error: Value = response.json().await.map_err(|error| error.without_url())?;
+            ensure!(
+                error["error"]["code"] == "NOT_FOUND",
+                "OpenViking 未确认会话已删除"
+            );
+            return Ok(());
+        }
+        let result = Api::decode(response).await?;
+        ensure!(
+            result["result"]["session_id"] == self.id,
+            "OpenViking 未确认会话已删除"
+        );
+        Ok(())
+    }
+
+    pub(crate) async fn append_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        answer: Option<&str>,
+    ) -> Result<()> {
+        let mut messages = vec![json!({"role": "user", "content": prompt, "turn_id": turn_id})];
+        if let Some(answer) = answer {
+            messages.push(json!({
+                "role": "assistant", "content": answer, "turn_id": turn_id, "peer_id": self.peer
+            }));
+        }
+        let path = format!("api/v1/sessions/{}/messages/batch", self.id);
+        let response = Api::request(
+            self.api
+                .http
+                .post(self.api.request_url(&path, &[])?)
+                .json(&json!({"messages": messages})),
+        )
+        .await?;
+        let result = Api::decode(response).await?;
+        ensure!(
+            result["result"]["added"] == messages.len(),
+            "OpenViking 未确认本轮消息全部写入"
+        );
+        Ok(())
+    }
+}
+
 async fn scoped_api(runtime: &Path, base_path: &str) -> Result<(Api, String, bool)> {
     let mut directory = memory_directory(base_path);
     validate_base_path(&directory)?;

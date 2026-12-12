@@ -81,7 +81,7 @@ export type RunRecord = {
 export type RunUpdate = RunRecord & { events: AgentEvent[] }
 export type HistoryPage = {
   runs: RunUpdate[]
-  sessions: { id: string; prompt: string; created_at?: string }[]
+  sessions: { id: string; prompt: string; created_at?: string; project_session?: boolean }[]
   session_id: string
   next_cursor: string
   stream_cursor: string
@@ -271,6 +271,16 @@ export const localService = {
   },
   stream(agent: string, _cursor: string) {
     return new EventSource(`/api/agents/${encodeURIComponent(agent)}/events`)
+  },
+  deleteSession(agent: string, session: string, current: string, deleteRemote: boolean) {
+    return request(
+      `/api/agents/${encodeURIComponent(agent)}/sessions/${encodeURIComponent(session)}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ current_session_id: current, delete_remote: deleteRemote }),
+        signal: AbortSignal.timeout(120000),
+      },
+    )
   },
   chatForks: (session: string, signal?: AbortSignal) =>
     request<ChatFork[]>(`/api/sessions/${encodeURIComponent(session)}/forks`, { signal }),

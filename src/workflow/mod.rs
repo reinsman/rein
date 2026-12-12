@@ -368,6 +368,7 @@ impl Workflow {
                 RunContext {
                     directory: Some(directory),
                     project: Some(project),
+                    memory_prompt: Some(prompt),
                 },
             )
             .await
@@ -440,6 +441,15 @@ impl Workflow {
         }
         Ok(result)
     }
+    pub(crate) async fn owns_chat_session(&self, session: &str) -> bool {
+        let state = self.state.lock().await;
+        state.specs.iter().any(|spec| spec.session_id == session)
+            || state
+                .conversations
+                .iter()
+                .any(|chat| chat.session_id == session)
+    }
+
     pub async fn snapshot(&self) -> Snapshot {
         self.state.lock().await.clone()
     }

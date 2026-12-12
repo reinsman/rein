@@ -380,6 +380,7 @@ impl Workflow {
                 RunContext {
                     directory: Some(directory),
                     project: Some(project),
+                    memory_prompt: Some(prompt),
                 },
             )
             .await?;

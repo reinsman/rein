@@ -22,6 +22,7 @@ interface Props {
   onSettings: () => void
   canSplitChat: boolean
   onForkVisibilityChange: (open: boolean) => void
+  onSessionsDeleted: () => void
 }
 export function Chat({
   data,
@@ -34,6 +35,7 @@ export function Chat({
   onSettings,
   canSplitChat,
   onForkVisibilityChange,
+  onSessionsDeleted,
 }: Props) {
   const mainAgent = data.agents.find((agent) => agent.id === data.workflow?.settings.main_agent)
   const mainAgentId = mainAgent?.id
@@ -134,6 +136,7 @@ export function Chat({
         sendMode={sendMode}
         canSplitChat={canSplitChat}
         onForkVisibilityChange={onForkVisibilityChange}
+        onSessionsDeleted={onSessionsDeleted}
       />
     )
   if (scope.requirementId && mainAgent)

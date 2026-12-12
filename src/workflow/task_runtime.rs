@@ -45,6 +45,7 @@ impl Workflow {
                 (directory, Some(project))
             }
         };
+        let memory_prompt = Some(prompt.clone());
         self.local
             .start_with_context(
                 record.agent_id,
@@ -54,6 +55,7 @@ impl Workflow {
                 RunContext {
                     directory: Some(directory),
                     project,
+                    memory_prompt,
                 },
             )
             .await
@@ -313,6 +315,7 @@ impl Workflow {
                                     RunContext {
                                         directory: Some(cwd),
                                         project: Some(project),
+                                        ..Default::default()
                                     },
                                 )
                                 .await

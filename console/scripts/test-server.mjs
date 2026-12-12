@@ -27,6 +27,7 @@ const files = new Map([
 ])
 const fields = '\n\n<!-- MEMORY_FIELDS\n{"memory_type":"preferences"}\n-->'
 const staleRawReads = new Map()
+const sessions = new Map()
 async function readJson(request) {
   const chunks = []
   for await (const chunk of request) chunks.push(chunk)
@@ -46,6 +47,44 @@ const openViking = createServer(async (request, response) => {
       status: 'error',
       error: { code: 'UNAUTHENTICATED', message: `Rejected key: ${request.headers['x-api-key']}` },
     })
+  }
+  const sessionsPath = '/openviking/api/v1/sessions'
+  if (pathname === sessionsPath && request.method === 'GET') {
+    return send(200, { status: 'ok', result: [...sessions.values()] })
+  }
+  if (pathname === sessionsPath && request.method === 'POST') {
+    const { session_id, auto_commit_policy, memory_policy } = await readJson(request)
+    if (sessions.has(session_id)) return send(409, { status: 'error' })
+    const session = {
+      session_id,
+      uri: `viking://user/default/sessions/${session_id}`,
+      auto_commit_policy,
+      memory_policy,
+      messages: [],
+      attempts: [],
+    }
+    sessions.set(session_id, session)
+    return send(200, { status: 'ok', result: session })
+  }
+  const deletion = pathname.match(/^\/openviking\/api\/v1\/sessions\/([^/]+)$/)
+  if (deletion && request.method === 'DELETE') {
+    const session_id = deletion[1]
+    const session = sessions.get(session_id)
+    if (!session) return send(404, { status: 'error', error: { code: 'NOT_FOUND' } })
+    if (session.messages.some(({ content }) => content === '远程删除失败'))
+      return send(503, { status: 'error' })
+    sessions.delete(session_id)
+    return send(200, { status: 'ok', result: { session_id } })
+  }
+  const batch = pathname.match(/^\/openviking\/api\/v1\/sessions\/([^/]+)\/messages\/batch$/)
+  if (batch && request.method === 'POST') {
+    const session = sessions.get(batch[1])
+    if (!session) return send(404, { status: 'error' })
+    const { messages } = await readJson(request)
+    session.attempts.push(messages[0].content)
+    if (messages[0].content === '模拟记忆上传失败') return send(503, { status: 'error' })
+    session.messages.push(...messages)
+    return send(200, { status: 'ok', result: { added: messages.length } })
   }
   const uri = searchParams.get('uri')
   if (request.method === 'POST' && pathname === '/openviking/api/v1/search/search') {

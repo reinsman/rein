@@ -749,6 +749,163 @@ test('Opted-in Pi and Codex receive relevant memories only on a new chat', async
   }
 })
 
+test('Agent history confirms deletion and only removes remote sessions when checked', async ({
+  page,
+  request,
+}) => {
+  const { agents } = await (await request.get('/api/agents')).json()
+  const { skills: _skills, ...base } = agents.find((agent: { name: string }) => agent.name === 'pi')
+  const runtime = dirname(base.directory)
+  const configured = (await (await request.get('/api/openviking/settings')).json()).url
+  const connection = JSON.parse(
+    await readFile(join(runtime, configured ? 'memory.json' : 'ov-connection.json'), 'utf8'),
+  )
+  if (!configured) {
+    expect((await request.put('/api/openviking/settings', { data: connection })).ok()).toBeTruthy()
+  }
+  const name = 'memory-history'
+  const agentUrl = `/api/agents/${name}`
+  expect(
+    (
+      await request.post('/api/agents', {
+        data: {
+          ...base,
+          name,
+          memory: {
+            provider: 'openviking',
+            base_path: 'viking://user/default/peers/memory-history',
+          },
+        },
+      })
+    ).ok(),
+  ).toBeTruthy()
+  expect(
+    (await request.post(`${agentUrl}/availability`, { data: { enabled: true } })).ok(),
+  ).toBeTruthy()
+
+  async function createSession(prompt: string) {
+    const response = await request.post('/api/runs', {
+      data: { agent_id: name, prompt, request_id: randomUUID() },
+    })
+    expect(response.ok(), response.ok() ? undefined : await response.text()).toBeTruthy()
+    const { run } = await response.json()
+    await expect
+      .poll(async () => (await (await request.get(`/api/runs/${run.run_id}`)).json()).run.state)
+      .toBe('completed')
+    return run
+  }
+  async function remoteHas(runId: string) {
+    const { result } = await (
+      await request.get(`${connection.url}/api/v1/sessions`, {
+        headers: { 'x-api-key': connection.api_key },
+      })
+    ).json()
+    return result.some((session: { messages: { turn_id: string }[] }) =>
+      session.messages.some((message) => message.turn_id === runId),
+    )
+  }
+  const localOnly = await createSession('仅删除本地')
+  const both = await createSession('同时删除远程')
+  const remoteFailure = await createSession('远程删除失败')
+  const current = await createSession('正在查看的会话')
+  for (const run of [localOnly, both, remoteFailure, current])
+    await expect.poll(() => remoteHas(run.run_id)).toBe(true)
+
+  await page.goto('/')
+  await page.getByRole('button', { name: `与${name}对话`, exact: true }).click()
+  await expect(page.getByRole('log')).toContainText('正在查看的会话')
+  const historyButton = page.getByRole('button', { name: '会话历史', exact: true })
+  await historyButton.click()
+  const history = page.getByRole('region', { name: '会话历史', exact: true })
+  await expect(history.getByRole('button', { name: /^正在查看的会话/ })).toHaveAttribute(
+    'aria-current',
+    'true',
+  )
+  await expect(history.getByRole('button', { name: '删除会话 正在查看的会话' })).toHaveCount(0)
+  const currentDeletion = await request.delete(`${agentUrl}/sessions/${current.session_id}`, {
+    data: { current_session_id: current.session_id, delete_remote: true },
+  })
+  expect(currentDeletion.ok()).toBeFalsy()
+  const pastRow = history.getByRole('button', { name: /^仅删除本地/ })
+  const pastTime = pastRow.locator('time')
+  const pastAction = history.getByRole('button', { name: '删除会话 仅删除本地', exact: true })
+  const actionBar = pastAction.locator('..')
+  const right = (locator: Locator) => locator.evaluate((node) => node.getBoundingClientRect().right)
+  await expect(actionBar).toHaveCSS('opacity', '0')
+  await expect(pastRow.locator('svg')).toHaveCount(0)
+  const restingRight = await right(pastTime)
+  expect(restingRight).toBe(
+    await right(history.getByRole('button', { name: /^正在查看的会话/ }).locator('time')),
+  )
+  await pastRow.hover()
+  await expect(actionBar).toHaveCSS('opacity', '1')
+  expect(await right(pastTime)).toBeLessThan(restingRight)
+  expect(await right(pastAction)).toBe(await right(pastRow.locator('..')))
+  await page.mouse.move(0, 0)
+  await expect.poll(() => right(pastTime)).toBe(restingRight)
+  const confirmation = history.getByRole('group', { name: '确认删除会话' })
+  const remote = confirmation.getByRole('checkbox', { name: '同时删除 OpenViking 会话' })
+  async function confirm(prompt: string) {
+    const row = history
+      .getByRole('button', { name: prompt, exact: false })
+      .filter({ has: page.locator('time') })
+    await row.hover()
+    const trigger = history.getByRole('button', { name: `删除会话 ${prompt}`, exact: true })
+    await expect(trigger.locator('..')).toHaveCSS('opacity', '1')
+    await trigger.click()
+    await expect(remote).not.toBeChecked()
+  }
+  await confirm('仅删除本地')
+  const info = confirmation.getByRole('button', { name: 'OpenViking 删除说明' })
+  const tooltip = page.getByRole('tooltip').filter({ hasText: '已提取的长期记忆仍保留' })
+  await remote.check()
+  await expect(tooltip).toBeHidden()
+  await info.hover()
+  await expect(tooltip).toBeVisible()
+  await expect(remote).toBeChecked()
+  await history.getByRole('heading', { name: '会话历史', exact: true }).click()
+  await expect(confirmation).toHaveCount(0)
+  expect((await request.get(`/api/runs/${localOnly.run_id}`)).ok()).toBeTruthy()
+  await confirm('仅删除本地')
+  await pastRow.click({ position: { x: 8, y: 20 } })
+  await expect(confirmation).toHaveCount(0)
+  await confirm('仅删除本地')
+  await confirmation.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(confirmation).toHaveCount(0)
+  await confirm('仅删除本地')
+  await confirmation.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(history.getByText('仅删除本地', { exact: true })).toHaveCount(0)
+  expect((await request.get(`/api/runs/${localOnly.run_id}`)).ok()).toBeFalsy()
+  expect(await remoteHas(localOnly.run_id)).toBe(true)
+  const stale = await request.post('/api/runs', {
+    data: {
+      agent_id: name,
+      session_id: localOnly.session_id,
+      prompt: '旧会话',
+      request_id: randomUUID(),
+    },
+  })
+  expect(stale.ok()).toBeFalsy()
+
+  await confirm('远程删除失败')
+  await remote.check()
+  await confirmation.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(confirmation.getByRole('alert')).toContainText('删除 OpenViking 会话失败')
+  expect((await request.get(`/api/runs/${remoteFailure.run_id}`)).ok()).toBeTruthy()
+  await confirmation.getByRole('button', { name: '取消', exact: true }).click()
+
+  await confirm('同时删除远程')
+  await remote.check()
+  await confirmation.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(history.getByText('同时删除远程', { exact: true })).toHaveCount(0)
+  expect(await remoteHas(both.run_id)).toBe(false)
+  expect(await remoteHas(current.run_id)).toBe(true)
+  await page.reload()
+  await historyButton.click()
+  await expect(history.getByText('仅删除本地', { exact: true })).toHaveCount(0)
+  await expect(history.getByText('同时删除远程', { exact: true })).toHaveCount(0)
+})
+
 test('Agent Memory shows the local graph, scoped records and activity on desktop and mobile', async ({
   page,
   request,

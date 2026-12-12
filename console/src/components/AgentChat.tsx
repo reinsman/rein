@@ -2,6 +2,8 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import {
   Alert,
   Button,
+  Checkbox,
+  ClickAwayListener,
   FormControlLabel,
   InputAdornment,
   InputBase,
@@ -16,12 +18,13 @@ import {
 import {
   Check,
   ChevronLeft,
-  ChevronRight,
   Copy,
   GitFork,
   History,
+  Info,
   Plus,
   Search,
+  Trash2,
 } from 'lucide-react'
 import type {
   Agent,
@@ -123,6 +126,7 @@ export function AgentChat({
   onDeleteFork,
   onForkSource,
   onForkSubmitted,
+  onSessionsDeleted,
 }: {
   agent: Agent
   userName: string
@@ -145,12 +149,14 @@ export function AgentChat({
   onDeleteFork?: () => void
   onForkSource?: () => void
   onForkSubmitted?: (fork: ChatFork) => void
+  onSessionsDeleted?: () => void
 }) {
   const contextId = spec?.id ?? conversation?.id ?? ''
   const branchSession = fork?.id
   const isSideChat = !!fork
   const [records, setRecords] = useState<LoadedRun[]>([])
   const cache = useRef(new Map<string, LoadedRun>())
+  const deletedSessions = useRef(new Set<string>())
   const [selectedSession, setSession] = useState(() =>
     fork
       ? (fork.id ?? '')
@@ -199,6 +205,27 @@ export function AgentChat({
   const [selectedFork, setSelectedFork] = useState<OpenFork>()
   const [mainPaneWidth, setMainPaneWidth] = useState<string>()
   const [showSideChat, setShowSideChat] = useState(true)
+  const forgetSessions = useCallback(
+    (ids: string[]) => {
+      const deleted = deletedSessions.current
+      if (ids.every((id) => deleted.has(id))) return
+      for (const id of ids) {
+        deleted.add(id)
+        cursors.current.delete(id)
+      }
+      for (const [id, { run }] of cache.current) {
+        if (deleted.has(run.sessionId)) cache.current.delete(id)
+      }
+      setRecords((previous) => previous.filter(({ run }) => !deleted.has(run.sessionId)))
+      setSessions((previous) => previous.filter(({ id }) => !deleted.has(id)))
+      onSessionsDeleted?.()
+      if (deleted.has(sessionRef.current)) {
+        setSelectedFork(undefined)
+        void loadHistory.current('', false)
+      }
+    },
+    [onSessionsDeleted, setSelectedFork],
+  )
   const panes = useRef<HTMLDivElement>(null)
   const forkOpener = useRef<HTMLElement | null>(null)
   const forkRequest = useRef<AbortController | null>(null)
@@ -279,6 +306,7 @@ export function AgentChat({
     )
   }
   function merge(record: RunUpdate) {
+    if (deletedSessions.current.has(record.run.sessionId)) return
     const old = cache.current.get(record.run.id)
     const newer = !old || BigInt(record.version) >= BigInt(old.version)
     const sameAttempt = old?.run.attemptId === record.run.attemptId
@@ -296,6 +324,7 @@ export function AgentChat({
     (record: RunRecord) => {
       if (record.run.fork || isSideChat) return
       const { sessionId: id } = record.run
+      if (deletedSessions.current.has(id)) return
       setSessions((previous) =>
         previous.some((item) => item.id === id)
           ? previous
@@ -363,6 +392,9 @@ export function AgentChat({
       connection.addEventListener('stream_error', (message) => {
         if (!disposed && source === connection) setPollError(message.data)
       })
+      connection.addEventListener('sessions_deleted', (message) => {
+        if (!disposed && source === connection) forgetSessions(JSON.parse(message.data))
+      })
     }
     loadHistory.current = async (requestedSession, older) => {
       const before = older ? cursors.current.get(requestedSession) || '' : ''
@@ -397,10 +429,12 @@ export function AgentChat({
             }
         }
         for (const record of page.runs) merge(record)
-        setSessions((previous) => [
-          ...page.sessions,
-          ...previous.filter((item) => !page.sessions.some((entry) => entry.id === item.id)),
-        ])
+        setSessions((previous) =>
+          [
+            ...page.sessions,
+            ...previous.filter((item) => !page.sessions.some((entry) => entry.id === item.id)),
+          ].filter(({ id }) => !deletedSessions.current.has(id)),
+        )
         cursors.current.set(page.session_id, page.next_cursor)
         if (!freshSession.current || requestedSession) {
           sessionRef.current = page.session_id
@@ -441,7 +475,7 @@ export function AgentChat({
       loadHistory.current = async () => {}
       cancelHistory.current = () => {}
     }
-  }, [agent.id, branchSession, contextId, isSideChat, rememberSession])
+  }, [agent.id, branchSession, contextId, isSideChat, rememberSession, forgetSessions])
   const visible = records.filter((record) => record.run.sessionId === session)
   const timeline = [
     ...visible.map((record) => ({
@@ -693,7 +727,12 @@ export function AgentChat({
           sessions={sessions}
           session={session}
           loading={loading}
+          remoteMemory={agent.memory?.provider === 'openviking'}
           onBack={closeSessionHistory}
+          onDelete={async (id, deleteRemote) => {
+            await localService.deleteSession(agent.id, id, sessionRef.current, deleteRemote)
+            forgetSessions([id])
+          }}
           onSelect={(id) => {
             if (id !== session) {
               freshSession.current = false
@@ -1053,18 +1092,28 @@ function SessionHistory({
   sessions,
   session,
   loading,
+  remoteMemory,
   onBack,
   onSelect,
+  onDelete,
 }: {
   sessions: SessionSummary[]
   session: string
   loading: boolean
+  remoteMemory: boolean
   onBack: () => void
   onSelect: (id: string) => void
+  onDelete: (id: string, deleteRemote: boolean) => Promise<void>
 }) {
   const heading = useRef<HTMLHeadingElement>(null)
+  const search = useRef<HTMLInputElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
   const [query, setQuery] = useState('')
   const [today] = useState(() => new Date())
+  const [confirmId, setConfirmId] = useState<string>()
+  const [deleteRemote, setDeleteRemote] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const term = query.trim().toLowerCase()
   const entries = useMemo(
     () => sessions.map((item) => ({ ...item, ...sessionText(item.prompt) })),
@@ -1074,6 +1123,28 @@ function SessionHistory({
   yesterday.setDate(today.getDate() - 1)
 
   useLayoutEffect(() => heading.current?.focus(), [])
+
+  function cancelDelete() {
+    if (deleting) return
+    setConfirmId(undefined)
+    setDeleteError('')
+    requestAnimationFrame(() => trigger.current?.focus())
+  }
+
+  async function remove(id: string) {
+    if (id === session || deleting) return
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      await onDelete(id, remoteMemory && deleteRemote)
+      setConfirmId(undefined)
+      search.current?.focus()
+    } catch (failure) {
+      setDeleteError(failure instanceof Error ? failure.message : '删除会话失败')
+    } finally {
+      setDeleting(false)
+    }
+  }
 
   return (
     <section className="hub-session-history" aria-label="会话历史" aria-busy={loading}>
@@ -1085,11 +1156,16 @@ function SessionHistory({
           会话历史
         </h2>
         <TextField
+          inputRef={search}
           type="search"
           fullWidth
+          disabled={deleting}
           value={query}
           placeholder="搜索会话"
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            if (!deleting) setConfirmId(undefined)
+          }}
           slotProps={{
             htmlInput: { 'aria-label': '搜索会话' },
             input: {
@@ -1101,22 +1177,38 @@ function SessionHistory({
             },
           }}
         />
+        {!confirmId && deleteError && (
+          <Alert severity="error" sx={{ mt: 1 }} onClose={() => setDeleteError('')}>
+            {deleteError}
+          </Alert>
+        )}
         {entries.length ? (
           <ul>
-            {entries.map(({ id, title, preview, created_at }) => {
+            {entries.map(({ id, title, preview, created_at, project_session: projectSession }) => {
               const date = created_at ? new Date(created_at) : null
+              const canDelete = id !== session && !projectSession
+              const confirming = canDelete && confirmId === id
               return (
-                <li key={id}>
+                <li
+                  key={id}
+                  onKeyDown={(event) => {
+                    if (confirming && event.key === 'Escape') cancelDelete()
+                  }}
+                >
                   <button
                     type="button"
                     className="hub-session-history-row"
                     aria-current={id === session || undefined}
-                    onClick={() => onSelect(id)}
+                    disabled={deleting}
+                    onClick={() => {
+                      if (!confirming) onSelect(id)
+                    }}
                   >
                     <span className="hub-session-history-label">
                       <span>
                         <strong title={title}>{title}</strong>
                         {id === session && <small>当前会话</small>}
+                        {projectSession && id !== session && <small>项目会话</small>}
                       </span>
                       {preview && <span className="hub-session-history-preview">{preview}</span>}
                     </span>
@@ -1136,8 +1228,86 @@ function SessionHistory({
                               })}
                       </time>
                     )}
-                    <Icon name={ChevronRight} />
                   </button>
+                  {canDelete && (
+                    <div className="hub-session-history-actions" hidden={confirming}>
+                      <IconButton
+                        size="small"
+                        aria-label={`删除会话 ${title}`}
+                        disabled={deleting}
+                        onClick={(event) => {
+                          trigger.current = event.currentTarget
+                          setConfirmId(id)
+                          setDeleteRemote(false)
+                          setDeleteError('')
+                        }}
+                      >
+                        <Trash2 size={17} aria-hidden="true" />
+                      </IconButton>
+                    </div>
+                  )}
+                  {confirming && (
+                    <ClickAwayListener
+                      onClickAway={() => {
+                        setConfirmId((current) => (current === id ? undefined : current))
+                        setDeleteError('')
+                      }}
+                    >
+                      <div
+                        className="hub-session-delete-confirm"
+                        role="group"
+                        aria-label="确认删除会话"
+                      >
+                        <div className="hub-session-delete-details">
+                          <strong>删除这段会话？</strong>
+                          {remoteMemory && (
+                            <div className="hub-session-delete-option">
+                              <FormControlLabel
+                                label="同时删除 OpenViking 会话"
+                                control={
+                                  <Checkbox
+                                    size="small"
+                                    checked={deleteRemote}
+                                    disabled={deleting}
+                                    onChange={(_, checked) => setDeleteRemote(checked)}
+                                  />
+                                }
+                              />
+                              <Tooltip
+                                title="清除远程消息和归档，已提取的长期记忆仍保留。"
+                                describeChild
+                                disableInteractive
+                              >
+                                <IconButton size="small" aria-label="OpenViking 删除说明">
+                                  <Info size={14} aria-hidden="true" />
+                                </IconButton>
+                              </Tooltip>
+                            </div>
+                          )}
+                          {deleteError && <small role="alert">{deleteError}</small>}
+                        </div>
+                        <div className="hub-session-delete-actions">
+                          <Button
+                            size="small"
+                            color="inherit"
+                            autoFocus
+                            disabled={deleting}
+                            onClick={cancelDelete}
+                          >
+                            取消
+                          </Button>
+                          <Button
+                            size="small"
+                            color="error"
+                            disabled={deleting}
+                            onClick={() => void remove(id)}
+                          >
+                            {deleting ? '正在删除…' : '删除'}
+                          </Button>
+                        </div>
+                      </div>
+                    </ClickAwayListener>
+                  )}
                 </li>
               )
             })}

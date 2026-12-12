@@ -3604,8 +3604,11 @@ button.memory-card-title:hover {
 }
 .hub-session-history li {
   border-bottom: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 .hub-session-history-row {
+  grid-area: 1 / 1;
   display: flex;
   align-items: center;
   width: 100%;
@@ -3616,10 +3619,112 @@ button.memory-card-title:hover {
   background: none;
   text-align: left;
 }
-.hub-session-history-row:hover {
+.hub-session-history li:hover {
   background: #f5f8fd;
 }
-.hub-session-history-row > .icon,
+.hub-session-history-actions {
+  grid-area: 1 / 2;
+  align-self: center;
+  display: flex;
+  gap: 4px;
+  inline-size: 0;
+  overflow: clip;
+  opacity: 0;
+  pointer-events: none;
+  interpolate-size: allow-keywords;
+  transition: inline-size 160ms ease, opacity 160ms ease;
+}
+.hub-session-history-actions[hidden] {
+  display: none;
+}
+.hub-session-history-actions > button {
+  flex: none;
+}
+.hub-session-history li:is(:hover, :focus-within) > .hub-session-history-actions {
+  inline-size: max-content;
+  opacity: 1;
+  pointer-events: auto;
+}
+.hub-session-delete-confirm {
+  z-index: 1;
+  grid-area: 1 / 1 / 2 / -1;
+  justify-self: end;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 14px;
+  min-width: min(240px, 100%);
+  max-width: min(100%, 440px);
+  padding: 7px 8px 7px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+  animation: hub-session-delete-reveal 180ms ease-out both;
+}
+.hub-session-delete-details {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+}
+.hub-session-delete-details strong,
+.hub-session-delete-details small {
+  display: block;
+}
+.hub-session-delete-details small {
+  color: #a22534;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.hub-session-delete-option {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.hub-session-delete-option > button {
+  flex: none;
+}
+.hub-session-delete-details .MuiFormControlLabel-root {
+  margin: 0;
+}
+.hub-session-delete-details .MuiCheckbox-root {
+  margin-inline-start: -5px;
+  padding: 5px;
+}
+.hub-session-delete-details .MuiFormControlLabel-label {
+  font-size: 12px;
+}
+.hub-session-delete-actions {
+  display: flex;
+  gap: 4px;
+}
+.hub-session-delete-actions .MuiButton-root {
+  min-width: 44px;
+}
+@keyframes hub-session-delete-reveal {
+  from {
+    clip-path: inset(0 0 0 100%);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+@media (hover: none) {
+  .hub-session-history-actions {
+    inline-size: max-content;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hub-session-history-actions {
+    transition: none;
+  }
+  .hub-session-delete-confirm {
+    animation: none;
+  }
+}
 .hub-session-history-row > time,
 .hub-session-history-preview,
 .hub-session-history-empty {
