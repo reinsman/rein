@@ -4,7 +4,6 @@ export type AgentMemoryConfig =
   | {
       provider: 'openviking'
       base_path?: string
-      inject_on_new_chat?: boolean
       last_synced_at?: number
     }
 

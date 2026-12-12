@@ -981,8 +981,19 @@ fn agents_default_to_rein_skills_and_can_opt_into_native_compatibility() {
             .unwrap();
         }
         let endpoint = format!("/api/agents/{provider}/skills");
+        let memory_manifest = h.0.path().join("skills/rein-memory/SKILL.md");
         let status = h.api("GET", &endpoint, Value::Null);
-        assert_eq!(status["names"], json!(["rein-only", "rein-spec"]));
+        assert_eq!(
+            status["names"],
+            json!(["rein-memory", "rein-only", "rein-spec"])
+        );
+        assert!(
+            status["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|skill| { skill["name"] == "rein-memory" && skill["enabled"] == false })
+        );
         assert_eq!(status["rein_spec_installed"], false);
         let run = h.start(provider, "normal", None);
         h.wait(&run, &["completed"]);
@@ -1002,6 +1013,7 @@ fn agents_default_to_rein_skills_and_can_opt_into_native_compatibility() {
                 (native.join("SKILL.md"), false),
                 (project.join("SKILL.md"), false),
                 (managed.join("SKILL.md"), true),
+                (memory_manifest.clone(), false),
             ] {
                 assert!(
                     selection.iter().any(|skill| std::path::Path::new(
@@ -1023,10 +1035,34 @@ fn agents_default_to_rein_skills_and_can_opt_into_native_compatibility() {
             assert!(args.contains(&json!("--no-skills")));
             assert!(args.contains(&json!(managed.join("SKILL.md").canonicalize().unwrap())));
             assert!(!args.contains(&json!(native.join("SKILL.md").canonicalize().unwrap())));
+            assert!(!args.contains(&json!(memory_manifest.canonicalize().unwrap())));
         }
         let mut config: Value =
             serde_json::from_str(&h.ok(&["agent", "inspect", provider])).unwrap();
         assert!(config.get("skill_directories").is_none());
+        let agent_endpoint = format!("/api/agents/{provider}");
+        config["disabled_skills"] = json!([memory_manifest]);
+        config["memory"] = json!({"provider": "openviking"});
+        config = h.api("PUT", &agent_endpoint, config)["agent"].clone();
+        assert!(config.get("disabled_skills").is_none());
+        let status = h.api("GET", &endpoint, Value::Null);
+        assert!(
+            status["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|skill| { skill["name"] == "rein-memory" && skill["enabled"] == true })
+        );
+        config["memory"] = json!({"provider": "disabled"});
+        config = h.api("PUT", &agent_endpoint, config)["agent"].clone();
+        let status = h.api("GET", &endpoint, Value::Null);
+        assert!(
+            status["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|skill| { skill["name"] == "rein-memory" && skill["enabled"] == false })
+        );
         config["skill_source"] = json!("native");
         h.api("PUT", &format!("/api/agents/{provider}"), config);
         let status = h.api("GET", &endpoint, Value::Null);
@@ -1106,7 +1142,7 @@ fn native_skill_install_requires_consent_preserves_files_and_reports_shared_skil
     );
     assert_eq!(
         h.api("GET", "/api/agents/second/skills", Value::Null)["names"],
-        json!(["rein-spec"])
+        json!(["rein-memory", "rein-spec"])
     );
     std::fs::write(
         target.join("SKILL.md"),

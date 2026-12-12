@@ -32,6 +32,9 @@ impl State {
                 Request::InspectAgent { name } => Response::LocalAgent {
                     agent: self.local.agents.get(&name)?,
                 },
+                Request::SearchAgentMemory { name, query } => Response::AgentMemoryMatches {
+                    result: self.local.recall_agent_memory(&name, &query).await?,
+                },
                 Request::AddAgent { config } => Response::LocalAgent {
                     agent: self.local.add_agent(config).await?,
                 },

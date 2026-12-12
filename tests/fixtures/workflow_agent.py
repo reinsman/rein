@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 
 
@@ -226,9 +227,19 @@ question_fixture = """    if prompt == "questions":
                 return
 """
 source = source.replace('    if prompt == "approval":', question_fixture + '    if prompt == "approval":')
+def recall_memory():
+    return subprocess.run(
+        ["/bin/sh", "-c", 'rein memory search --agent "$REIN_AGENT_NAME" --query "$1" --json',
+         "rein-memory", "代码审查输出偏好"],
+        check=True, capture_output=True, text=True, timeout=25,
+    ).stdout.strip()
+
+
 source = source.replace(
     '    item = "message-" + str(count)',
-    '''    if prompt.endswith("\\nUSER MESSAGE:\\nfixture-chat-references"):
+    '''    if prompt == "按我的习惯审查代码":
+        text = recall_memory()
+    if prompt.endswith("\\nUSER MESSAGE:\\nfixture-chat-references"):
         directory = Path.cwd()
         text = (
             f"@Haibin 与 @codex，请看 [清单](file://{directory}/src/preview.txt#L2)。\\n\\n"
@@ -243,4 +254,4 @@ source = source.replace('    item = "message-" + str(count)\n',
 source = source.replace(marker, marker + """    if prompt.startswith("Additional project directories (absolute paths): "):
         _, _, prompt = prompt.partition("\\n\\n")
 """)
-exec(compile(source, str(fixture), "exec"), {"__name__": "__main__", "__file__": str(fixture), "workflow_artifacts": workflow_artifacts, "Path": Path})
+exec(compile(source, str(fixture), "exec"), {"__name__": "__main__", "__file__": str(fixture), "workflow_artifacts": workflow_artifacts, "recall_memory": recall_memory, "Path": Path})

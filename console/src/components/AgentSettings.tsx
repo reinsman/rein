@@ -5,14 +5,12 @@ import {
   ButtonBase,
   Dialog,
   DialogTitle,
-  IconButton,
   ListItemButton,
   MenuItem,
   Select,
   TextField,
-  Tooltip,
 } from '@mui/material'
-import { Ban, Database, Info } from 'lucide-react'
+import { Ban, Database } from 'lucide-react'
 import type { Agent, AgentConfiguration } from '../types'
 import type { AgentPermissions, AgentSkills } from '../localTypes'
 import {
@@ -36,7 +34,7 @@ const personalizationCategory = {
 const memoryCategory = {
   name: '记忆',
   icon: 'flow',
-  description: '选择记忆来源，以及此 Agent 在新对话中如何使用记忆。',
+  description: '设置此 Agent 的记忆来源、搜索路径和同步。',
 }
 const categories = [
   { name: '基本设置', icon: 'settings', description: '设置此 Agent 的身份与运行类型。' },
@@ -85,19 +83,12 @@ export function AgentSettings({
   const [skillError, setSkillError] = useState('')
   const [loadingSkills, setLoadingSkills] = useState(false)
   const [installing, setInstalling] = useState(false)
-  const [syncingMemory, setSyncingMemory] = useState(false)
-  const [memoryError, setMemoryError] = useState('')
   const [directories, setDirectories] = useState((agent?.skill_directories ?? []).join('\n'))
   const navRef = useRef<HTMLElement>(null)
   const openViking = value.memory?.provider === 'openviking' ? value.memory : undefined
-  const injectMemory = openViking?.inject_on_new_chat ?? false
   const defaultMemoryPath = `viking://user/default/peers/${value.name.trim() || '{Agent 名称}'}`
   const savedMemory = agent?.memory?.provider === 'openviking' ? agent.memory : undefined
-  const memoryPathSaved =
-    savedMemory?.base_path ===
-    (openViking?.base_path?.trim().replace(/\/+$/, '') || defaultMemoryPath)
-  const lastMemorySync =
-    memoryPathSaved && openViking?.last_synced_at ? new Date(openViking.last_synced_at) : null
+  const enablingMemory = Boolean(openViking && !savedMemory)
   const [typeDefaults, setTypeDefaults] = useState<{
     provider: Agent['provider']
     values?: TypeDefaults
@@ -179,26 +170,9 @@ export function AgentSettings({
     }
   }
   function close() {
-    if (saving || installing || syncingMemory) return
+    if (saving || installing) return
     if (dirty) setDiscarding(true)
     else onClose()
-  }
-  async function syncMemory() {
-    if (!agent) return
-    setSyncingMemory(true)
-    setMemoryError('')
-    try {
-      const memory = await reinService.syncAgentMemory(agent.id)
-      setValue((previous) =>
-        memory.provider === 'openviking' && previous.memory?.provider === 'openviking'
-          ? { ...previous, memory: { ...previous.memory, last_synced_at: memory.last_synced_at } }
-          : previous,
-      )
-    } catch (failure) {
-      setMemoryError((failure as Error).message)
-    } finally {
-      setSyncingMemory(false)
-    }
   }
   async function refreshSkills(install = false) {
     if (!agent) return
@@ -525,29 +499,44 @@ export function AgentSettings({
                             尚未发现技能。可以添加技能目录，或安装下方的 rein-spec。
                           </p>
                         )}
-                        {skills?.entries?.map((skill) => (
-                          <Row key={skill.path} label={skill.name} description={skill.path}>
-                            <ButtonBase
-                              role="switch"
-                              aria-label={`启用技能 ${skill.name}`}
-                              aria-checked={!value.disabled_skills?.includes(skill.path)}
-                              className="setting-switch"
-                              disabled={saving}
-                              onClick={() =>
-                                update({
-                                  disabled_skills: value.disabled_skills?.includes(skill.path)
-                                    ? value.disabled_skills.filter((path) => path !== skill.path)
-                                    : [...(value.disabled_skills ?? []), skill.path],
-                                })
+                        {skills?.entries?.map((skill) => {
+                          const isMemorySkill = skill.name === 'rein-memory'
+                          const requiresMemory = isMemorySkill && !openViking
+                          const enablesOnSave = isMemorySkill && enablingMemory
+                          const disabledPaths = value.disabled_skills ?? []
+                          const enabled =
+                            !requiresMemory &&
+                            (enablesOnSave || !disabledPaths.includes(skill.path))
+                          return (
+                            <Row
+                              key={skill.path}
+                              label={skill.name}
+                              description={
+                                requiresMemory ? `${skill.path} · 接入记忆后可用` : skill.path
                               }
                             >
-                              <img
-                                src={`/icons/switch-MuiSwitchSmall${value.disabled_skills?.includes(skill.path) ? 'Off' : 'On'}.svg`}
-                                alt=""
-                              />
-                            </ButtonBase>
-                          </Row>
-                        ))}
+                              <ButtonBase
+                                role="switch"
+                                aria-label={`启用技能 ${skill.name}`}
+                                aria-checked={enabled}
+                                className="setting-switch"
+                                disabled={saving || requiresMemory || enablesOnSave}
+                                onClick={() =>
+                                  update({
+                                    disabled_skills: enabled
+                                      ? [...disabledPaths, skill.path]
+                                      : disabledPaths.filter((path) => path !== skill.path),
+                                  })
+                                }
+                              >
+                                <img
+                                  src={`/icons/switch-MuiSwitchSmall${enabled ? 'On' : 'Off'}.svg`}
+                                  alt=""
+                                />
+                              </ButtonBase>
+                            </Row>
+                          )
+                        })}
                       </>
                     )}
                   </div>
@@ -615,17 +604,16 @@ export function AgentSettings({
                   <Select
                     fullWidth
                     value={openViking ? 'openviking' : 'disabled'}
-                    disabled={saving || syncingMemory}
+                    disabled={saving}
                     inputProps={{ 'aria-label': '接入记忆' }}
-                    onChange={(event) => {
-                      setMemoryError('')
+                    onChange={(event) =>
                       update({
                         memory:
                           event.target.value === 'openviking'
                             ? (savedMemory ?? { provider: 'openviking' })
                             : { provider: 'disabled' },
                       })
-                    }}
+                    }
                   >
                     <MenuItem value="disabled">
                       <span className="agent-memory-option">
@@ -642,83 +630,22 @@ export function AgentSettings({
                   </Select>
                 </Row>
                 {openViking && (
-                  <>
-                    <Row
-                      label="OV 基础路径"
-                      description="默认为此 Agent 的 peer 目录，同步其中的 memories。"
-                    >
-                      <TextField
-                        className="agent-memory-path"
-                        fullWidth
-                        value={openViking.base_path ?? defaultMemoryPath}
-                        placeholder={defaultMemoryPath}
-                        disabled={saving || syncingMemory}
-                        slotProps={{ htmlInput: { 'aria-label': 'OV 基础路径' } }}
-                        onChange={(event) => {
-                          setMemoryError('')
-                          update({ memory: { ...openViking, base_path: event.target.value } })
-                        }}
-                      />
-                    </Row>
-                    <Row
-                      label="新对话注入记忆"
-                      description="为此 Agent 的新对话首轮添加相关记忆参考。"
-                    >
-                      <div className="agent-memory-actions">
-                        <Tooltip
-                          title="发送独立新对话的第一条消息时，Rein 会搜索此 Agent 的 OpenViking 记忆。消息超过 500 个字符时，取首尾各 250 个字符检索。Rein 按系统设置的相关性阈值选取最多三段摘要，随完整消息作为首轮参考。没有匹配或检索失败时，对话照常开始。"
-                          describeChild
-                        >
-                          <IconButton size="small" aria-label="新对话记忆说明">
-                            <Info size={16} aria-hidden />
-                          </IconButton>
-                        </Tooltip>
-                        <ButtonBase
-                          role="switch"
-                          aria-label="新对话注入记忆"
-                          aria-checked={injectMemory}
-                          className="setting-switch"
-                          disabled={saving || syncingMemory}
-                          onClick={() =>
-                            update({ memory: { ...openViking, inject_on_new_chat: !injectMemory } })
-                          }
-                        >
-                          <img
-                            src={`/icons/switch-MuiSwitchSmall${injectMemory ? 'On' : 'Off'}.svg`}
-                            alt=""
-                          />
-                        </ButtonBase>
-                      </div>
-                    </Row>
-                    <Row
-                      label="记忆同步"
-                      description={
-                        memoryPathSaved
-                          ? '同步结果将显示在聊天右栏。'
-                          : '保存 OpenViking 配置后即可同步。'
+                  <Row
+                    label="OV 基础路径"
+                    description="默认使用此 Agent 的 peer 目录。启用 rein-memory 技能后，可按需搜索。"
+                  >
+                    <TextField
+                      className="agent-memory-path"
+                      fullWidth
+                      value={openViking.base_path ?? defaultMemoryPath}
+                      placeholder={defaultMemoryPath}
+                      disabled={saving}
+                      slotProps={{ htmlInput: { 'aria-label': 'OV 基础路径' } }}
+                      onChange={(event) =>
+                        update({ memory: { ...openViking, base_path: event.target.value } })
                       }
-                    >
-                      <div className="agent-memory-actions">
-                        <span role="status">
-                          {lastMemorySync ? (
-                            <time dateTime={lastMemorySync.toISOString()}>
-                              最近同步 {lastMemorySync.toLocaleString('zh-CN', { hour12: false })}
-                            </time>
-                          ) : (
-                            '尚未同步'
-                          )}
-                        </span>
-                        <Button
-                          variant="outlined"
-                          disabled={!memoryPathSaved || saving || syncingMemory}
-                          onClick={() => void syncMemory()}
-                        >
-                          {syncingMemory ? '正在同步…' : '同步记忆'}
-                        </Button>
-                      </div>
-                    </Row>
-                    {memoryError && <Alert severity="error">{memoryError}</Alert>}
-                  </>
+                    />
+                  </Row>
                 )}
               </>
             )}
@@ -759,13 +686,7 @@ export function AgentSettings({
             </span>
             <Button
               variant="contained"
-              disabled={
-                saving ||
-                installing ||
-                syncingMemory ||
-                !value.name.trim() ||
-                (!creating && !hasChanges)
-              }
+              disabled={saving || installing || !value.name.trim() || (!creating && !hasChanges)}
               onClick={() => void save()}
             >
               {saving ? '正在保存…' : creating ? '创建 Agent' : '保存配置'}

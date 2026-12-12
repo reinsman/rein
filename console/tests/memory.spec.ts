@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { readFile, rm, stat, unlink } from 'node:fs/promises'
+import { readFile, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { expect, test, type Locator } from '@playwright/test'
 
@@ -39,7 +39,7 @@ async function bubbleCenter(bubble: Locator) {
   })
 }
 
-test('Agent settings sync OpenViking memory, persist it, and return to local activity', async ({
+test('Memory panel syncs OpenViking memory, persists it, and returns to local activity', async ({
   page,
   request,
 }, testInfo) => {
@@ -172,6 +172,12 @@ test('Agent settings sync OpenViking memory, persist it, and return to local act
 
   await page.getByRole('button', { name: `与${name}对话` }).click()
   const memory = page.getByRole('region', { name: 'Memory 栏' })
+  const bubbles = memory.getByRole('region', { name: '记忆碎片' })
+  const sync = bubbles.getByRole('button', { name: '同步记忆', exact: true })
+  await expect(memory.getByRole('button', { name: '刷新记忆' })).toHaveCount(0)
+  await memory.getByRole('tab', { name: '活动', exact: true }).click()
+  await expect(memory.getByRole('button', { name: '刷新活动' })).toHaveCount(0)
+  await memory.getByRole('tab', { name: '记忆', exact: true }).click()
   const categories = memory.getByRole('group', { name: '记忆分类' })
   await expect(categories.getByRole('button', { name: /^项目/ })).toBeVisible()
   const graph = memory.getByRole('img', { name: `${name} 的记忆图谱` })
@@ -186,8 +192,10 @@ test('Agent settings sync OpenViking memory, persist it, and return to local act
   const settings = page.getByRole('button', { name: `${name}设置` })
   const dialog = page.getByRole('dialog', { name: `Agent 设置 · ${name}` })
   const source = dialog.getByRole('combobox', { name: '接入记忆' })
-  const injectMemory = dialog.getByRole('switch', { name: '新对话注入记忆' })
-  const sync = dialog.getByRole('button', { name: '同步记忆', exact: true })
+  const recallHelp = dialog.getByText('启用 rein-memory 技能后', { exact: false })
+  const skillTab = dialog.getByRole('button', { name: 'SKILL 配置', exact: true })
+  const memorySkill = dialog.getByRole('switch', { name: '启用技能 rein-memory', exact: true })
+  const settingsSync = dialog.getByRole('button', { name: '同步记忆', exact: true })
   async function openMemorySettings() {
     await settings.click()
     await dialog.getByRole('button', { name: '记忆', exact: true }).click()
@@ -195,26 +203,31 @@ test('Agent settings sync OpenViking memory, persist it, and return to local act
 
   await openMemorySettings()
   await expect(source).toHaveText('关闭记忆')
-  await expect(injectMemory).toHaveCount(0)
+  await expect(recallHelp).toHaveCount(0)
+  await skillTab.click()
+  await expect(memorySkill).toHaveAttribute('aria-checked', 'false')
+  await expect(memorySkill).toBeDisabled()
+  await dialog.getByRole('button', { name: '记忆', exact: true }).click()
   await source.click()
   const options = page.getByRole('listbox')
   await expect(options.getByRole('option', { name: '关闭记忆' }).locator('svg')).toBeVisible()
   const openViking = options.getByRole('option', { name: 'OpenViking 托管' })
   await expect(openViking.locator('svg')).toBeVisible()
   await openViking.click()
-  await expect(injectMemory).toHaveAttribute('aria-checked', 'false')
-  await dialog.getByRole('button', { name: '新对话记忆说明' }).hover()
-  await expect(page.getByRole('tooltip')).toContainText('系统设置的相关性阈值')
-  await expect(page.getByRole('tooltip')).toContainText('取首尾各 250 个字符')
-  await injectMemory.click()
-  await expect(injectMemory).toHaveAttribute('aria-checked', 'true')
+  await expect(recallHelp).toBeVisible()
+  await expect(dialog.getByRole('switch', { name: '新对话注入记忆' })).toHaveCount(0)
   await expect(dialog.getByRole('textbox', { name: 'OV 基础路径' })).toHaveValue(basePath)
   await expect(dialog.getByRole('button', { name: '测试连接' })).toHaveCount(0)
   await expect(dialog.getByLabel('API Key', { exact: true })).toHaveCount(0)
-  await expect(sync).toBeDisabled()
+  await expect(settingsSync).toHaveCount(0)
   await dialog.getByRole('button', { name: '保存配置' }).click()
   await expect(dialog).toBeHidden()
-  await expect(memory.getByText('请在 Agent 设置中同步 OpenViking 记忆。')).toBeVisible()
+  await expect(sync).toBeEnabled()
+  const syncHint = page.getByRole('tooltip').filter({ hasText: '同步记忆' })
+  await sync.hover()
+  await expect(syncHint).toContainText('尚未同步')
+  await page.mouse.move(0, 0)
+  await expect(syncHint).toBeHidden()
 
   const results = memory.getByRole('region', { name: '搜索结果' })
   const editor = page.getByRole('dialog', { name: '编辑记忆' })
@@ -224,7 +237,6 @@ test('Agent settings sync OpenViking memory, persist it, and return to local act
     await editor.getByRole('button', { name: '取消', exact: true }).click()
     await page.mouse.move(0, 0)
   }
-  const bubbles = memory.getByRole('region', { name: '记忆碎片' })
   await expect(graph).toHaveCount(0)
   await searchBox.fill('编辑器')
   await expect(results).toBeHidden()
@@ -249,20 +261,41 @@ test('Agent settings sync OpenViking memory, persist it, and return to local act
   await memory.getByRole('button', { name: '清除搜索' }).click()
   await expect(searchBox).toBeFocused()
 
-  await openMemorySettings()
+  const syncFailureUrl = '**/memory/sync'
+  await page.route(syncFailureUrl, (route) =>
+    route.fulfill({ status: 502, json: { error: 'OpenViking 暂不可用' } }),
+  )
   await sync.click()
-  await expect(dialog.getByText('最近同步')).toBeVisible()
-  await expect(injectMemory).toHaveAttribute('aria-checked', 'true')
+  await expect(memory.getByRole('alert')).toContainText('OpenViking 暂不可用')
+  await page.unroute(syncFailureUrl)
+  await sync.click()
+  await expect(sync).toBeEnabled()
+  await expect(memory.getByRole('alert')).toHaveCount(0)
   const { memory: disk } = JSON.parse(
     await readFile(join(dirname(base.directory), 'agents', `${name}.json`), 'utf8'),
   )
   expect(disk).toEqual({
     provider: 'openviking',
     base_path: basePath,
-    inject_on_new_chat: true,
     last_synced_at: expect.any(Number),
   })
-  await expect(sync).toBeEnabled()
+  await page.mouse.move(0, 0)
+  await searchBox.focus()
+  await page.keyboard.press('Tab')
+  await expect(sync).toBeFocused()
+  await expect(syncHint).toContainText('最近同步')
+  await expect(syncHint.locator('time')).toHaveAttribute(
+    'datetime',
+    new Date(disk.last_synced_at).toISOString(),
+  )
+  await memory.screenshot({ path: testInfo.outputPath('memory-sync-tooltip-desktop.png') })
+  await openMemorySettings()
+  await skillTab.click()
+  await expect(memorySkill).toHaveAttribute('aria-checked', 'true')
+  await expect(memorySkill).toBeEnabled()
+  await dialog.getByRole('button', { name: '记忆', exact: true }).click()
+  await expect(recallHelp).toBeVisible()
+  await expect(settingsSync).toHaveCount(0)
   await dialog.screenshot({
     path: testInfo.outputPath('openviking-settings-desktop.png'),
     animations: 'disabled',
@@ -350,12 +383,14 @@ test('Agent settings sync OpenViking memory, persist it, and return to local act
       ),
     )
     .toBe(true)
-  const hoveredBubble = (await syncedBubble.boundingBox())!
+  const bubbleField = (await motionField.boundingBox())!
+  const bubbleArea = (await bubbles.boundingBox())!
+  const syncButton = (await sync.boundingBox())!
   const hoverSummary = (await bubbles.locator('.memory-bubble-inspection').boundingBox())!
-  expect(
-    hoverSummary.y + hoverSummary.height <= hoveredBubble.y ||
-      hoverSummary.y >= hoveredBubble.y + hoveredBubble.height,
-  ).toBe(true)
+  expect(syncButton.y + syncButton.height).toBeLessThanOrEqual(bubbleField.y)
+  expect(bubbleArea.x + bubbleArea.width - syncButton.x - syncButton.width).toBeCloseTo(10, 0)
+  expect(hoverSummary.y).toBeGreaterThanOrEqual(bubbleField.y + bubbleField.height - 1)
+  expect(bubbleArea.y + bubbleArea.height - hoverSummary.y - hoverSummary.height).toBeCloseTo(10, 0)
   await memory.screenshot({ path: testInfo.outputPath('openviking-search-desktop.png') })
   await page.mouse.click(point.x, point.y)
   await expect(editor).toBeHidden()
@@ -373,6 +408,7 @@ test('Agent settings sync OpenViking memory, persist it, and return to local act
 
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('button', { name: 'Memory', exact: true }).click()
+  await expect(sync).toBeInViewport()
   await expectTwoColumns(results)
   await expect(unsyncedRow.getByText('相关性 0.42', { exact: true })).toBeVisible()
   await selectUnsynced.press('Enter')
@@ -651,7 +687,8 @@ test('Agent settings sync OpenViking memory, persist it, and return to local act
   await expect(categories.getByRole('button', { name: '偏好 1' })).toBeVisible()
   await openMemorySettings()
   await page.setViewportSize({ width: 390, height: 844 })
-  await expect(dialog.getByText('最近同步')).toBeVisible()
+  await expect(recallHelp).toBeVisible()
+  await expect(settingsSync).toHaveCount(0)
   await expect(page.locator('.agent-config-dialog .MuiDialog-container')).toHaveCSS('opacity', '1')
   await dialog.screenshot({
     path: testInfo.outputPath('openviking-settings-mobile.png'),
@@ -672,24 +709,33 @@ test('Agent settings sync OpenViking memory, persist it, and return to local act
   await expect(searchBox).toHaveCount(0)
   await expect(graph.locator('canvas')).toBeVisible()
   await expect(bubbles).toHaveCount(0)
+  const skillsAfterDisable = await (await request.get(`${agentUrl}/skills`)).json()
+  expect(skillsAfterDisable.entries).toContainEqual(
+    expect.objectContaining({ name: 'rein-memory', enabled: false }),
+  )
 })
 
-test('Opted-in Pi and Codex receive relevant memories only on a new chat', async ({ request }) => {
+test('Pi and Codex search on demand and append completed turns to one OV session', async ({
+  request,
+}) => {
   const { agents } = await (await request.get('/api/agents')).json()
   const runtime = dirname(agents.find((agent: { name: string }) => agent.name === 'pi').directory)
   const savedConnection = await (await request.get('/api/openviking/settings')).json()
-  const credentials = savedConnection.url
-    ? { url: savedConnection.url }
-    : JSON.parse(await readFile(join(runtime, 'ov-connection.json'), 'utf8'))
+  const endpoint = JSON.parse(
+    await readFile(
+      join(runtime, savedConnection.url ? 'memory.json' : 'ov-connection.json'),
+      'utf8',
+    ),
+  )
+  const credentials = savedConnection.url ? { url: savedConnection.url } : endpoint
   expect(
     (
       await request.put('/api/openviking/settings', {
-        data: { ...credentials, score_threshold: 0.6 },
+        data: { ...credentials, score_threshold: 0.8 },
       })
     ).ok(),
   ).toBeTruthy()
 
-  const query = '检查新对话记忆'
   for (const provider of ['pi', 'codex']) {
     const { skills: _skills, ...base } = agents.find(
       (agent: { name: string }) => agent.name === provider,
@@ -697,11 +743,18 @@ test('Opted-in Pi and Codex receive relevant memories only on a new chat', async
     const name = `memory-chat-${provider}`
     const memory = { provider: 'openviking', base_path: 'viking://~/peers/memory-agent/memories' }
     const agent = { ...base, name, memory }
-    const agentUrl = `/api/agents/${name}`
     expect((await request.post('/api/agents', { data: agent })).ok()).toBeTruthy()
     expect(
-      (await request.post(`${agentUrl}/availability`, { data: { enabled: true } })).ok(),
+      (await request.post(`/api/agents/${name}/availability`, { data: { enabled: true } })).ok(),
     ).toBeTruthy()
+    const configPath = join(runtime, 'agents', `${name}.json`)
+    const persisted = JSON.parse(await readFile(configPath, 'utf8'))
+    persisted.memory.inject_on_new_chat = true
+    await writeFile(configPath, JSON.stringify(persisted))
+    const skills = await (await request.get(`/api/agents/${name}/skills`)).json()
+    expect(skills.entries).toContainEqual(
+      expect.objectContaining({ name: 'rein-memory', enabled: true }),
+    )
 
     async function send(prompt: string, session_id?: string) {
       const response = await request.post('/api/runs', {
@@ -709,44 +762,81 @@ test('Opted-in Pi and Codex receive relevant memories only on a new chat', async
       })
       expect(response.ok()).toBeTruthy()
       const { run } = await response.json()
+      const runUrl = `/api/runs/${run.run_id}`
       await expect
         .poll(async () => {
-          const record = await (await request.get(`/api/runs/${run.run_id}`)).json()
+          const record = await (await request.get(runUrl)).json()
           expect(record.prompt).toBe(prompt)
           return record.run.state
         })
         .toBe('completed')
+      const record = await (await request.get(runUrl)).json()
       const lines = (await readFile(join(runtime, 'agent-trace.jsonl'), 'utf8')).trim().split('\n')
       const turns = lines
         .map((line) => JSON.parse(line).request)
         .filter((entry) => entry?.type === 'prompt' || entry?.method === 'turn/start')
       const native = turns.at(-1)
-      return { sessionId: run.session_id, prompt: native.message ?? native.params.input[0].text }
+      expect(native.message ?? native.params.input[0].text).toBe(prompt)
+      const answer = record.events.find(
+        (entry: { event: { complete?: boolean; text?: string } }) =>
+          entry.event?.complete && entry.event?.text,
+      )?.event.text
+      return { sessionId: run.session_id, runId: run.run_id, answer }
     }
 
-    const off = await send(query)
-    expect(off.prompt).toBe(query)
-    expect(
-      (
-        await request.put(agentUrl, {
-          data: { ...agent, enabled: true, memory: { ...memory, inject_on_new_chat: true } },
-        })
-      ).ok(),
-    ).toBeTruthy()
-    expect((await send(query, off.sessionId)).prompt).toBe(query)
-    const fresh = await send(query)
-    expect(fresh.prompt).toContain('REIN MEMORY REFERENCES')
-    expect(fresh.prompt).toContain('preferences/chat.md')
-    expect(fresh.prompt).toContain('新对话测试记忆片段')
-    expect(fresh.prompt).not.toMatch(/低相关性片段|未评分片段|目录外片段/)
-    expect((await send(query, fresh.sessionId)).prompt).toBe(query)
-    const longPrompt = `${'🌱'.repeat(249)}首中间省略的背景${query.padStart(250, '尾')}`
-    const longChat = await send(longPrompt)
-    expect(longChat.prompt).toContain('新对话测试记忆片段')
-    expect(longChat.prompt.endsWith(longPrompt)).toBe(true)
-    expect((await send('无关')).prompt).toBe('无关')
-    expect((await send('检索失败')).prompt).toBe('检索失败')
+    async function recordingFor(turnId: string) {
+      const response = await request.get(`${endpoint.url}/api/v1/sessions`, {
+        headers: { 'x-api-key': endpoint.api_key },
+      })
+      expect(response.ok()).toBeTruthy()
+      const { result } = await response.json()
+      return result.find((session: { messages: Array<{ turn_id: string }> }) =>
+        session.messages.some((message) => message.turn_id === turnId),
+      )
+    }
+
+    const first = await send('代码审查输出偏好')
+    expect(first.answer).toBe('Hello 1')
+    await expect
+      .poll(() => recordingFor(first.runId))
+      .toMatchObject({
+        auto_commit_policy: {
+          idle_timeout_seconds: 1800,
+          pending_token_threshold: 0,
+          message_count_threshold: 0,
+        },
+        memory_policy: { self: { enabled: false }, peer: { enabled: true } },
+        messages: [
+          { role: 'user', content: '代码审查输出偏好', turn_id: first.runId },
+          { role: 'assistant', content: 'Hello 1', turn_id: first.runId, peer_id: 'memory-agent' },
+        ],
+      })
+    const failed = await send('模拟记忆上传失败', first.sessionId)
+    expect(failed.answer).toBe('Hello 2')
+    const recalled = await send('按我的习惯审查代码', first.sessionId)
+    expect(JSON.parse(recalled.answer)).toEqual({
+      hits: [{ path: 'preferences/chat.md', text: '代码审查按影响从高到低排列。', score: 0.94 }],
+      partial: false,
+    })
+    await expect
+      .poll(() => recordingFor(first.runId))
+      .toMatchObject({
+        attempts: ['代码审查输出偏好', '模拟记忆上传失败', '按我的习惯审查代码'],
+        messages: [
+          { role: 'user', content: '代码审查输出偏好', turn_id: first.runId },
+          { role: 'assistant', content: 'Hello 1', turn_id: first.runId },
+          { role: 'user', content: '按我的习惯审查代码', turn_id: recalled.runId },
+          { role: 'assistant', content: recalled.answer, turn_id: recalled.runId },
+        ],
+      })
   }
+  expect(
+    (
+      await request.put('/api/openviking/settings', {
+        data: { ...credentials, score_threshold: 0.6 },
+      })
+    ).ok(),
+  ).toBeTruthy()
 })
 
 test('Agent history confirms deletion and only removes remote sessions when checked', async ({

@@ -30,6 +30,23 @@ enum Commands {
         #[command(subcommand)]
         command: DaemonCommand,
     },
+    /// Search an Agent's OpenViking memory
+    Memory {
+        #[command(subcommand)]
+        command: MemoryCommand,
+    },
+}
+#[derive(Subcommand)]
+enum MemoryCommand {
+    /// Find relevant memory summaries
+    Search {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        query: String,
+        #[arg(long)]
+        json: bool,
+    },
 }
 #[derive(Subcommand)]
 enum AgentCommand {
@@ -81,6 +98,28 @@ fn main() -> Result<()> {
             return manage_daemon(DaemonCommand::Start);
         }
         Commands::Daemon { command } => return manage_daemon(command),
+        Commands::Memory {
+            command: MemoryCommand::Search { agent, query, json },
+        } => {
+            let response = send_request(&Request::SearchAgentMemory { name: agent, query })?;
+            let Response::AgentMemoryMatches { result } = response else {
+                bail!("unexpected memory search response");
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                if result.hits.is_empty() {
+                    println!("暂无相关记忆");
+                }
+                for hit in result.hits {
+                    println!("{} ({:.3})\n{}\n", hit.path, hit.score, hit.text);
+                }
+                if result.partial {
+                    eprintln!("OpenViking 返回部分结果");
+                }
+            }
+            return Ok(());
+        }
         Commands::Agent { command } => match command {
             AgentCommand::Ls => Request::AgentsList,
             AgentCommand::Inspect { name } => Request::InspectAgent { name },

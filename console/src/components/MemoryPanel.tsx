@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Tab, Tabs } from '@mui/material'
+import { Button, CircularProgress, IconButton, Tab, Tabs, Tooltip } from '@mui/material'
 import { RefreshCw, Search, X } from 'lucide-react'
 import type { Agent, AppData } from '../types'
 import {
@@ -334,7 +334,9 @@ export function MemoryPanel({
   const [tab, setTab] = useState<'memory' | 'activity'>('memory')
   const [memory, setMemory] = useState<ProjectMemory | OpenVikingMemory>()
   const [load, setLoad] = useState({ pending: true, error: false })
-  const [reload, setReload] = useState(0)
+  const [syncing, setSyncing] = useState(false)
+  const [syncError, setSyncError] = useState('')
+  const [syncedHereAt, setSyncedHereAt] = useState(0)
   const [branchId, setBranchId] = useState<string>()
   const [selection, setSelection] = useState<BubbleSelection>()
   const [query, setQuery] = useState('')
@@ -345,7 +347,8 @@ export function MemoryPanel({
   const [fileNotice, setFileNotice] = useState('')
   const searchInput = useRef<HTMLInputElement>(null)
   const openViking = agent.memory?.provider === 'openviking' ? agent.memory : undefined
-  const syncedAt = openViking?.last_synced_at
+  const syncedAt = Math.max(openViking?.last_synced_at ?? 0, syncedHereAt)
+  const lastSync = syncedAt ? new Date(syncedAt) : undefined
   const entries = memory?.provider === 'openviking' ? memory.entries : emptyEntries
   const usesOpenViking = Boolean(openViking)
   const openVikingIndex = useMemo(() => openVikingBranches(entries), [entries])
@@ -382,7 +385,7 @@ export function MemoryPanel({
       },
     )
     return () => controller.abort()
-  }, [agent.id, historyRevision, reload, syncedAt])
+  }, [agent.id, historyRevision, syncedAt])
 
   useEffect(() => {
     if (!submitted) return
@@ -412,6 +415,21 @@ export function MemoryPanel({
     setSearch(undefined)
     setSearchError('')
     setSelection(undefined)
+  }
+
+  async function syncMemory() {
+    if (syncing) return
+    setSyncing(true)
+    setSyncError('')
+    try {
+      const memory = await reinService.syncAgentMemory(agent.id)
+      if (memory.provider === 'openviking' && memory.last_synced_at)
+        setSyncedHereAt(memory.last_synced_at)
+    } catch (error) {
+      setSyncError(error instanceof Error ? error.message : '同步记忆失败，请重试。')
+    } finally {
+      setSyncing(false)
+    }
   }
 
   function selectBranch(id?: string) {
@@ -471,20 +489,6 @@ export function MemoryPanel({
       <header className="panel-header">
         <Icon name="flow" size={20} />
         <h2>Memory</h2>
-        <span className="spacer" />
-        <Action
-          label={tab === 'memory' ? '刷新记忆' : '刷新活动'}
-          onClick={() => {
-            if (tab === 'activity') {
-              void reinService.refreshWorkflow()
-              return
-            }
-            setLoad({ pending: true, error: false })
-            setReload((value) => value + 1)
-          }}
-        >
-          <RefreshCw size={16} />
-        </Action>
       </header>
       <Tabs
         className="memory-tabs"
@@ -565,7 +569,12 @@ export function MemoryPanel({
         )}
         {openViking && !submitted && !load.pending && !load.error && !openVikingIndex.length && (
           <p className="memory-status" role="status">
-            {syncedAt ? 'OpenViking 记忆目录为空。' : '请在 Agent 设置中同步 OpenViking 记忆。'}
+            {syncedAt ? 'OpenViking 记忆目录为空。' : '同步后可在这里查看记忆碎片。'}
+          </p>
+        )}
+        {openViking && syncError && (
+          <p className="memory-status" role="alert">
+            {syncError}
           </p>
         )}
         {openViking && fileNotice && (
@@ -575,6 +584,39 @@ export function MemoryPanel({
         )}
         {usesOpenViking ? (
           <MemoryBubbles
+            toolbar={
+              <div className="memory-bubble-toolbar">
+                <Tooltip
+                  describeChild
+                  title={
+                    <>
+                      <div>{syncing ? '正在同步…' : '同步记忆'}</div>
+                      {lastSync ? (
+                        <time dateTime={lastSync.toISOString()}>
+                          最近同步 {lastSync.toLocaleString('zh-CN', { hour12: false })}
+                        </time>
+                      ) : (
+                        '尚未同步'
+                      )}
+                    </>
+                  }
+                >
+                  <IconButton
+                    size="small"
+                    aria-label="同步记忆"
+                    aria-disabled={syncing}
+                    aria-busy={syncing}
+                    onClick={() => void syncMemory()}
+                  >
+                    {syncing ? (
+                      <CircularProgress size={16} aria-hidden />
+                    ) : (
+                      <RefreshCw size={16} aria-hidden />
+                    )}
+                  </IconButton>
+                </Tooltip>
+              </div>
+            }
             items={bubbles}
             selection={selection}
             suspended={tab !== 'memory' || fileRequest !== undefined}

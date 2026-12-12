@@ -113,18 +113,17 @@ const openViking = createServer(async (request, response) => {
         result: { entries: [], stats: { retrieval_errors: [{ domain: 'memory' }] } },
       })
     }
-    const longQuery = `${'🌱'.repeat(249)}首\n…\n${'检查新对话记忆'.padStart(250, '尾')}`
-    if (body.query === '检查新对话记忆' || body.query === longQuery) {
+    if (body.query === '代码审查输出偏好') {
       return send(200, {
         status: 'ok',
         result: {
           entries: [
             {
               uri: `${memoryDirectory}/preferences/chat.md`,
-              text: '新对话测试记忆片段',
+              text: '代码审查按影响从高到低排列。',
               score: 0.94,
             },
-            { uri: `${memoryDirectory}/preferences/weak.md`, text: '低相关性片段', score: 0.42 },
+            { uri: `${memoryDirectory}/preferences/weak.md`, text: '低相关性片段', score: 0.72 },
             { uri: `${memoryDirectory}/preferences/unknown.md`, text: '未评分片段' },
             { uri: `${memoryDirectory}-other/preferences/chat.md`, text: '目录外片段', score: 1 },
           ],

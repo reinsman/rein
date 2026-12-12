@@ -163,10 +163,6 @@ impl NativeControl {
         self.0.lock().unwrap().cancel.cancel();
     }
 
-    pub(crate) fn cancellation_token(&self) -> CancellationToken {
-        self.0.lock().unwrap().cancel.clone()
-    }
-
     pub fn native_id(&self) -> Option<String> {
         self.0.lock().unwrap().native_id.clone()
     }

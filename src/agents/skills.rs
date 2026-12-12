@@ -13,6 +13,8 @@ pub const REIN_SPEC: &str = include_str!("../../skills/rein-spec/SKILL.md");
 pub const FEATURE_DESIGN: &str =
     include_str!("../../skills/rein-spec/references/design-feature.md");
 pub const BUGFIX_DESIGN: &str = include_str!("../../skills/rein-spec/references/design-bugfix.md");
+const REIN_MEMORY: &str = include_str!("../../skills/rein-memory/SKILL.md");
+pub(super) const REIN_MEMORY_NAME: &str = "rein-memory";
 
 #[derive(Debug, Serialize)]
 pub struct SkillStatus {
@@ -32,11 +34,13 @@ pub struct SkillEntry {
 }
 
 pub fn prepare_source(directory: &Path) -> Result<()> {
-    let source = directory.join("skills/rein-spec");
+    let root = directory.join("skills");
+    let source = root.join("rein-spec");
     for dir in [
-        directory.join("skills"),
+        root.clone(),
         source.clone(),
         source.join("references"),
+        root.join("rein-memory"),
     ] {
         fs::create_dir_all(&dir)?;
         let metadata = fs::symlink_metadata(&dir)?;
@@ -46,11 +50,12 @@ pub fn prepare_source(directory: &Path) -> Result<()> {
         );
     }
     for (name, contents) in [
-        ("references/design-feature.md", FEATURE_DESIGN),
-        ("references/design-bugfix.md", BUGFIX_DESIGN),
-        ("SKILL.md", REIN_SPEC),
+        ("rein-spec/references/design-feature.md", FEATURE_DESIGN),
+        ("rein-spec/references/design-bugfix.md", BUGFIX_DESIGN),
+        ("rein-spec/SKILL.md", REIN_SPEC),
+        ("rein-memory/SKILL.md", REIN_MEMORY),
     ] {
-        let path = source.join(name);
+        let path = root.join(name);
         if !path.try_exists()? {
             publish(&path, contents.as_bytes())?;
         }
@@ -187,6 +192,10 @@ fn skill_name(path: &Path) -> Result<Option<String>> {
     Ok(None)
 }
 
+pub(super) fn is_memory_manifest(path: &Path) -> bool {
+    skill_name(path).ok().flatten().as_deref() == Some(REIN_MEMORY_NAME)
+}
+
 fn home() -> Result<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME").context("reind 的 HOME 未设置")?);
     ensure!(home.is_absolute(), "reind 的 HOME 必须是绝对路径");
@@ -280,7 +289,8 @@ pub fn discover(config: &AgentConfig, directory: &Path) -> Result<Vec<SkillEntry
     Ok(entries
         .into_iter()
         .map(|(path, name)| SkillEntry {
-            enabled: !disabled.contains(&path),
+            enabled: !disabled.contains(&path)
+                && (name != REIN_MEMORY_NAME || config.memory_enabled()),
             name,
             path,
         })

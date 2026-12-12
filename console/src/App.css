@@ -2128,10 +2128,25 @@ textarea {
   border-radius: 6px;
   background: #fff;
 }
+.memory-bubble-canvas {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  min-height: 156px;
+}
+.memory-bubble-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 10px 0;
+}
+.memory-bubble-toolbar .MuiIconButton-root {
+  width: 32px;
+  height: 32px;
+}
 .memory-bubble-field,
 .memory-bubbles-static {
-  position: absolute;
-  inset: 0;
+  position: relative;
+  grid-area: 2 / 1;
+  overflow: hidden;
 }
 .memory-bubbles-static {
   display: none;
@@ -2208,10 +2223,14 @@ textarea {
 .memory-bubble-field .memory-bubble[data-hovered] {
   opacity: 1 !important;
 }
+.memory-bubble-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: end;
+  block-size: 76px;
+  padding: 0 10px 10px;
+}
 .memory-bubble-inspection {
-  position: absolute;
-  z-index: 2;
-  inset: auto 10px 10px;
   display: grid;
   gap: 2px;
   padding: 6px 10px;
@@ -2219,9 +2238,6 @@ textarea {
   border-radius: 8px;
   background: #fff;
   pointer-events: none;
-}
-.memory-bubble-inspection[data-above] {
-  inset: 10px 10px auto;
 }
 .memory-bubble-inspection-meta {
   display: flex;
@@ -2244,6 +2260,7 @@ textarea {
   overflow: hidden;
   overflow-wrap: anywhere;
   font-weight: 500;
+  line-height: 18px;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }

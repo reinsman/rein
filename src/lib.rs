@@ -35,39 +35,60 @@ pub enum Request {
     SetAgentEnabled { name: String, enabled: bool },
     RemoveAgent { name: String },
     InspectAgent { name: String },
+    SearchAgentMemory { name: String, query: String },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
-    Status { pid: u32, console_url: String },
+    Status {
+        pid: u32,
+        console_url: String,
+    },
     Stopping,
-    LocalAgents { agents: Vec<agents::AgentConfig> },
-    LocalAgent { agent: agents::AgentConfig },
-    AgentRemoved { name: String },
-    Error { message: String },
+    LocalAgents {
+        agents: Vec<agents::AgentConfig>,
+    },
+    LocalAgent {
+        agent: agents::AgentConfig,
+    },
+    AgentRemoved {
+        name: String,
+    },
+    AgentMemoryMatches {
+        result: agents::memory::MemoryMatches,
+    },
+    Error {
+        message: String,
+    },
+}
+
+fn runtime_path() -> Result<PathBuf> {
+    Ok(
+        if let Some(path) = env::var_os("REIND_HOME").or_else(|| env::var_os("REIN_HOME")) {
+            PathBuf::from(path)
+        } else {
+            PathBuf::from(env::var_os("HOME").context("HOME is not set; set REIND_HOME")?)
+                .join(".reind")
+        },
+    )
 }
 
 pub fn runtime_dir() -> Result<PathBuf> {
-    let path = if let Some(path) = env::var_os("REIND_HOME").or_else(|| env::var_os("REIN_HOME")) {
-        PathBuf::from(path)
-    } else {
-        PathBuf::from(env::var_os("HOME").context("HOME is not set; set REIND_HOME")?)
-            .join(".reind")
-    };
+    let path = runtime_path()?;
     fs::create_dir_all(&path).with_context(|| format!("create {}", path.display()))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
     Ok(path)
 }
 
 pub fn send_request(request: &Request) -> Result<Response> {
-    let path = runtime_dir()?.join("reind.sock");
+    let path = runtime_path()?.join("reind.sock");
     let mut stream = UnixStream::connect(&path)
         .with_context(|| format!("connect to {}; run `rein daemon start`", path.display()))?;
-    stream.set_read_timeout(Some(if matches!(request, Request::Stop) {
-        Duration::from_secs(30)
-    } else {
-        IO_TIMEOUT
+    stream.set_read_timeout(Some(match request {
+        Request::Stop => Duration::from_secs(30),
+        Request::SearchAgentMemory { .. } => Duration::from_secs(20),
+        _ => IO_TIMEOUT,
     }))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     write_message(&mut stream, request)?;

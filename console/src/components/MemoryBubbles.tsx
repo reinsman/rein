@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 
 export type MemoryBubble = {
   id: string
@@ -38,12 +39,14 @@ function fitLabel(button: HTMLButtonElement, label: HTMLSpanElement) {
 }
 
 export function MemoryBubbles({
+  toolbar,
   items,
   selection,
   suspended,
   onSelect,
   onClear,
 }: {
+  toolbar: ReactNode
   items: readonly MemoryBubble[]
   selection?: BubbleSelection
   suspended: boolean
@@ -54,7 +57,6 @@ export function MemoryBubbles({
   const [inspection, setInspection] = useState<{
     items: readonly MemoryBubble[]
     item: MemoryBubble
-    nearBottom: boolean
   }>()
   const select = useEffectEvent(onSelect)
   const matches = useEffectEvent((item: MemoryBubble) =>
@@ -159,9 +161,7 @@ export function MemoryBubbles({
         hovered = button
         button.setAttribute('data-hovered', '')
         animation.pause()
-        const nearBottom =
-          field.getBoundingClientRect().bottom - button.getBoundingClientRect().bottom < 78
-        setInspection({ items, item, nearBottom })
+        setInspection({ items, item })
       }
       button.onpointerleave = () => {
         if (hovered === button) release()
@@ -266,13 +266,14 @@ export function MemoryBubbles({
   const active = hovered?.item ?? (selectedItems.length === 1 ? selectedItems[0] : undefined)
   return (
     <div
-      className="memory-canvas"
+      className="memory-canvas memory-bubble-canvas"
       role="region"
       aria-label="记忆碎片"
       onClick={(event) => {
-        if (event.target instanceof Element && !event.target.closest('.memory-bubble')) onClear()
+        if (event.target instanceof Element && !event.target.closest('button')) onClear()
       }}
     >
+      {toolbar}
       <div className="memory-bubble-field" ref={fieldRef} />
       <div className="memory-bubbles-static">
         {items.map((item) => (
@@ -284,12 +285,7 @@ export function MemoryBubbles({
             aria-pressed={isSelected(selection, item.cardId, item.id)}
             onClick={() => onSelect(item)}
             onPointerEnter={(event) => {
-              if (event.pointerType === 'touch') return
-              const nearBottom =
-                (fieldRef.current?.getBoundingClientRect().bottom ?? 0) -
-                  event.currentTarget.getBoundingClientRect().bottom <
-                78
-              setInspection({ items, item, nearBottom })
+              if (event.pointerType !== 'touch') setInspection({ items, item })
             }}
             onPointerLeave={() => setInspection(undefined)}
           >
@@ -300,25 +296,28 @@ export function MemoryBubbles({
           </button>
         ))}
       </div>
-      {active && (
-        <div
-          className="memory-bubble-inspection"
-          role="region"
-          aria-label="碎片摘要"
-          data-tone={active.tone}
-          data-above={hovered?.nearBottom || undefined}
-        >
-          <div className="memory-bubble-inspection-meta">
-            <span className="memory-category">
-              <span className="memory-dot" />
-              {active.category}
-            </span>
-            {active.source && <span className="memory-bubble-source">{active.source}</span>}
-            {active.score !== undefined && (
-              <span className="memory-score">相关性 {active.score.toFixed(2)}</span>
-            )}
-          </div>
-          <strong>{active.summary}</strong>
+      {!!items.length && (
+        <div className="memory-bubble-footer">
+          {active && (
+            <div
+              className="memory-bubble-inspection"
+              role="region"
+              aria-label="碎片摘要"
+              data-tone={active.tone}
+            >
+              <div className="memory-bubble-inspection-meta">
+                <span className="memory-category">
+                  <span className="memory-dot" />
+                  {active.category}
+                </span>
+                {active.source && <span className="memory-bubble-source">{active.source}</span>}
+                {active.score !== undefined && (
+                  <span className="memory-score">相关性 {active.score.toFixed(2)}</span>
+                )}
+              </div>
+              <strong>{active.summary}</strong>
+            </div>
+          )}
         </div>
       )}
     </div>

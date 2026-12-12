@@ -9,6 +9,7 @@ use crate::execution::native::NativeRunOptions;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs,
     io::Write,
     os::unix::fs::OpenOptionsExt,
@@ -104,6 +105,10 @@ fn read_retired_remote<'de, D: serde::Deserializer<'de>>(
 }
 
 impl AgentConfig {
+    fn memory_enabled(&self) -> bool {
+        matches!(self.memory, Some(memory::MemoryConfig::Openviking { .. }))
+    }
+
     pub(crate) fn ensure_native(&self) -> Result<()> {
         ensure!(!self.retired_remote, "此远程 Agent 已停用，只能查看历史");
         Ok(())
@@ -180,25 +185,49 @@ impl AgentConfig {
                 .skill_directories
                 .insert(0, directory.join("skills"));
         }
+        let memory_enabled = self.memory_enabled();
+        let discover_skills = !memory_enabled
+            || (self.provider == AgentType::Pi
+                && (options.only_explicit_skills || !self.disabled_skills.is_empty()));
+        let discovered = if discover_skills {
+            skills::discover(self, directory)?
+        } else {
+            Vec::new()
+        };
+        let memory_blocked =
+            |skill: &skills::SkillEntry| !memory_enabled && skill.name == skills::REIN_MEMORY_NAME;
         match self.provider {
             AgentType::Codex => {
+                for root in &mut options.skill_directories {
+                    *root = root.canonicalize()?;
+                }
                 if let Some(effort) = &self.reasoning_effort {
                     options.args.extend([
                         "-c".into(),
                         format!("model_reasoning_effort={}", serde_json::to_string(effort)?),
                     ]);
                 }
-                if !self.disabled_skills.is_empty() {
-                    let entries = self
-                        .disabled_skills
-                        .iter()
-                        .map(|path| {
-                            Ok(format!(
-                                "{{path={},enabled=false}}",
-                                serde_json::to_string(path)?
-                            ))
-                        })
-                        .collect::<Result<Vec<_>>>()?;
+                let disabled: BTreeSet<_> = self
+                    .disabled_skills
+                    .iter()
+                    .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()))
+                    .chain(
+                        discovered
+                            .iter()
+                            .filter(|skill| memory_blocked(skill))
+                            .map(|skill| skill.path.clone()),
+                    )
+                    .collect();
+                let entries = disabled
+                    .iter()
+                    .map(|path| {
+                        Ok(format!(
+                            "{{path={},enabled=false}}",
+                            serde_json::to_string(path)?
+                        ))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                if !entries.is_empty() {
                     options.args.extend([
                         "-c".into(),
                         format!("skills.config=[{}]", entries.join(",")),
@@ -209,10 +238,13 @@ impl AgentConfig {
                 if let Some(effort) = &self.reasoning_effort {
                     options.args.extend(["--thinking".into(), effort.clone()]);
                 }
-                if options.only_explicit_skills || !self.disabled_skills.is_empty() {
+                if options.only_explicit_skills
+                    || !self.disabled_skills.is_empty()
+                    || discovered.iter().any(memory_blocked)
+                {
                     options.args.push("--no-skills".into());
                     options.skill_directories.clear();
-                    for skill in skills::discover(self, directory)? {
+                    for skill in discovered {
                         if skill.enabled {
                             options
                                 .args
@@ -291,10 +323,15 @@ impl AgentFiles {
             "agent name cannot change; history uses this identity"
         );
         config.enabled = previous.enabled;
+        config.memory = memory::configure(&config.name, config.memory, previous.memory.as_ref());
+        if config.memory_enabled() && !previous.memory_enabled() {
+            config
+                .disabled_skills
+                .retain(|path| !skills::is_memory_manifest(path));
+        }
         if config.personalization.is_none() {
             config.personalization = previous.personalization;
         }
-        config.memory = memory::configure(&config.name, config.memory, previous.memory.as_ref());
         config.validate()?;
         self.write(&config)?;
         if memory::synced_at(previous.memory.as_ref()) != memory::synced_at(config.memory.as_ref())

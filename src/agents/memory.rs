@@ -24,8 +24,8 @@ pub enum MemoryConfig {
     Openviking {
         #[serde(default)]
         base_path: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        inject_on_new_chat: bool,
+        #[serde(default, rename = "inject_on_new_chat", skip_serializing)]
+        _legacy_inject_on_new_chat: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_synced_at: Option<u64>,
     },
@@ -60,11 +60,7 @@ pub(crate) fn configure(
     previous: Option<&MemoryConfig>,
 ) -> Option<MemoryConfig> {
     match next {
-        Some(MemoryConfig::Openviking {
-            base_path,
-            inject_on_new_chat,
-            ..
-        }) => {
+        Some(MemoryConfig::Openviking { base_path, .. }) => {
             let base_path = if base_path.trim().is_empty() {
                 format!("viking://user/default/peers/{name}")
             } else {
@@ -80,7 +76,7 @@ pub(crate) fn configure(
             };
             Some(MemoryConfig::Openviking {
                 base_path,
-                inject_on_new_chat,
+                _legacy_inject_on_new_chat: false,
                 last_synced_at,
             })
         }
@@ -803,33 +799,29 @@ async fn context_entries(
     Ok((entries, partial))
 }
 
-pub(crate) async fn new_chat_context(
-    runtime: &Path,
-    base_path: &str,
-    prompt: &str,
-) -> Result<String> {
-    let prompt = prompt.trim();
-    let length = prompt.chars().count();
-    let query = if length > 500 {
-        let beginning: String = prompt.chars().take(250).collect();
-        let ending: String = prompt.chars().skip(length - 250).collect();
-        format!("{beginning}\n…\n{ending}")
-    } else {
-        prompt.to_owned()
-    };
-    let (api, directory, peer_scoped) = scoped_api(runtime, base_path).await?;
-    let (entries, partial) = context_entries(&api, &directory, peer_scoped, &query).await?;
-    if partial {
-        return Ok(String::new());
-    }
+#[derive(Debug, Deserialize, Serialize)]
+pub struct MemoryMatches {
+    pub hits: Vec<MemoryMatch>,
+    pub partial: bool,
+}
 
+#[derive(Debug, Deserialize, Serialize)]
+pub struct MemoryMatch {
+    pub path: String,
+    pub text: String,
+    pub score: f64,
+}
+
+pub(crate) async fn recall(runtime: &Path, base_path: &str, query: &str) -> Result<MemoryMatches> {
+    let query = memory_query(query)?;
+    let (api, directory, peer_scoped) = scoped_api(runtime, base_path).await?;
+    let (entries, partial) = context_entries(&api, &directory, peer_scoped, query).await?;
     let mut seen = HashSet::new();
-    let mut context = String::new();
-    for entry in entries.into_iter().filter(|entry| {
-        entry
-            .score
-            .is_some_and(|score| score >= api.score_threshold)
-    }) {
+    let mut hits = Vec::new();
+    for entry in entries {
+        let Some(score) = entry.score.filter(|score| *score >= api.score_threshold) else {
+            continue;
+        };
         let Some(path) =
             relative_memory_path(&directory, &entry.uri).filter(|path| markdown_file(path))
         else {
@@ -846,25 +838,29 @@ pub(crate) async fn new_chat_context(
         if !seen.insert(path.to_owned()) {
             continue;
         }
-        let text = text.chars().take(600).collect::<String>();
-        let snippet = json!({"source":path,"text":text}).to_string();
-        if context.len() + snippet.len() + 1 <= 4096 {
-            context.push_str(&snippet);
-            context.push('\n');
-        }
-        if seen.len() == 3 {
+        hits.push(MemoryMatch {
+            path: path.to_owned(),
+            text: text.chars().take(600).collect(),
+            score,
+        });
+        if hits.len() == 3 {
             break;
         }
     }
-    Ok(context)
+    Ok(MemoryMatches { hits, partial })
 }
 
-pub(crate) async fn search(runtime: &Path, base_path: &str, query: &str) -> Result<SearchResult> {
+fn memory_query(query: &str) -> Result<&str> {
     let query = query.trim();
     ensure!(
         !query.is_empty() && query.chars().count() <= 500,
         "请输入 1–500 个字符的搜索词"
     );
+    Ok(query)
+}
+
+pub(crate) async fn search(runtime: &Path, base_path: &str, query: &str) -> Result<SearchResult> {
+    let query = memory_query(query)?;
     let (api, directory, peer_scoped) = scoped_api(runtime, base_path).await?;
     let (entries, mut partial) = context_entries(&api, &directory, peer_scoped, query).await?;
     let mut seen = HashSet::new();
