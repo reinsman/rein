@@ -232,6 +232,17 @@ export function ChatMarkdown({
   }
   const components = useMemo<Components>(
     () => ({
+      a({ node: _node, href, ...props }) {
+        const opensNewTab = href && !/^(?:#|mailto:|tel:)/i.test(href)
+        return (
+          <a
+            {...props}
+            href={href || undefined}
+            target={opensNewTab ? '_blank' : undefined}
+            rel={opensNewTab ? 'noopener noreferrer' : undefined}
+          />
+        )
+      },
       span({ node, children, ...props }) {
         const name = node?.properties.dataChatMention
         return typeof name === 'string' ? (

@@ -777,6 +777,7 @@ test('Agent process is collapsed as a group with timing and hover actions', asyn
   const progress = response.locator('.hub-progress')
   const reasoning = response.locator('.hub-reasoning').first()
   const tool = response.locator('.hub-tool').filter({ hasText: '已运行 bash' })
+  const actions = response.locator('div.hub-message-actions')
   await expect(progress).not.toHaveAttribute('open')
   await expect(progress.locator(':scope > summary')).toContainText('用时')
   await expect(response.locator('.message-author time')).toHaveAttribute('datetime', /T.*Z$/)
@@ -784,10 +785,10 @@ test('Agent process is collapsed as a group with timing and hover actions', asyn
   await expect(reasoning).toBeHidden()
   await expect(tool).toBeHidden()
   await page.mouse.move(0, 0)
-  await expect(response.locator('.hub-message-actions')).toHaveCSS('opacity', '0')
+  await expect(actions).toHaveCSS('opacity', '0')
   await page.screenshot({ path: 'test-results/chat-collapsed-desktop.png', fullPage: true })
   await response.hover()
-  await expect(response.locator('.hub-message-actions')).toHaveCSS('opacity', '1')
+  await expect(actions).toHaveCSS('opacity', '1')
   await response.getByRole('button', { name: '复制回答', exact: true }).click()
   await expect(response.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Hello 1')
@@ -835,16 +836,20 @@ test('Agent process is collapsed as a group with timing and hover actions', asyn
   await mobilePage.goto('/')
   await mobilePage.getByRole('button', { name: '展开侧栏', exact: true }).click()
   await mobilePage.getByRole('button', { name: '与pi对话', exact: true }).click()
-  await expect(mobilePage.locator('.hub-final-answer').last()).toHaveText('Hello 2')
-  await expect(mobilePage.locator('.hub-message-actions').last()).toHaveCSS('opacity', '1')
+  const mobileResponse = mobilePage.locator('.agent-message').last()
+  await expect(mobileResponse.locator('.hub-final-answer')).toHaveText('Hello 2')
+  await expect(mobileResponse.locator('div.hub-message-actions')).toHaveCSS('opacity', '1')
   await mobilePage.screenshot({ path: 'test-results/chat-collapsed-mobile.png', fullPage: true })
   await mobile.close()
 })
 
 test('intermediate replies stay inside the process and old records do not invent timing', async ({
+  context,
   page,
 }) => {
   const finished = Date.parse('2026-11-11T15:13:08Z')
+  const webUrl = 'https://example.test/agent-reply'
+  const autolink = 'https://example.test/autolink'
   const record = {
     run: {
       run_id: 'example-run',
@@ -907,7 +912,7 @@ test('intermediate replies stay inside the process and old records do not invent
         event: {
           type: 'text',
           item_id: 'final',
-          text: '最终结论：配置正确。',
+          text: `最终结论：配置正确。\n\n[参考文档](${webUrl}) · ${autolink} · [本条注释](#reply-note)`,
           complete: true,
           reasoning: false,
         },
@@ -930,7 +935,8 @@ test('intermediate replies stay inside the process and old records do not invent
   await page.goto('/')
   await page.getByRole('button', { name: '与pi对话', exact: true }).click()
   const response = page.locator('.agent-message').last()
-  await expect(response.locator('.hub-final-answer')).toHaveText('最终结论：配置正确。')
+  const answer = response.locator('.hub-final-answer')
+  await expect(answer.getByText('最终结论：配置正确。', { exact: true })).toBeVisible()
   await expect(response.locator('.hub-progress > summary')).toHaveText('用时 1分 8秒')
   await expect(response.locator('.message-author time')).toHaveAttribute(
     'datetime',
@@ -952,6 +958,22 @@ test('intermediate replies stay inside the process and old records do not invent
   await expect(reasoning).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await expect(response.getByRole('img', { name: '系统消息', exact: true })).toHaveCount(0)
   await page.screenshot({ path: 'test-results/chat-process-expanded.png', fullPage: true })
+
+  await context.route(webUrl, (route) =>
+    route.fulfill({ contentType: 'text/plain; charset=utf-8', body: '参考文档页面' }),
+  )
+  await expect(answer.getByRole('link', { name: autolink })).toHaveAttribute('target', '_blank')
+  await expect(answer.getByRole('link', { name: '本条注释' })).not.toHaveAttribute('target')
+  const chatUrl = page.url()
+  const link = answer.getByRole('link', { name: '参考文档', exact: true })
+  const [newTab] = await Promise.all([page.waitForEvent('popup'), link.click()])
+  await expect(newTab).toHaveURL(webUrl)
+  await expect(newTab.locator('body')).toHaveText('参考文档页面')
+  expect(await newTab.evaluate(() => window.opener)).toBeNull()
+  await expect(page).toHaveURL(chatUrl)
+  await expect(link).toBeVisible()
+  await newTab.close()
+
   legacy = true
   await page.reload()
   await page.getByRole('button', { name: '与pi对话', exact: true }).click()
