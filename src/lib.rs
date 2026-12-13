@@ -1,5 +1,7 @@
 //! Shared local protocol for `rein` and `reind` (Unix only).
 
+mod agent_access;
+mod agent_isolation;
 pub mod agents;
 mod chat;
 pub mod daemon;
@@ -24,6 +26,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 const MAX_MESSAGE_BYTES: u64 = 64 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
+const AGENT_SOCKET: &str = "agent.sock";
+const AGENT_TOKEN: &str = "REIN_RUN_ACCESS";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
@@ -31,11 +35,41 @@ pub enum Request {
     Status,
     Stop,
     AgentsList,
-    AddAgent { config: agents::AgentConfig },
-    SetAgentEnabled { name: String, enabled: bool },
-    RemoveAgent { name: String },
-    InspectAgent { name: String },
-    SearchAgentMemory { name: String, query: String },
+    AddAgent {
+        config: agents::AgentConfig,
+    },
+    SetAgentEnabled {
+        name: String,
+        enabled: bool,
+    },
+    RemoveAgent {
+        name: String,
+    },
+    InspectAgent {
+        name: String,
+    },
+    SearchAgentMemory {
+        name: String,
+        query: String,
+    },
+    Context,
+    TaskList {
+        requirement_id: Option<String>,
+    },
+    TaskGet {
+        id: String,
+    },
+    TaskCreate {
+        requirement_id: Option<String>,
+        title: String,
+        description: String,
+        role: workflow::Role,
+        request_id: Option<String>,
+    },
+    WorkflowSettings,
+    SetWorkflowSettings {
+        changes: workflow::SettingsPatch,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -61,7 +95,33 @@ pub enum Response {
     Error {
         message: String,
     },
+    Data {
+        data: serde_json::Value,
+    },
+    Denied {
+        code: String,
+        message: String,
+    },
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentRequest {
+    token: String,
+    request: Request,
+}
+
+#[derive(Debug)]
+pub struct CommandError {
+    pub code: String,
+    pub message: String,
+}
+impl std::fmt::Display for CommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for CommandError {}
 
 fn runtime_path() -> Result<PathBuf> {
     Ok(
@@ -82,7 +142,12 @@ pub fn runtime_dir() -> Result<PathBuf> {
 }
 
 pub fn send_request(request: &Request) -> Result<Response> {
-    let path = runtime_path()?.join("reind.sock");
+    let token = env::var(AGENT_TOKEN).ok();
+    let path = runtime_path()?.join(if token.is_some() {
+        AGENT_SOCKET
+    } else {
+        "reind.sock"
+    });
     let mut stream = UnixStream::connect(&path)
         .with_context(|| format!("connect to {}; run `rein daemon start`", path.display()))?;
     stream.set_read_timeout(Some(match request {
@@ -91,12 +156,23 @@ pub fn send_request(request: &Request) -> Result<Response> {
         _ => IO_TIMEOUT,
     }))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    write_message(&mut stream, request)?;
-    let response = read_message(&stream, MAX_RESPONSE_BYTES)?;
-    if let Response::Error { message } = response {
-        bail!("{message}");
+    if let Some(token) = token {
+        write_message(&mut stream, &AgentRequestRef { token, request })?;
+    } else {
+        write_message(&mut stream, request)?;
     }
-    Ok(response)
+    let response = read_message(&stream, MAX_RESPONSE_BYTES)?;
+    match response {
+        Response::Error { message } => bail!("{message}"),
+        Response::Denied { code, message } => Err(CommandError { code, message }.into()),
+        response => Ok(response),
+    }
+}
+
+#[derive(Serialize)]
+struct AgentRequestRef<'a> {
+    token: String,
+    request: &'a Request,
 }
 
 pub fn daemon_pid() -> Result<Option<u32>> {

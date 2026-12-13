@@ -11,24 +11,42 @@ use tokio::net::{UnixListener, UnixStream};
 
 use anyhow::{Context, Result, bail};
 
-use crate::{IO_TIMEOUT, MAX_MESSAGE_BYTES, MAX_RESPONSE_BYTES, Request, Response};
+use crate::{
+    AGENT_SOCKET, AgentRequest, IO_TIMEOUT, MAX_MESSAGE_BYTES, MAX_RESPONSE_BYTES, Request,
+    Response, agent_access,
+};
 
 pub struct State {
     pub local: crate::local::LocalRuntime,
+    pub workflow: crate::workflow::Workflow,
     pub console_url: String,
 }
 impl State {
-    async fn respond(&self, request: Request) -> Response {
+    async fn respond(
+        &self,
+        request: Request,
+        agent: Option<&agent_access::AgentContext>,
+    ) -> Response {
         let result: Result<Response> = async {
+            if let Some(agent) = agent {
+                agent.authorize(&request, self.local.system_agent().as_deref())?;
+            }
+            let agent_view = |agent: crate::agents::AgentConfig| {
+                serde_json::json!({"name":agent.name,"provider":agent.provider,"enabled":agent.enabled})
+            };
             Ok(match request {
                 Request::Status => Response::Status {
                     pid: std::process::id(),
                     console_url: self.console_url.clone(),
                 },
                 Request::Stop => Response::Stopping,
+                Request::AgentsList if agent.is_some() => Response::Data {
+                    data: serde_json::json!(self.local.agents.list()?.into_iter().map(agent_view).collect::<Vec<_>>()),
+                },
                 Request::AgentsList => Response::LocalAgents {
                     agents: self.local.agents.list()?,
                 },
+                Request::InspectAgent { name } if agent.is_some() => Response::Data { data: agent_view(self.local.agents.get(&name)?) },
                 Request::InspectAgent { name } => Response::LocalAgent {
                     agent: self.local.agents.get(&name)?,
                 },
@@ -38,19 +56,23 @@ impl State {
                 Request::AddAgent { config } => Response::LocalAgent {
                     agent: self.local.add_agent(config).await?,
                 },
-                Request::SetAgentEnabled { name, enabled } => Response::LocalAgent {
-                    agent: self.local.set_enabled(&name, enabled).await?,
-                },
+                Request::SetAgentEnabled { name, enabled } => {
+                    let config = self.local.set_enabled_for(&name, enabled, agent.map(|agent| agent.agent_id.as_str())).await?;
+                    if agent.is_some() {
+                        Response::Data { data: agent_view(config) }
+                    } else {
+                        Response::LocalAgent { agent: config }
+                    }
+                }
                 Request::RemoveAgent { name } => {
                     self.local.remove_agent(&name).await?;
                     Response::AgentRemoved { name }
                 }
+                request => Response::Data { data: agent_access::workflow_command(&self.workflow, agent, request).await? },
             })
         }
         .await;
-        result.unwrap_or_else(|e| Response::Error {
-            message: format!("{e:#}"),
-        })
+        result.unwrap_or_else(agent_access::failure)
     }
 }
 
@@ -78,12 +100,6 @@ pub fn run() -> Result<()> {
     }
 
     let path = dir.join("reind.sock");
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(&path)?,
-        Ok(_) => bail!("refusing to replace non-socket {}", path.display()),
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -91,17 +107,18 @@ pub fn run() -> Result<()> {
 }
 
 async fn serve(path: PathBuf, lock: std::fs::File) -> Result<()> {
-    let listener = UnixListener::bind(&path)
-        .with_context(|| format!("bind Unix socket {}", path.display()))?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    let socket = SocketGuard(path);
+    let (agent_listener, agent_socket) = bind_socket(path.with_file_name(AGENT_SOCKET))?;
+    let (listener, socket) = bind_socket(path)?;
     let store = crate::store::LocalStore::open(crate::runtime_dir()?.join("reind.sqlite")).await?;
     let local = crate::local::LocalRuntime::new(crate::runtime_dir()?, store).await?;
     let workflow = crate::workflow::Workflow::new(local.clone()).await?;
     let http = tokio::net::TcpListener::bind(crate::web::listen_address()?).await?;
-    let console_url = format!("http://{}", http.local_addr()?);
+    let address = http.local_addr()?;
+    local.set_console_address(address);
+    let console_url = format!("http://{address}");
     let state = Arc::new(State {
         local,
+        workflow: workflow.clone(),
         console_url: console_url.clone(),
     });
     let http_stop = tokio_util::sync::CancellationToken::new();
@@ -130,35 +147,39 @@ async fn serve(path: PathBuf, lock: std::fs::File) -> Result<()> {
         socket.0.display()
     );
     let stop_stream = loop {
-        tokio::select! {
+        let accepted = tokio::select! {
             biased;
             stream = stop_rx.recv() => break stream,
             _ = terminate.recv() => break None,
             _ = interrupt.recv() => break None,
-            accepted = listener.accept() => {
-                let (stream, _) = accepted?;
-                let Ok(permit) = clients.clone().try_acquire_owned() else { continue; };
-                let state = state.clone();
-                let stop_tx = stop_tx.clone();
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    if let Err(error) = handle_client(stream, state, stop_tx).await {
-                        eprintln!("reind: {error:#}");
-                    }
-                });
+            accepted = listener.accept() => (accepted?.0, false),
+            accepted = agent_listener.accept() => (accepted?.0, true),
+        };
+        let (stream, agent_only) = accepted;
+        let Ok(permit) = clients.clone().try_acquire_owned() else {
+            continue;
+        };
+        let state = state.clone();
+        let stop_tx = stop_tx.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            if let Err(error) = handle_client(stream, state, stop_tx, agent_only).await {
+                eprintln!("reind: {error:#}");
             }
-        }
+        });
     };
     eprintln!("reind: daemon stopping; cleaning up active executions");
     drop(listener);
+    drop(agent_listener);
     http_stop.cancel();
     tasks.await?;
     specs.await?;
     groups.await?;
     state.local.shutdown().await;
     web.await??;
-    drop(lock);
     drop(socket);
+    drop(agent_socket);
+    drop(lock);
     eprintln!("reind: daemon stopped");
     if let Some(mut stream) = stop_stream {
         write_response(&mut stream, &Response::Stopping).await?;
@@ -166,10 +187,25 @@ async fn serve(path: PathBuf, lock: std::fs::File) -> Result<()> {
     Ok(())
 }
 
+fn bind_socket(path: PathBuf) -> Result<(UnixListener, SocketGuard)> {
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(&path)?,
+        Ok(_) => bail!("refusing to replace non-socket {}", path.display()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let listener = UnixListener::bind(&path)
+        .with_context(|| format!("bind Unix socket {}", path.display()))?;
+    let guard = SocketGuard(path);
+    fs::set_permissions(&guard.0, fs::Permissions::from_mode(0o600))?;
+    Ok((listener, guard))
+}
+
 async fn handle_client(
     stream: UnixStream,
     state: Arc<State>,
     stop: tokio::sync::mpsc::Sender<UnixStream>,
+    agent_only: bool,
 ) -> Result<()> {
     let mut reader = BufReader::new(stream.take(MAX_MESSAGE_BYTES + 1));
     let mut bytes = Vec::new();
@@ -179,13 +215,28 @@ async fn handle_client(
         Ok(Ok(_)) if bytes.len() as u64 > MAX_MESSAGE_BYTES => Response::Error {
             message: format!("message exceeds {MAX_MESSAGE_BYTES} bytes"),
         },
+        Ok(Ok(_)) if bytes.last() == Some(&b'\n') && agent_only => {
+            match serde_json::from_slice::<AgentRequest>(&bytes) {
+                Ok(message) => match state.local.agent_context(&message.token).await {
+                    Some(agent) => state.respond(message.request, Some(&agent)).await,
+                    None => agent_access::failure(agent_access::error(
+                        "ACCESS_DENIED",
+                        "Agent execution access has expired or is invalid",
+                    )),
+                },
+                Err(_) => agent_access::failure(agent_access::error(
+                    "ACCESS_DENIED",
+                    "Agent execution access is required",
+                )),
+            }
+        }
         Ok(Ok(_)) if bytes.last() == Some(&b'\n') => {
             match serde_json::from_slice::<Request>(&bytes) {
                 Ok(Request::Stop) => {
                     let _ = stop.try_send(stream);
                     return Ok(());
                 }
-                Ok(request) => state.respond(request).await,
+                Ok(request) => state.respond(request, None).await,
                 Err(_) => Response::Error {
                     message: "invalid protocol message".into(),
                 },

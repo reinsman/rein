@@ -78,7 +78,7 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
     try {
       await workflowService.settings(value)
       await reinService.refreshWorkflow()
-      notify('主 Agent 和任务角色已保存')
+      notify('Agent 角色已保存')
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '保存失败')
     } finally {
@@ -91,7 +91,29 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
       {value ? (
         <>
           <label>
-            主 Agent
+            系统主 Agent
+            <select
+              aria-label="系统主 Agent"
+              value={value.system_agent ?? ''}
+              disabled={busy}
+              onChange={(event) => setValue({ ...value, system_agent: event.target.value || null })}
+            >
+              <option value="">未配置</option>
+              {agents
+                .filter((agent) => !agent.retired_remote)
+                .map((agent) => (
+                  <option key={agent.id} value={agent.id}>
+                    {agent.name}
+                    {agent.disabled ? '（已下线）' : ''}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <p className="muted">
+            在这个 Agent 的私聊里委托系统配置。在需求群里 @ 它可以安排和跟踪任务。
+          </p>
+          <label>
+            Spec 主 Agent
             <select
               aria-label="主 Agent"
               value={value.main_agent ?? ''}
@@ -128,8 +150,8 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
               </Alert>
             )}
           <p className="muted">
-            Spec 使用主 Agent 规划；任务按角色由空闲 Agent 领取。同一 Agent 可兼任主 Agent、Coding
-            和 Review，执行仍然串行。
+            Spec 主 Agent 负责规划，空闲 Agent 按 Coding 或 Review 角色领取任务。同一 Agent
+            可以兼任多个角色。
           </p>
           <div className="workflow-role-list">
             {agents.map((agent) => (
@@ -143,6 +165,7 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
                     <span className="muted">角色</span>
                     <AgentLabels agent={agent} settings={value} />
                     {value.main_agent !== agent.id &&
+                      value.system_agent !== agent.id &&
                       !value.coding_agents.includes(agent.id) &&
                       !value.review_agents.includes(agent.id) && (
                         <span className="muted">未分配</span>

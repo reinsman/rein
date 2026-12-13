@@ -192,9 +192,9 @@ test('Memory panel syncs OpenViking memory, persists it, and returns to local ac
   const settings = page.getByRole('button', { name: `${name}设置` })
   const dialog = page.getByRole('dialog', { name: `Agent 设置 · ${name}` })
   const source = dialog.getByRole('combobox', { name: '接入记忆' })
-  const recallHelp = dialog.getByText('启用 rein-memory 技能后', { exact: false })
+  const recallHelp = dialog.getByText('rein-platform 技能会按需搜索', { exact: false })
   const skillTab = dialog.getByRole('button', { name: 'SKILL 配置', exact: true })
-  const memorySkill = dialog.getByRole('switch', { name: '启用技能 rein-memory', exact: true })
+  const platformSkill = dialog.getByRole('switch', { name: '启用技能 rein-platform', exact: true })
   const settingsSync = dialog.getByRole('button', { name: '同步记忆', exact: true })
   async function openMemorySettings() {
     await settings.click()
@@ -205,8 +205,8 @@ test('Memory panel syncs OpenViking memory, persists it, and returns to local ac
   await expect(source).toHaveText('关闭记忆')
   await expect(recallHelp).toHaveCount(0)
   await skillTab.click()
-  await expect(memorySkill).toHaveAttribute('aria-checked', 'false')
-  await expect(memorySkill).toBeDisabled()
+  await expect(platformSkill).toHaveAttribute('aria-checked', 'true')
+  await expect(platformSkill).toBeEnabled()
   await dialog.getByRole('button', { name: '记忆', exact: true }).click()
   await source.click()
   const options = page.getByRole('listbox')
@@ -291,8 +291,8 @@ test('Memory panel syncs OpenViking memory, persists it, and returns to local ac
   await memory.screenshot({ path: testInfo.outputPath('memory-sync-tooltip-desktop.png') })
   await openMemorySettings()
   await skillTab.click()
-  await expect(memorySkill).toHaveAttribute('aria-checked', 'true')
-  await expect(memorySkill).toBeEnabled()
+  await expect(platformSkill).toHaveAttribute('aria-checked', 'true')
+  await expect(platformSkill).toBeEnabled()
   await dialog.getByRole('button', { name: '记忆', exact: true }).click()
   await expect(recallHelp).toBeVisible()
   await expect(settingsSync).toHaveCount(0)
@@ -711,7 +711,7 @@ test('Memory panel syncs OpenViking memory, persists it, and returns to local ac
   await expect(bubbles).toHaveCount(0)
   const skillsAfterDisable = await (await request.get(`${agentUrl}/skills`)).json()
   expect(skillsAfterDisable.entries).toContainEqual(
-    expect.objectContaining({ name: 'rein-memory', enabled: false }),
+    expect.objectContaining({ name: 'rein-platform', enabled: true }),
   )
 })
 
@@ -753,7 +753,7 @@ test('Pi and Codex search on demand and append completed turns to one OV session
     await writeFile(configPath, JSON.stringify(persisted))
     const skills = await (await request.get(`/api/agents/${name}/skills`)).json()
     expect(skills.entries).toContainEqual(
-      expect.objectContaining({ name: 'rein-memory', enabled: true }),
+      expect.objectContaining({ name: 'rein-platform', enabled: true }),
     )
 
     async function send(prompt: string, session_id?: string) {

@@ -979,8 +979,10 @@ fn native_agents_import_and_share_type_config_with_per_agent_model_and_effort() 
 fn agents_default_to_rein_skills_and_can_opt_into_native_compatibility() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
+    let platform_manifest = h.0.path().join("skills/rein-platform/SKILL.md");
+    assert!(platform_manifest.is_file());
     for provider in ["codex", "pi"] {
-        h.add_native(provider, provider);
+        h.workflow_agent(provider, provider);
         h.api(
             "PUT",
             &format!("/api/agent-types/{provider}/config-mode"),
@@ -1007,18 +1009,10 @@ fn agents_default_to_rein_skills_and_can_opt_into_native_compatibility() {
             .unwrap();
         }
         let endpoint = format!("/api/agents/{provider}/skills");
-        let memory_manifest = h.0.path().join("skills/rein-memory/SKILL.md");
         let status = h.api("GET", &endpoint, Value::Null);
         assert_eq!(
             status["names"],
-            json!(["rein-memory", "rein-only", "rein-spec"])
-        );
-        assert!(
-            status["entries"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|skill| { skill["name"] == "rein-memory" && skill["enabled"] == false })
+            json!(["rein-only", "rein-platform", "rein-spec"])
         );
         assert_eq!(status["rein_spec_installed"], false);
         let run = h.start(provider, "normal", None);
@@ -1039,7 +1033,7 @@ fn agents_default_to_rein_skills_and_can_opt_into_native_compatibility() {
                 (native.join("SKILL.md"), false),
                 (project.join("SKILL.md"), false),
                 (managed.join("SKILL.md"), true),
-                (memory_manifest.clone(), false),
+                (platform_manifest.clone(), true),
             ] {
                 assert!(
                     selection.iter().any(|skill| std::path::Path::new(
@@ -1061,13 +1055,18 @@ fn agents_default_to_rein_skills_and_can_opt_into_native_compatibility() {
             assert!(args.contains(&json!("--no-skills")));
             assert!(args.contains(&json!(managed.join("SKILL.md").canonicalize().unwrap())));
             assert!(!args.contains(&json!(native.join("SKILL.md").canonicalize().unwrap())));
-            assert!(!args.contains(&json!(memory_manifest.canonicalize().unwrap())));
+            assert!(args.contains(&json!(platform_manifest.canonicalize().unwrap())));
         }
         let mut config: Value =
             serde_json::from_str(&h.ok(&["agent", "inspect", provider])).unwrap();
         assert!(config.get("skill_directories").is_none());
         let agent_endpoint = format!("/api/agents/{provider}");
-        config["disabled_skills"] = json!([memory_manifest]);
+        config["disabled_skills"] = json!([platform_manifest.canonicalize().unwrap()]);
+        config = h.api("PUT", &agent_endpoint, config)["agent"].clone();
+        assert_eq!(
+            config["disabled_skills"],
+            json!([platform_manifest.canonicalize().unwrap()])
+        );
         config["memory"] = json!({"provider": "openviking"});
         config = h.api("PUT", &agent_endpoint, config)["agent"].clone();
         assert!(config.get("disabled_skills").is_none());
@@ -1077,24 +1076,55 @@ fn agents_default_to_rein_skills_and_can_opt_into_native_compatibility() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|skill| { skill["name"] == "rein-memory" && skill["enabled"] == true })
-        );
-        config["memory"] = json!({"provider": "disabled"});
-        config = h.api("PUT", &agent_endpoint, config)["agent"].clone();
-        let status = h.api("GET", &endpoint, Value::Null);
-        assert!(
-            status["entries"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|skill| { skill["name"] == "rein-memory" && skill["enabled"] == false })
+                .any(|skill| { skill["name"] == "rein-platform" && skill["enabled"] == true })
         );
         config["skill_source"] = json!("native");
-        h.api("PUT", &format!("/api/agents/{provider}"), config);
+        config = h.api("PUT", &agent_endpoint, config)["agent"].clone();
+        assert_eq!(
+            h.api("GET", &endpoint, Value::Null)["names"],
+            json!(["native-only", "project-only", "rein-platform"])
+        );
+        let run = h.start(provider, "fixture-platform-memory", None);
+        let enabled = json_agent_reply(&h.wait(&run, &["completed", "failed"]));
+        assert!(
+            enabled["context"]["allowed_actions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("memory.search"))
+        );
+        assert_eq!(enabled["other"]["error"]["code"], "ACCESS_DENIED");
+        let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
+        assert!(
+            trace
+                .lines()
+                .rev()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .any(|line| {
+                    if provider == "codex" {
+                        line["request"]["method"] == "skills/extraRoots/set"
+                            && line["request"]["params"]["extraRoots"]
+                                == json!([platform_manifest
+                                    .parent()
+                                    .unwrap()
+                                    .canonicalize()
+                                    .unwrap()])
+                    } else {
+                        line["startup"]["args"].as_array().is_some_and(|args| {
+                            args.contains(&json!(
+                                platform_manifest.parent().unwrap().canonicalize().unwrap()
+                            ))
+                        })
+                    }
+                })
+        );
+        config["memory"] = json!({"provider": "disabled"});
+        h.api("PUT", &agent_endpoint, config);
         let status = h.api("GET", &endpoint, Value::Null);
         assert_eq!(status["names"], json!(["native-only", "project-only"]));
-        let run = h.start(provider, "normal", None);
-        h.wait(&run, &["completed"]);
+        let run = h.start(provider, "fixture-platform-memory", None);
+        let disabled = json_agent_reply(&h.wait(&run, &["completed", "failed"]));
+        assert_eq!(disabled["context"]["allowed_actions"], json!(["context"]));
+        assert_eq!(disabled["own"]["error"]["code"], "ACCESS_DENIED");
         let trace: Vec<Value> = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl"))
             .unwrap()
             .lines()
@@ -1168,7 +1198,7 @@ fn native_skill_install_requires_consent_preserves_files_and_reports_shared_skil
     );
     assert_eq!(
         h.api("GET", "/api/agents/second/skills", Value::Null)["names"],
-        json!(["rein-memory", "rein-spec"])
+        json!(["rein-platform", "rein-spec"])
     );
     std::fs::write(
         target.join("SKILL.md"),
@@ -3187,4 +3217,111 @@ fn removed_project_knowledge_is_ignored_in_legacy_configs_and_runs() {
     let memory = h.api("GET", "/api/agents/helper/memory", Value::Null);
     assert_eq!(memory["sessions"][0]["run_id"], run_id);
     assert!(memory.get("knowledge").is_none());
+}
+
+fn json_agent_reply(record: &Value) -> Value {
+    assert_eq!(record["run"]["state"], "completed", "{record}");
+    record["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|event| {
+            let event = &event["event"];
+            (event["complete"] == true)
+                .then(|| serde_json::from_str(event["text"].as_str()?).ok())
+                .flatten()
+        })
+        .unwrap_or_else(|| panic!("missing platform receipt: {record}"))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn platform_commands_follow_the_turn_and_restrict_worker_access() {
+    for provider in ["pi", "codex"] {
+        let h = Harness::new();
+        h.ok(&["daemon", "start"]);
+        h.workflow_agent(provider, "coordinator");
+        h.add_native(provider, "target");
+        h.ok(&["agent", "down", "target"]);
+        let work = tempfile::tempdir().unwrap();
+        let requirement = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        for (name, id) in [("Refunds", requirement), ("Admin", other)] {
+            h.api(
+                "POST",
+                "/api/projects",
+                json!({"previous":null,"project":{
+                    "id":Uuid::new_v4(),"name":name,"directories":[work.path()],
+                    "requirements":[{"id":id,"title":name}]
+                }}),
+            );
+        }
+        let file = h.0.path().join("agents/coordinator.json");
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let work_arg = work.path().to_str().unwrap().replace('\'', "'\\''");
+        config["prepare"] = json!(format!(
+            "unset A2ALINKER_TEST_TRACE; export PI_CODING_AGENT_DIR='{work_arg}' CODEX_HOME='{work_arg}' REIN_TEST_OTHER_REQUIREMENT={other} REIN_TEST_CONSOLE={}",
+            h.url()
+        ));
+        std::fs::write(&file, serde_json::to_vec(&config).unwrap()).unwrap();
+        h.api(
+            "POST",
+            "/api/workflow/settings",
+            json!({"system_agent":"coordinator","automatic":false}),
+        );
+        let chat = h.start("coordinator", "fixture-platform-system", None);
+        let system = json_agent_reply(&h.wait(&chat, &["completed", "failed"]));
+        assert_eq!(system["context"]["role"], "system");
+        assert_eq!(system["agent"]["enabled"], true);
+        assert_eq!(system["settings"]["coding_agents"], json!(["coordinator"]));
+
+        let message = h.group_post(requirement, "fixture-platform-queue", Some("coordinator"));
+        let response = h.group_reply(requirement, &message);
+        let group = json_agent_reply(&h.get(&response));
+        assert_eq!(group["context"]["role"], "group_coordinator");
+        assert_eq!(group["context"]["source_message_id"], message["message_id"]);
+        assert_eq!(group["first"], group["retry"]);
+        assert_eq!(group["first"]["task"]["requirement_id"], json!(requirement));
+        assert_eq!(group["conflict"]["error"]["code"], "REQUEST_CONFLICT");
+        assert_eq!(group["other_scope"]["error"]["code"], "ACCESS_DENIED");
+        assert_eq!(group["system"]["error"]["code"], "ACCESS_DENIED");
+        assert_eq!(h.workflow()["tasks"].as_array().unwrap().len(), 2);
+        let task = group["first"]["task"]["id"].as_str().unwrap();
+        h.api(
+            "POST",
+            &format!("/api/tasks/{task}/action"),
+            json!({"action":"start"}),
+        );
+        let workflow = h.wait_workflow(|state| {
+            state["tasks"].as_array().unwrap().iter().any(|row| {
+                row["id"] == task && (row["status"] == "done" || row["error"].is_string())
+            })
+        });
+        let finished = workflow["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == task)
+            .unwrap();
+        assert_eq!(finished["status"], "done", "{finished}");
+        let worker = json_agent_reply(&h.api(
+            "GET",
+            &format!("/api/runs/{}", finished["last_run_id"].as_str().unwrap()),
+            Value::Null,
+        ));
+        assert_eq!(worker["context"]["role"], "coding");
+        assert_eq!(worker["context"]["task_id"], task);
+        assert_eq!(worker["own_tasks"]["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(worker["system"]["error"]["code"], "ACCESS_DENIED");
+        assert_eq!(worker["new_task"]["error"]["code"], "ACCESS_DENIED");
+        assert_eq!(worker["owner_socket"]["error"]["code"], "COMMAND_FAILED");
+        assert_eq!(worker["http_denied"], true);
+        assert_eq!(worker["config_denied"], true);
+        assert_eq!(worker["database_denied"], true);
+        let target: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "target"])).unwrap();
+        assert_eq!(target["enabled"], true);
+        let actual: Value = serde_json::from_str(&h.ok(&["task", "get", task, "--json"])).unwrap();
+        assert_eq!(actual["task"]["result"]["outcome"], "passed");
+    }
 }

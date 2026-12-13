@@ -6,6 +6,7 @@ use rein::{
     daemon_pid, runtime_dir, send_request,
 };
 use std::fs::OpenOptions;
+use std::io::Read;
 use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -15,6 +16,8 @@ use std::time::{Duration, Instant};
 #[derive(Parser)]
 #[command(version, about = "Local agents and Console, powered by reind")]
 struct Cli {
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     command: Commands,
 }
@@ -35,6 +38,65 @@ enum Commands {
         #[command(subcommand)]
         command: MemoryCommand,
     },
+    /// Show the active Rein execution and its permitted actions
+    Context,
+    /// List, create, or inspect tasks
+    Task {
+        #[command(subcommand)]
+        command: TaskCommand,
+    },
+    /// Read or update workflow settings
+    Workflow {
+        #[command(subcommand)]
+        command: WorkflowCommand,
+    },
+}
+#[derive(Subcommand)]
+enum TaskCommand {
+    List {
+        #[arg(long)]
+        requirement: Option<String>,
+    },
+    Get {
+        id: String,
+    },
+    Create {
+        #[arg(long)]
+        requirement: Option<String>,
+        #[arg(long)]
+        title: String,
+        #[arg(long, conflicts_with = "description_stdin")]
+        description: Option<String>,
+        #[arg(long)]
+        description_stdin: bool,
+        #[arg(long, value_enum, default_value = "coding")]
+        role: rein::workflow::Role,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+}
+#[derive(Subcommand)]
+enum WorkflowCommand {
+    Settings {
+        #[command(subcommand)]
+        command: SettingsCommand,
+    },
+}
+#[derive(Subcommand)]
+enum SettingsCommand {
+    Get,
+    Set {
+        #[arg(long, conflicts_with = "clear_coding_agents")]
+        coding_agent: Vec<String>,
+        #[arg(long, conflicts_with = "clear_review_agents")]
+        review_agent: Vec<String>,
+        #[arg(long)]
+        clear_coding_agents: bool,
+        #[arg(long)]
+        clear_review_agents: bool,
+        #[arg(long, action = clap::ArgAction::Set)]
+        automatic: Option<bool>,
+    },
 }
 #[derive(Subcommand)]
 enum MemoryCommand {
@@ -44,8 +106,6 @@ enum MemoryCommand {
         agent: String,
         #[arg(long)]
         query: String,
-        #[arg(long)]
-        json: bool,
     },
 }
 #[derive(Subcommand)]
@@ -89,8 +149,82 @@ enum DaemonCommand {
     Stop,
     Restart,
 }
-fn main() -> Result<()> {
-    let request = match Cli::parse().command {
+fn main() -> std::process::ExitCode {
+    let cli = Cli::parse();
+    let json = cli.json;
+    if let Err(error) = execute(cli) {
+        if json {
+            let code = error
+                .downcast_ref::<rein::CommandError>()
+                .map_or("COMMAND_FAILED", |error| error.code.as_str());
+            eprintln!(
+                "{}",
+                serde_json::json!({"error":{"code":code,"message":format!("{error:#}")}})
+            );
+        } else {
+            eprintln!("Error: {error:#}");
+        }
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+fn execute(cli: Cli) -> Result<()> {
+    let json = cli.json;
+    let request = match cli.command {
+        Commands::Context => Request::Context,
+        Commands::Task { command } => match command {
+            TaskCommand::List { requirement } => Request::TaskList {
+                requirement_id: requirement,
+            },
+            TaskCommand::Get { id } => Request::TaskGet { id },
+            TaskCommand::Create {
+                requirement,
+                title,
+                description,
+                description_stdin,
+                role,
+                request_id,
+            } => {
+                let mut description = description.unwrap_or_default();
+                if description_stdin {
+                    std::io::stdin()
+                        .take(12_001)
+                        .read_to_string(&mut description)?;
+                    if description.len() > 12_000 {
+                        bail!("description too long");
+                    }
+                }
+                Request::TaskCreate {
+                    requirement_id: requirement,
+                    title,
+                    description,
+                    role,
+                    request_id,
+                }
+            }
+        },
+        Commands::Workflow {
+            command: WorkflowCommand::Settings { command },
+        } => match command {
+            SettingsCommand::Get => Request::WorkflowSettings,
+            SettingsCommand::Set {
+                coding_agent,
+                review_agent,
+                clear_coding_agents,
+                clear_review_agents,
+                automatic,
+            } => {
+                let changes = rein::workflow::SettingsPatch {
+                    coding_agents: (!coding_agent.is_empty() || clear_coding_agents)
+                        .then_some(coding_agent),
+                    review_agents: (!review_agent.is_empty() || clear_review_agents)
+                        .then_some(review_agent),
+                    automatic,
+                };
+                Request::SetWorkflowSettings { changes }
+            }
+        },
         Commands::Daemon {
             command: DaemonCommand::Restart,
         } => {
@@ -99,7 +233,7 @@ fn main() -> Result<()> {
         }
         Commands::Daemon { command } => return manage_daemon(command),
         Commands::Memory {
-            command: MemoryCommand::Search { agent, query, json },
+            command: MemoryCommand::Search { agent, query },
         } => {
             let response = send_request(&Request::SearchAgentMemory { name: agent, query })?;
             let Response::AgentMemoryMatches { result } = response else {
@@ -177,6 +311,7 @@ fn main() -> Result<()> {
     };
     let response = send_request(&request)?;
     let output = match response {
+        Response::Data { data } => data,
         Response::LocalAgent { agent } => serde_json::to_value(agent)?,
         Response::LocalAgents { agents } => serde_json::to_value(agents)?,
         Response::AgentRemoved { name } => serde_json::json!({"removed":name}),

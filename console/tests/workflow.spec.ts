@@ -1864,3 +1864,27 @@ test('Chinese Spec titles use ASCII OpenViking sessions for new and historical c
   expect(await ovSession(oldRun)).toBeUndefined()
   expect(await ovSession(newRun)).toMatch(pattern)
 })
+
+test('system Agent is configured independently from the Spec main Agent', async ({
+  page,
+  request,
+}) => {
+  test.skip(process.platform !== 'darwin', 'Rein Agent process isolation currently requires macOS')
+  const before = (await (await request.get('/api/workflow')).json()).settings
+  try {
+    await page.goto('/')
+    await page.getByRole('button', { name: '个人菜单', exact: true }).click()
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click()
+    await page.getByRole('button', { name: 'Agents 编排', exact: true }).click()
+    await page.getByLabel('系统主 Agent', { exact: true }).selectOption('codex')
+    await page.getByRole('button', { name: '保存编排配置', exact: true }).click()
+    await expect
+      .poll(async () => (await (await request.get('/api/workflow')).json()).settings.system_agent)
+      .toBe('codex')
+    await expect(page.getByLabel('主 Agent', { exact: true })).toHaveValue(before.main_agent ?? '')
+  } finally {
+    await request.post('/api/workflow/settings', {
+      data: { ...before, system_agent: before.system_agent ?? null },
+    })
+  }
+})

@@ -7,6 +7,73 @@ import subprocess
 from pathlib import Path
 
 
+def platform_receipt(prompt):
+    def call(*args, env=None):
+        result = subprocess.run(
+            ["rein", *args, "--json"], env=env, capture_output=True, text=True, timeout=10
+        )
+        return json.loads(result.stdout if result.returncode == 0 else result.stderr)
+
+    if prompt == "fixture-platform-memory":
+        from os import environ
+
+        context = call("context")
+        answer = {"context": context, "other": call("memory", "search", "--agent", "another", "--query", "history")}
+        if "memory.search" not in context["allowed_actions"]:
+            answer["own"] = call("memory", "search", "--agent", environ["REIN_AGENT_NAME"], "--query", "history")
+        return answer
+
+    if prompt.endswith("fixture-platform-system"):
+        return {
+            "context": call("context"),
+            "agent": call("agent", "up", "target"),
+            "settings": call("workflow", "settings", "set", "--coding-agent", "coordinator", "--automatic", "false"),
+        }
+    if prompt.endswith("fixture-platform-queue"):
+        first = ("task", "create", "--title", "First repair", "--description", "fixture-platform-work",
+                 "--request-id", "task-1")
+        return {
+            "context": call("context"),
+            "first": call(*first),
+            "retry": call(*first),
+            "second": call("task", "create", "--title", "Second repair", "--request-id", "task-2"),
+            "conflict": call("task", "create", "--title", "Different content", "--request-id", "task-1"),
+            "other_scope": call("task", "list", "--requirement", os.environ["REIN_TEST_OTHER_REQUIREMENT"]),
+            "system": call("workflow", "settings", "get"),
+        }
+    if prompt.startswith("REIN TASK RUNTIME") and "fixture-platform-work" in prompt:
+        from urllib.error import URLError
+        from urllib.request import Request, urlopen
+
+        ambient = {k: v for k, v in os.environ.items() if k != "REIN_RUN_ACCESS"}
+        state = Path(os.environ["REIND_HOME"])
+
+        def denied_file(relative):
+            try:
+                with (state / relative).open("r+b"):
+                    return False
+            except PermissionError:
+                return True
+
+        try:
+            urlopen(Request(os.environ["REIN_TEST_CONSOLE"] + "/api/agents/target/availability",
+                            data=b'{"enabled":false}', headers={"Content-Type": "application/json"}),
+                    timeout=3).close()
+            http_denied = False
+        except URLError:
+            http_denied = True
+        return {
+            "context": call("context"),
+            "own_tasks": call("task", "list"),
+            "system": call("agent", "down", "target"),
+            "new_task": call("task", "create", "--title", "Unexpected", "--request-id", "task-3"),
+            "owner_socket": call("agent", "down", "target", env=ambient),
+            "http_denied": http_denied,
+            "config_denied": denied_file("agents/target.json"),
+            "database_denied": denied_file("reind.sqlite"),
+        }
+
+
 def workflow_artifacts(prompt, cancel):
     if prompt.startswith("REIN SPEC TASK UPDATE\n"):
         update = json.loads(prompt.rsplit("\nTASK_UPDATE_JSON: ", 1)[1])
@@ -230,7 +297,7 @@ source = source.replace('    if prompt == "approval":', question_fixture + '    
 def recall_memory():
     return subprocess.run(
         ["/bin/sh", "-c", 'rein memory search --agent "$REIN_AGENT_NAME" --query "$1" --json',
-         "rein-memory", "代码审查输出偏好"],
+         "rein-platform", "代码审查输出偏好"],
         check=True, capture_output=True, text=True, timeout=25,
     ).stdout.strip()
 
@@ -249,9 +316,13 @@ source = source.replace(
         )
     item = "message-" + str(count)''',
 )
+source = source.replace('    item = "message-" + str(count)', '''    receipt = platform_receipt(prompt)
+    if receipt is not None:
+        text = json.dumps(receipt)
+    item = "message-" + str(count)''', 1)
 source = source.replace('    item = "message-" + str(count)\n',
     '    item = "message-" + str(count)\n    save_fork_turn(prompt, text, item)\n', 1)
 source = source.replace(marker, marker + """    if prompt.startswith("Additional project directories (absolute paths): "):
         _, _, prompt = prompt.partition("\\n\\n")
 """)
-exec(compile(source, str(fixture), "exec"), {"__name__": "__main__", "__file__": str(fixture), "workflow_artifacts": workflow_artifacts, "recall_memory": recall_memory, "Path": Path})
+exec(compile(source, str(fixture), "exec"), {"__name__": "__main__", "__file__": str(fixture), "workflow_artifacts": workflow_artifacts, "recall_memory": recall_memory, "platform_receipt": platform_receipt, "Path": Path})

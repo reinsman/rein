@@ -25,12 +25,21 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_agent: Option<String>,
     pub main_agent: Option<String>,
     pub coding_agents: Vec<String>,
     pub review_agents: Vec<String>,
     pub automatic: bool,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SettingsPatch {
+    pub coding_agents: Option<Vec<String>>,
+    pub review_agents: Option<Vec<String>>,
+    pub automatic: Option<bool>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Coding,
@@ -303,6 +312,9 @@ impl Workflow {
             local,
             state: Arc::new(Mutex::new(state)),
         };
+        workflow
+            .local
+            .set_system_agent(workflow.state.lock().await.settings.system_agent.clone());
         workflow.backfill_chat_contexts().await?;
         workflow.migrate_group_history().await?;
         workflow.backfill_task_message_sessions().await?;
@@ -369,7 +381,25 @@ impl Workflow {
     pub async fn snapshot(&self) -> Snapshot {
         self.state.lock().await.clone()
     }
-    pub async fn settings(&self, settings: Settings) -> Result<()> {
+    pub async fn settings(&self, mut settings: Settings, replace_system_agent: bool) -> Result<()> {
+        let mut state = self.state.lock().await;
+        if !replace_system_agent {
+            settings.system_agent = state.settings.system_agent.clone();
+        }
+        let _run_guard = self
+            .local
+            .lock_system_agent_change(&state.settings, &settings)
+            .await?;
+        self.validate_settings(&settings)?;
+        let mut next = state.clone();
+        next.settings = settings;
+        self.commit(&next).await?;
+        self.local
+            .set_system_agent(next.settings.system_agent.clone());
+        *state = next;
+        Ok(())
+    }
+    fn validate_settings(&self, settings: &Settings) -> Result<()> {
         let agents = self.local.agents.list()?;
         let names: HashSet<_> = agents.iter().map(|a| a.name.as_str()).collect();
         ensure!(
@@ -392,9 +422,36 @@ impl Workflow {
                 .is_none_or(|name| names.contains(name.as_str())),
             "unknown main agent"
         );
+        if let Some(name) = &settings.system_agent {
+            self.local.agents.get(name)?.ensure_native()?;
+        }
+        Ok(())
+    }
+    pub async fn update_settings(
+        &self,
+        changes: SettingsPatch,
+        system_agent: Option<&str>,
+    ) -> Result<Settings> {
         self.edit(|state| {
-            state.settings = settings;
-            Ok(())
+            if let Some(name) = system_agent
+                && state.settings.system_agent.as_deref() != Some(name)
+            {
+                return Err(crate::agent_access::error(
+                    "ACCESS_DENIED",
+                    "system Agent assignment changed",
+                ));
+            }
+            if let Some(agents) = changes.coding_agents {
+                state.settings.coding_agents = agents;
+            }
+            if let Some(agents) = changes.review_agents {
+                state.settings.review_agents = agents;
+            }
+            if let Some(automatic) = changes.automatic {
+                state.settings.automatic = automatic;
+            }
+            self.validate_settings(&state.settings)?;
+            Ok(state.settings.clone())
         })
         .await
     }
@@ -783,10 +840,40 @@ impl Workflow {
         description: String,
         role: Role,
     ) -> Result<QueueTask> {
+        self.create_task_with_receipt(requirement_id, title, description, role, None)
+            .await
+    }
+    pub(crate) async fn create_task_with_receipt(
+        &self,
+        requirement_id: String,
+        title: String,
+        description: String,
+        role: Role,
+        receipt_key: Option<String>,
+    ) -> Result<QueueTask> {
         self.requirement(&requirement_id)?;
         bounded(&title, 240)?;
         ensure!(description.len() <= 12000, "description too long");
-        let mut task = QueueTask::new(
+        let mut guard = self.state.lock().await;
+        let mut tx = self.local.store.pool.begin().await?;
+        let payload = serde_json::to_string(&(&requirement_id, &title, &description, role))?;
+        if let Some(key) = &receipt_key
+            && let Some((before, response)) = sqlx::query_as::<_, (String, String)>(
+                "SELECT payload, response FROM task_creation_receipts WHERE key=?",
+            )
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await?
+        {
+            if before != payload {
+                return Err(crate::agent_access::error(
+                    "REQUEST_CONFLICT",
+                    "request ID was used with different task content",
+                ));
+            }
+            return Ok(serde_json::from_str(&response)?);
+        }
+        let task = QueueTask::new(
             requirement_id,
             None,
             title,
@@ -794,15 +881,25 @@ impl Workflow {
             role,
             Uuid::new_v4().to_string(),
         );
-        task.paused = false;
         let dir = self.task_dir(&task);
         fs::create_dir_all(&dir)?;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        self.edit(|state| {
-            state.tasks.push(task.clone());
-            Ok(task)
-        })
-        .await
+        let mut next = guard.clone();
+        next.tasks.push(task.clone());
+        Self::write_snapshot(&mut tx, &next).await?;
+        if let Some(key) = receipt_key {
+            sqlx::query(
+                "INSERT INTO task_creation_receipts(key, payload, response) VALUES(?, ?, ?)",
+            )
+            .bind(key)
+            .bind(payload)
+            .bind(serde_json::to_string(&task)?)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        *guard = next;
+        Ok(task)
     }
     pub async fn delete_task(&self, id: &str) -> Result<()> {
         // Hold the dispatch lock until deletion is durable, so an idle task cannot start midway.

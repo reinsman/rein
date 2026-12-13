@@ -356,9 +356,7 @@ async fn post_group_chat(
     Path(id): Path<String>,
     Json(body): Json<crate::workflow::GroupPost>,
 ) -> ApiResult {
-    Ok(Json(
-        s.workflow.post_group_chat(&id, body, &s.origin).await?,
-    ))
+    Ok(Json(s.workflow.post_group_chat(&id, body).await?))
 }
 
 #[derive(Deserialize)]
@@ -379,11 +377,14 @@ async fn task_chat(
         .await?;
     Ok(Json(json!({"run":run})))
 }
-async fn workflow_settings(
-    State(s): State<WebState>,
-    Json(settings): Json<crate::workflow::Settings>,
-) -> ApiResult {
-    s.workflow.settings(settings).await?;
+async fn workflow_settings(State(s): State<WebState>, Json(settings): Json<Value>) -> ApiResult {
+    let replace_system_agent = settings.get("system_agent").is_some();
+    s.workflow
+        .settings(
+            serde_json::from_value(settings).map_err(anyhow::Error::from)?,
+            replace_system_agent,
+        )
+        .await?;
     workflow_snapshot(State(s)).await
 }
 #[derive(Deserialize)]

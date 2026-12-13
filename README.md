@@ -84,6 +84,23 @@ prepare 在启动前通过 Bash 设置子进程环境，失败后不启动 Agent
 
 不再提供 `register`、`native`、`login`、`run`、`runs`、`sessions`、`a2a`、顶层 `up/down/ls` 和 `agents` 命令。执行、历史、审批与停止统一从 Console 操作。
 
+### 系统主 Agent 与任务 CLI
+
+在 Console 的「系统设置 → Agents 编排」指定系统主 Agent。系统主 Agent 和 Spec 主 Agent 可以由同一个 Agent 担任。系统主 Agent 在独立私聊中可以按用户指令查询 Agent、上线或下线、调整 Coding 和 Review 的角色池、开关自动领取。在需求群 @ 系统主 Agent 可以安排 Todo 和查看进度。执行 Agent 在任务内可以查看自己负责的任务和提交任务产物。
+
+```sh
+rein context --json
+rein task list --requirement <需求ID> --json
+rein task create --requirement <需求ID> --title '修复退款状态' --json
+rein task get <任务ID> --json
+rein workflow settings get --json
+rein workflow settings set --coding-agent coder --review-agent reviewer --automatic true --json
+```
+
+需求群中的 Agent 通过本轮绑定使用默认需求。它创建任务时传 `--request-id`，同一条群消息或私聊输入中的同一个操作在重试时复用该 ID。重复请求返回原建单回执，内容发生变化时返回冲突。建单回执记录需求和任务 ID。长描述可通过 `--description-stdin` 传入。角色池设置中的 `--coding-agent` 和 `--review-agent` 可重复传入，用于替换对应角色池。自动未开启时可从 Console 手动开始任务。
+
+系统主 Agent 目前通过 macOS 的进程隔离启用。启用后，Rein 启动的原生进程使用按轮授权的 Agent socket，进程隔离限制其直连 Console 端口、控制 socket 和修改 Rein 状态，任务和 Spec 仍能写入该轮允许的产物。切换系统主 Agent 前需结束活动会话。Codex 的原生权限模式仍然生效。配置的本地代理或开发服务若占用 Console 端口，请为 Console 选择不同端口。
+
 ## 文件与历史
 
 默认使用 `~/.reind/`，可通过 `REIND_HOME` 修改，兼容已有 `REIN_HOME` 环境变量。所有命令需使用同一个状态目录。
@@ -130,7 +147,7 @@ rein-spec 在生成需求前先审视问题定义、跨领域搜索经典问题�
 
 右侧文档随对话更新，阶段推进时自动切到对应页签。主 Agent 按 `rein-spec` Skill 理解用户的自然语言确认、拒绝和修改要求，统一维护 Spec 目录内的 `.spec-state.json`；右侧确认按钮也向同一会话发送消息。程序不匹配确认词，只在主 Agent 成功结束本轮后读取文件、校验文档和计划，再同步界面或入队。文件包含 `phase`（`requirements` / `design` / `tasks` / `building`）、`decisions`、`blocking` 和 `context.template`（`feature` / `bugfix`）。任务计划仍需用户同意后才开始构建；Coding / Review 的实际结果继续由执行记录与交接文件校验。旧 `spec-state.json` 在首次加载时保留并迁移，新文件已存在时不覆盖。未保存的右侧草稿需先保存再继续对话。
 
-先在头像菜单 → 设置 → 执行环境中选择主 Agent、Coding Agent 和 Review Agent，并用 `rein agent up <name>` 将 Agent 上线。同一 Agent 可以兼任全部角色，忙碌时不会同时领取任务。执行环境用标签显示技能与角色，主界面侧栏只显示主 Agent、Coding、Review 三种角色标签。开启自动领取后，空闲 Agent 按角色领取待开始任务；关闭后可手动开始。需求群聊支持“添加任务：任务内容”直接创建 Coding 任务。被点名的 Agent 也可按指令通过本机 API 创建任务。直接任务可独立于 Spec。
+先在头像菜单 → 设置 → 执行环境中选择 Spec 主 Agent、Coding Agent 和 Review Agent，并用 `rein agent up <name>` 将 Agent 上线。同一 Agent 可以兼任全部角色，忙碌时不会同时领取任务。开启自动领取后，空闲 Agent 按角色领取待开始任务。关闭后可手动开始。需求群聊支持“添加任务：任务内容”直接创建 Coding 任务。被点名的系统主 Agent 也可以用受本轮权限约束的 CLI 建单。直接任务可独立于 Spec。
 
 每个需求有一条持久化群聊时间线，成员栏列出所有 Agent。输入 `@` 后，从候选列表确认 Agent 会插入高亮提及标签。纯文本 `@名字` 作为普通消息保存。一次消息可以点名多位 Agent。每位被点名的 Agent 续用自己在该需求群里的会话，收到发送前最近 10 条公开群消息与当前指令，回复发布回群聊。历史群聊的公开消息在升级时合并到需求时间线。
 
@@ -194,9 +211,9 @@ npm run test:e2e --prefix console
 
 在 **系统设置 → 记忆 → OpenViking** 中设置远程服务的 API URL、API Key 和相关性阈值。阈值默认为 `0.60`，范围为 `0` 到 `1`，用于聊天右栏和 CLI 的记忆搜索。共享配置保存在 `<REIND_HOME>/memory.json`，其中 `REIND_HOME` 默认为 `~/.reind`。
 
-在 **Agent 设置 → 记忆 → OpenViking 托管** 中填写该 Agent 的记忆基础路径。聊天右栏支持手动搜索，点击碎片区右上角的 **同步记忆** 后可以浏览记忆片段。`reind` 启动时把内置的 `rein-memory` 技能发布到 `<REIND_HOME>/skills/rein-memory/`。使用默认的 Rein 技能来源即可发现它。使用原生技能来源时，可将 `<REIND_HOME>/skills` 加入附加技能目录。
+在 **Agent 设置 → 记忆 → OpenViking 托管** 中填写该 Agent 的记忆基础路径。聊天右栏支持手动搜索，点击碎片区右上角的 **同步记忆** 后可以浏览记忆片段。`reind` 启动时在 `<REIND_HOME>/skills/rein-platform/` 发布统一技能。默认的 Rein 技能来源可以发现它。使用原生技能来源的 Agent 接入记忆后，Rein 也会为该 Agent 提供统一技能。
 
-接入 OpenViking 时，Rein 为该 Agent 启用已发现的 `rein-memory` 技能。关闭记忆时，该技能随之停用。Agent 在任务需要旧偏好、历史决策或之前的工作记录时自行搜索。Rein 将用户消息原样发送，旧的 `inject_on_new_chat` 配置在升级后忽略。CLI 通过本地 socket 读取目标 Agent 的 OpenViking 配置，返回最多三条达标摘要以及来源和分数。手动调用时显式填写 Agent 名称，Skill 调用时使用 Rein 提供的 `REIN_AGENT_NAME`。
+接入 OpenViking 后，`rein context --json` 会为该 Agent 显示 `memory.search`。关闭记忆后，该动作从本轮能力列表中移除。Agent 在任务需要旧偏好、历史决策或之前的工作记录时自行搜索。Rein 将用户消息原样发送，旧的 `inject_on_new_chat` 配置在升级后忽略。CLI 通过本地 socket 读取目标 Agent 的 OpenViking 配置，返回最多三条达标摘要以及来源和分数。手动调用时显式填写 Agent 名称，Skill 调用时使用 Rein 提供的 `REIN_AGENT_NAME`。
 
 Codex 使用工作区写入沙箱时，本地 socket 连接可能需要按该 Agent 的审批策略授权。
 

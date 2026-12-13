@@ -500,27 +500,17 @@ export function AgentSettings({
                           </p>
                         )}
                         {skills?.entries?.map((skill) => {
-                          const isMemorySkill = skill.name === 'rein-memory'
-                          const requiresMemory = isMemorySkill && !openViking
-                          const enablesOnSave = isMemorySkill && enablingMemory
+                          const enablesOnSave = skill.name === 'rein-platform' && enablingMemory
                           const disabledPaths = value.disabled_skills ?? []
-                          const enabled =
-                            !requiresMemory &&
-                            (enablesOnSave || !disabledPaths.includes(skill.path))
+                          const enabled = enablesOnSave || !disabledPaths.includes(skill.path)
                           return (
-                            <Row
-                              key={skill.path}
-                              label={skill.name}
-                              description={
-                                requiresMemory ? `${skill.path} · 接入记忆后可用` : skill.path
-                              }
-                            >
+                            <Row key={skill.path} label={skill.name} description={skill.path}>
                               <ButtonBase
                                 role="switch"
                                 aria-label={`启用技能 ${skill.name}`}
                                 aria-checked={enabled}
                                 className="setting-switch"
-                                disabled={saving || requiresMemory || enablesOnSave}
+                                disabled={saving || enablesOnSave}
                                 onClick={() =>
                                   update({
                                     disabled_skills: enabled
@@ -632,7 +622,7 @@ export function AgentSettings({
                 {openViking && (
                   <Row
                     label="OV 基础路径"
-                    description="默认使用此 Agent 的 peer 目录。启用 rein-memory 技能后，可按需搜索。"
+                    description="默认使用此 Agent 的 peer 目录。rein-platform 技能会按需搜索。"
                   >
                     <TextField
                       className="agent-memory-path"

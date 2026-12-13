@@ -56,7 +56,7 @@ impl Workflow {
                     directory: Some(directory),
                     project,
                     memory_prompt,
-                    ..Default::default()
+                    ..self.task_run_context(task)
                 },
             )
             .await
@@ -316,7 +316,7 @@ impl Workflow {
                                     RunContext {
                                         directory: Some(cwd),
                                         project: Some(project),
-                                        ..Default::default()
+                                        ..self.task_run_context(t)
                                     },
                                 )
                                 .await
@@ -391,6 +391,21 @@ impl Workflow {
         };
         let stem = format!("task-{}-a{}-{role}", task.id, task.attempt);
         (format!("{stem}-handoff.md"), format!("{stem}-result.json"))
+    }
+    fn task_run_context(&self, task: &QueueTask) -> RunContext {
+        let (handoff, result) = Self::artifact_names(task);
+        let dir = self.task_dir(task);
+        RunContext {
+            role: match task.role {
+                Role::Coding => crate::agent_access::RunRole::Coding,
+                Role::Review => crate::agent_access::RunRole::Review,
+            },
+            requirement_id: Some(task.requirement_id.clone()),
+            spec_id: task.spec_id.clone(),
+            task_id: Some(task.id.clone()),
+            artifact_paths: vec![dir.join(handoff), dir.join(result)],
+            ..Default::default()
+        }
     }
     fn read_task_result(&self, task: &QueueTask) -> Result<(TaskResult, String)> {
         let (handoff, result) = Self::artifact_names(task);

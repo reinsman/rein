@@ -271,6 +271,10 @@ impl Workflow {
                     RunContext {
                         directory: Some(directory),
                         project: Some(project),
+                        role: crate::agent_access::RunRole::Spec,
+                        requirement_id: Some(spec.requirement_id.clone()),
+                        spec_id: Some(spec.id.clone()),
+                        artifact_paths: vec![self.spec_dir(&spec)],
                         ..Default::default()
                     },
                 )

@@ -387,6 +387,8 @@ impl Workflow {
                     project: Some(project),
                     memory_prompt: Some(prompt),
                     chat_context: Some(chat_context),
+                    role: crate::agent_access::RunRole::Spec,
+                    artifact_paths: vec![self.spec_dir(spec)],
                     ..Default::default()
                 },
             )

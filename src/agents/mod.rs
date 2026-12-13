@@ -185,17 +185,16 @@ impl AgentConfig {
                 .skill_directories
                 .insert(0, directory.join("skills"));
         }
-        let memory_enabled = self.memory_enabled();
-        let discover_skills = !memory_enabled
-            || (self.provider == AgentType::Pi
-                && (options.only_explicit_skills || !self.disabled_skills.is_empty()));
-        let discovered = if discover_skills {
-            skills::discover(self, directory)?
-        } else {
-            Vec::new()
-        };
-        let memory_blocked =
-            |skill: &skills::SkillEntry| !memory_enabled && skill.name == skills::REIN_MEMORY_NAME;
+        if self.skill_source == SkillSource::Native && self.memory_enabled() {
+            let root = skills::platform_skill_directory(directory).canonicalize()?;
+            if !options
+                .skill_directories
+                .iter()
+                .any(|path| path.canonicalize().is_ok_and(|path| root.starts_with(path)))
+            {
+                options.skill_directories.push(root);
+            }
+        }
         match self.provider {
             AgentType::Codex => {
                 for root in &mut options.skill_directories {
@@ -211,12 +210,6 @@ impl AgentConfig {
                     .disabled_skills
                     .iter()
                     .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()))
-                    .chain(
-                        discovered
-                            .iter()
-                            .filter(|skill| memory_blocked(skill))
-                            .map(|skill| skill.path.clone()),
-                    )
                     .collect();
                 let entries = disabled
                     .iter()
@@ -238,13 +231,10 @@ impl AgentConfig {
                 if let Some(effort) = &self.reasoning_effort {
                     options.args.extend(["--thinking".into(), effort.clone()]);
                 }
-                if options.only_explicit_skills
-                    || !self.disabled_skills.is_empty()
-                    || discovered.iter().any(memory_blocked)
-                {
+                if options.only_explicit_skills || !self.disabled_skills.is_empty() {
                     options.args.push("--no-skills".into());
                     options.skill_directories.clear();
-                    for skill in discovered {
+                    for skill in skills::discover(self, directory)? {
                         if skill.enabled {
                             options
                                 .args
@@ -327,7 +317,7 @@ impl AgentFiles {
         if config.memory_enabled() && !previous.memory_enabled() {
             config
                 .disabled_skills
-                .retain(|path| !skills::is_memory_manifest(path));
+                .retain(|path| !skills::is_platform_manifest(path));
         }
         if config.personalization.is_none() {
             config.personalization = previous.personalization;

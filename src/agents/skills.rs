@@ -13,8 +13,8 @@ pub const REIN_SPEC: &str = include_str!("../../skills/rein-spec/SKILL.md");
 pub const FEATURE_DESIGN: &str =
     include_str!("../../skills/rein-spec/references/design-feature.md");
 pub const BUGFIX_DESIGN: &str = include_str!("../../skills/rein-spec/references/design-bugfix.md");
-const REIN_MEMORY: &str = include_str!("../../skills/rein-memory/SKILL.md");
-pub(super) const REIN_MEMORY_NAME: &str = "rein-memory";
+const REIN_PLATFORM: &str = include_str!("../../skills/rein-platform/SKILL.md");
+const REIN_PLATFORM_NAME: &str = "rein-platform";
 
 #[derive(Debug, Serialize)]
 pub struct SkillStatus {
@@ -40,7 +40,7 @@ pub fn prepare_source(directory: &Path) -> Result<()> {
         root.clone(),
         source.clone(),
         source.join("references"),
-        root.join("rein-memory"),
+        root.join(REIN_PLATFORM_NAME),
     ] {
         fs::create_dir_all(&dir)?;
         let metadata = fs::symlink_metadata(&dir)?;
@@ -53,7 +53,7 @@ pub fn prepare_source(directory: &Path) -> Result<()> {
         ("rein-spec/references/design-feature.md", FEATURE_DESIGN),
         ("rein-spec/references/design-bugfix.md", BUGFIX_DESIGN),
         ("rein-spec/SKILL.md", REIN_SPEC),
-        ("rein-memory/SKILL.md", REIN_MEMORY),
+        ("rein-platform/SKILL.md", REIN_PLATFORM),
     ] {
         let path = root.join(name);
         if !path.try_exists()? {
@@ -61,6 +61,14 @@ pub fn prepare_source(directory: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn platform_skill(directory: &Path) -> PathBuf {
+    platform_skill_directory(directory).join("SKILL.md")
+}
+
+pub(super) fn platform_skill_directory(directory: &Path) -> PathBuf {
+    directory.join("skills").join(REIN_PLATFORM_NAME)
 }
 
 #[cfg(test)]
@@ -192,8 +200,8 @@ fn skill_name(path: &Path) -> Result<Option<String>> {
     Ok(None)
 }
 
-pub(super) fn is_memory_manifest(path: &Path) -> bool {
-    skill_name(path).ok().flatten().as_deref() == Some(REIN_MEMORY_NAME)
+pub(super) fn is_platform_manifest(path: &Path) -> bool {
+    skill_name(path).ok().flatten().as_deref() == Some(REIN_PLATFORM_NAME)
 }
 
 fn home() -> Result<PathBuf> {
@@ -267,6 +275,9 @@ pub fn discover(config: &AgentConfig, directory: &Path) -> Result<Vec<SkillEntry
     } else {
         roots(config)?
     };
+    if config.skill_source == SkillSource::Native && config.memory_enabled() {
+        directories.push(platform_skill_directory(directory));
+    }
     directories.extend(config.skill_directories.clone());
     if config.skill_source == SkillSource::Native
         && let Some(workspace) = &config.directory
@@ -289,8 +300,7 @@ pub fn discover(config: &AgentConfig, directory: &Path) -> Result<Vec<SkillEntry
     Ok(entries
         .into_iter()
         .map(|(path, name)| SkillEntry {
-            enabled: !disabled.contains(&path)
-                && (name != REIN_MEMORY_NAME || config.memory_enabled()),
+            enabled: !disabled.contains(&path),
             name,
             path,
         })

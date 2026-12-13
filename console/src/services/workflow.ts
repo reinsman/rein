@@ -4,6 +4,7 @@ import type { ChatContext, RunUpdate } from './localService'
 export type QueueRole = 'coding' | 'review'
 export type SpecKind = 'feature' | 'bugfix'
 export interface WorkflowSettings {
+  system_agent?: string | null
   main_agent: string | null
   coding_agents: string[]
   review_agents: string[]

@@ -99,3 +99,9 @@ CREATE TABLE IF NOT EXISTS group_ov_sessions (
 CREATE TABLE IF NOT EXISTS group_migrations (
     name TEXT PRIMARY KEY NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS task_creation_receipts (
+    key TEXT PRIMARY KEY NOT NULL,
+    payload TEXT NOT NULL,
+    response TEXT NOT NULL
+);

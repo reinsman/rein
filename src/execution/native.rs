@@ -82,6 +82,10 @@ struct ControlState {
 pub struct NativeControl(Arc<Mutex<ControlState>>);
 
 impl NativeControl {
+    pub(crate) fn accepts_agent_calls(&self) -> bool {
+        let state = self.0.lock().unwrap();
+        !state.finished && !state.cancel.is_cancelled()
+    }
     pub async fn instruct(&self, command: &pb::ControlCommand) -> Result<pb::CommandAck> {
         let control_command::Payload::Instruction(instruction) =
             command.payload.as_ref().context("missing instruction")?

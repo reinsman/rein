@@ -8,6 +8,7 @@ pub(crate) use history::SessionOwner;
 mod memory_recording;
 
 use crate::{
+    agent_access::{AgentContext, RunRole},
     agents::{
         AgentConfig, AgentFiles, AgentType, Permissions,
         memory::{self, MemoryConfig, MemoryEntry},
@@ -38,6 +39,8 @@ struct Active {
     agent: String,
     control: NativeControl,
     task: Option<JoinHandle<()>>,
+    token: String,
+    context: AgentContext,
 }
 #[derive(Clone)]
 pub struct LocalRuntime {
@@ -50,6 +53,8 @@ pub struct LocalRuntime {
     memory_operations: Arc<Mutex<()>>,
     memory_uploads: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
     stopping: Arc<AtomicBool>,
+    system_agent: Arc<std::sync::RwLock<Option<String>>>,
+    console_address: Arc<std::sync::OnceLock<std::net::SocketAddr>>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct RunRecord {
@@ -100,6 +105,13 @@ pub(crate) struct RunContext {
     pub memory_prompt: Option<String>,
     pub chat_context: Option<ChatContext>,
     pub group_requirement_id: Option<String>,
+    pub user_chat: bool,
+    pub source_message_id: Option<String>,
+    pub requirement_id: Option<String>,
+    pub spec_id: Option<String>,
+    pub task_id: Option<String>,
+    pub role: RunRole,
+    pub artifact_paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,6 +189,8 @@ impl LocalRuntime {
             memory_operations: Default::default(),
             memory_uploads: Default::default(),
             stopping: Default::default(),
+            system_agent: Default::default(),
+            console_address: Default::default(),
         };
         for provider in [AgentType::Codex, AgentType::Pi] {
             if let Err(error) = runtime.agents.initialize_type_config_mode(provider) {
@@ -278,7 +292,23 @@ impl LocalRuntime {
         self.agents.save_default_permissions(provider, permissions)
     }
     pub async fn set_enabled(&self, name: &str, enabled: bool) -> Result<AgentConfig> {
+        self.set_enabled_for(name, enabled, None).await
+    }
+    pub(crate) async fn set_enabled_for(
+        &self,
+        name: &str,
+        enabled: bool,
+        actor: Option<&str>,
+    ) -> Result<AgentConfig> {
         let _guard = self.operations.lock().await;
+        if let Some(actor) = actor
+            && self.system_agent().as_deref() != Some(actor)
+        {
+            return Err(crate::agent_access::error(
+                "ACCESS_DENIED",
+                "system Agent assignment changed",
+            ));
+        }
         if !enabled {
             self.ensure_idle(name).await?;
         }
@@ -291,6 +321,10 @@ impl LocalRuntime {
     }
     pub async fn remove_agent(&self, name: &str) -> Result<()> {
         let _guard = self.operations.lock().await;
+        ensure!(
+            self.system_agent().as_deref() != Some(name),
+            "remove the system Agent assignment in Console first"
+        );
         self.ensure_idle(name).await?;
         self.agents.remove(name)
     }
@@ -500,8 +534,53 @@ impl LocalRuntime {
         prompt: String,
         request_id: String,
     ) -> Result<LocalRun> {
-        self.start_in_directory(agent_id, session_id, prompt, request_id, None)
+        self.start_with_context(
+            agent_id,
+            session_id,
+            prompt.clone(),
+            request_id,
+            RunContext {
+                user_chat: true,
+                memory_prompt: Some(prompt),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+    pub(crate) fn set_console_address(&self, address: std::net::SocketAddr) {
+        let _ = self.console_address.set(address);
+    }
+    pub(crate) fn set_system_agent(&self, name: Option<String>) {
+        *self.system_agent.write().unwrap() = name;
+    }
+    pub(crate) fn system_agent(&self) -> Option<String> {
+        self.system_agent.read().unwrap().clone()
+    }
+    pub(crate) async fn lock_system_agent_change<'a>(
+        &'a self,
+        current: &crate::workflow::Settings,
+        next: &crate::workflow::Settings,
+    ) -> Result<Option<tokio::sync::MutexGuard<'a, ()>>> {
+        if current.system_agent == next.system_agent {
+            return Ok(None);
+        }
+        if next.system_agent.is_some() {
+            crate::agent_isolation::available()?;
+        }
+        let guard = self.operations.lock().await;
+        ensure!(
+            self.active.lock().await.is_empty(),
+            "finish active Agent turns before changing the system Agent"
+        );
+        Ok(Some(guard))
+    }
+    pub(crate) async fn agent_context(&self, token: &str) -> Option<AgentContext> {
+        self.active
+            .lock()
             .await
+            .values()
+            .find(|active| active.token == token && active.control.accepts_agent_calls())
+            .map(|active| active.context.clone())
     }
     pub async fn start_in_directory(
         &self,
@@ -776,6 +855,44 @@ impl LocalRuntime {
             run_id: run.run_id.clone(),
             attempt_id: run.attempt_id.clone(),
         };
+        let system_agent = self.system_agent();
+        let is_system_agent = system_agent.as_ref() == Some(&agent_id);
+        let role = if context.user_chat && is_system_agent && !is_fork {
+            RunRole::System
+        } else if context.group_requirement_id.is_some() && is_system_agent {
+            RunRole::GroupCoordinator
+        } else {
+            context.role
+        };
+        let agent_context = AgentContext {
+            role,
+            agent_id: agent_id.clone(),
+            run_id: run.run_id.clone(),
+            project_id: project.map(|project| project.id.clone()),
+            requirement_id: context
+                .group_requirement_id
+                .clone()
+                .or_else(|| context.requirement_id.clone())
+                .or_else(|| {
+                    context
+                        .chat_context
+                        .as_ref()
+                        .map(|chat| chat.requirement_id.clone())
+                }),
+            spec_id: context.spec_id.clone().or_else(|| {
+                context
+                    .chat_context
+                    .as_ref()
+                    .and_then(|chat| chat.spec_id.clone())
+            }),
+            task_id: context.task_id.clone(),
+            source_message_id: context
+                .source_message_id
+                .clone()
+                .or_else(|| context.user_chat.then(|| request_id.clone())),
+            memory_enabled: config.memory_enabled(),
+        };
+        let token = Uuid::new_v4().to_string();
         let mut additional_directories = Vec::new();
         let mut writable_directories = Vec::new();
         if config.permissions.is_none() {
@@ -797,12 +914,16 @@ impl LocalRuntime {
             .agent
             .env
             .insert("REIN_AGENT_NAME".into(), config.name.clone());
-        if matches!(config.memory, Some(MemoryConfig::Openviking { .. })) {
+        {
             let runtime = self.directory.canonicalize()?;
             options.agent.env.insert(
                 "REIND_HOME".into(),
                 runtime.to_str().context("REIND_HOME must be UTF-8")?.into(),
             );
+            options
+                .agent
+                .env
+                .insert(crate::AGENT_TOKEN.into(), token.clone());
             let executable = std::env::current_exe()?;
             if let Some(bin) = executable.parent().filter(|bin| bin.join("rein").is_file()) {
                 let path = std::env::var_os("PATH").unwrap_or_default();
@@ -857,6 +978,17 @@ impl LocalRuntime {
                         .clone_from(&additional_directories);
                 }
             }
+        }
+        if system_agent.is_some() {
+            crate::agent_isolation::restrict(
+                &self.directory,
+                *self
+                    .console_address
+                    .get()
+                    .context("Console address unavailable")?,
+                &context.artifact_paths,
+                &mut options,
+            )?;
         }
         let mut backend = NativeBackend::new(options);
         backend.restore_native_id(native_id);
@@ -936,6 +1068,19 @@ impl LocalRuntime {
             _ => None,
         };
         let mut prompt = prompt;
+        let skill = crate::agents::skills::platform_skill(&self.directory);
+        let skill_path = skill.canonicalize().unwrap_or(skill);
+        if matches!(role, RunRole::System | RunRole::GroupCoordinator)
+            && !config
+                .disabled_skills
+                .iter()
+                .any(|path| path.canonicalize().as_ref().unwrap_or(path) == &skill_path)
+        {
+            prompt = format!(
+                "Rein execution role: {role:?}. Read the rein-platform skill at {:?} for user-requested Rein operations. Use the scoped rein CLI and report its actual receipt.\n\n{prompt}",
+                skill_path
+            );
+        }
         if !additional_directories.is_empty() {
             prompt = format!(
                 "Additional project directories (absolute paths): {}\n\n{prompt}",
@@ -960,6 +1105,8 @@ impl LocalRuntime {
                 agent: agent_id,
                 control: control.clone(),
                 task: None,
+                token,
+                context: agent_context,
             },
         );
         let runtime = self.clone();
