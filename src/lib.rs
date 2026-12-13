@@ -53,6 +53,22 @@ pub enum Request {
         query: String,
     },
     Context,
+    ProjectList,
+    ProjectGet {
+        id: String,
+    },
+    RequirementList {
+        project_id: Option<String>,
+    },
+    RequirementGet {
+        id: String,
+    },
+    SpecList {
+        requirement_id: Option<String>,
+    },
+    SpecGet {
+        id: String,
+    },
     TaskList {
         requirement_id: Option<String>,
     },

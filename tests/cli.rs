@@ -1850,14 +1850,16 @@ fn spec_edits_preserve_execution_standards_and_document_confirmation_versions() 
         &format!("/api/specs/{id}/action"),
         json!({"action":"complete"}),
     );
-    h.wait_workflow(|state| {
-        state["messages"]
+    let pending = h.workflow();
+    assert_eq!(pending["pending_spec_plan_ids"], json!([id]));
+    assert!(
+        pending["messages"]
             .as_array()
             .unwrap()
             .iter()
             .filter(|message| message["kind"] == "completed")
-            .all(|message| message["update_done"] == true)
-    });
+            .all(|message| message["update_done"] == false)
+    );
     for name in ["design.md", "tasks.md"] {
         let previous = std::fs::read_to_string(directory.join(name)).unwrap();
         h.api(
@@ -1936,6 +1938,181 @@ fn spec_edits_preserve_execution_standards_and_document_confirmation_versions() 
     assert_eq!(
         h.api("GET", &artifact("tasks.md"), Value::Null)["confirmed"],
         false
+    );
+}
+
+#[test]
+fn applying_a_spec_revision_preserves_runs_and_reconciles_pending_tasks() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("codex", "coder");
+    h.api(
+        "POST",
+        "/api/workflow/settings",
+        json!({"main_agent":"coder","coding_agents":["coder"],"automatic":false}),
+    );
+    let (id, dir) = planned_spec(&h);
+    let artifact = format!("/api/artifacts/{id}/tasks.md");
+    let submit = format!("/api/specs/{id}/tasks");
+    let changes = format!("/api/specs/{id}/plan-changes");
+    let initial = std::fs::read_to_string(dir.join("tasks.md")).unwrap()
+        + "- [ ] T-04 Obsolete task\n  Acceptance: AC-02\n";
+    h.api("POST", &artifact, json!({"content":initial}));
+    h.set_spec_phase(&id, "building");
+    let snapshot = h.wait_workflow(|state| !state["tasks"].as_array().unwrap().is_empty());
+    let first = snapshot["tasks"][0]["id"].as_str().unwrap().to_string();
+    let revision = snapshot["specs"][0]["execution_revision"].as_str().unwrap();
+    let second = h.api("POST", &submit, json!({"plan_id":"T-02"}))["task"]["id"].clone();
+    let obsolete = h.api("POST", &submit, json!({"plan_id":"T-04"}))["task"]["id"].clone();
+    std::fs::write(dir.join("require-approval"), "").unwrap();
+    h.api(
+        "POST",
+        &format!("/api/tasks/{first}/action"),
+        json!({"action":"start"}),
+    );
+    let waiting =
+        h.wait_workflow(|state| state["tasks"][0]["execution_state"] == "waiting_approval");
+    let run_id = waiting["tasks"][0]["run_id"].as_str().unwrap();
+    let record = h.api("GET", &format!("/api/runs/{run_id}"), Value::Null);
+    assert!(
+        record["prompt"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("revisions/{revision}/tasks.md"))
+    );
+    let interaction = record["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["event"]["type"] == "interaction")
+        .unwrap();
+    let draft = "- [ ] T-01 Updated first\n  Acceptance: AC-01\n- [ ] T-02 Updated second\n  Acceptance: AC-02\n- [ ] T-03 New task\n  Acceptance: AC-02\n";
+    h.api(
+        "POST",
+        &artifact,
+        json!({"content":draft,"previous":initial}),
+    );
+    let preview = h.api("GET", &changes, Value::Null);
+    assert_eq!(preview["running"], json!(["First coding task"]));
+    assert_eq!(preview["tasks"].as_array().unwrap().len(), 4);
+    assert_eq!(h.workflow()["tasks"][0]["title"], "First coding task");
+    let revised = draft.replace("New task", "New task after review");
+    h.api(
+        "POST",
+        &artifact,
+        json!({"content":revised,"previous":draft}),
+    );
+    assert_eq!(
+        h.http("POST", &changes, json!({"token":preview["token"]}))
+            .0,
+        400
+    );
+    let preview = h.api("GET", &changes, Value::Null);
+    let applied = h.api(
+        "POST",
+        &changes,
+        json!({"token":preview["token"],"stop_running":false}),
+    );
+    let applied_tasks = applied["tasks"].as_array().unwrap();
+    assert_eq!(applied_tasks[0]["id"], first);
+    assert_eq!(applied_tasks[0]["status"], "running");
+    assert_eq!(applied_tasks[0]["superseded"], true);
+    assert_eq!(applied_tasks[0]["paused"], false);
+    assert_eq!(
+        applied_tasks
+            .iter()
+            .find(|task| task["id"] == second)
+            .unwrap()["title"],
+        "Updated second"
+    );
+    assert_eq!(
+        applied_tasks
+            .iter()
+            .find(|task| task["id"] == obsolete)
+            .unwrap()["superseded"],
+        true
+    );
+    assert!(h.api("GET", &changes, Value::Null).is_null());
+    std::fs::remove_file(dir.join("require-approval")).unwrap();
+    h.api(
+        "POST",
+        &format!("/api/runs/{run_id}/reply"),
+        json!({
+            "attempt_id":record["run"]["attempt_id"],
+            "interaction_id":interaction["event"]["interaction_id"],
+            "command_id":Uuid::new_v4(),"response":{"decision":"accept"}
+        }),
+    );
+    let resumed = h.wait_workflow(|state| {
+        state["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["title"] == "Updated first" && task["superseded"] == false)
+    });
+    let old = resumed["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["id"] == first)
+        .unwrap();
+    assert_eq!(old["status"], "done");
+    assert_eq!(old["result"]["outcome"], "passed");
+    assert_eq!(old["last_run_id"], run_id);
+    assert!(
+        std::fs::read_to_string(dir.join("revisions").join(revision).join("tasks.md"))
+            .unwrap()
+            .contains("First coding task")
+    );
+    let replacement = resumed["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["title"] == "Updated first")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    std::fs::write(dir.join("require-approval"), "").unwrap();
+    h.api(
+        "POST",
+        &format!("/api/tasks/{replacement}/action"),
+        json!({"action":"start"}),
+    );
+    h.wait_workflow(|state| {
+        state["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["id"] == replacement && task["execution_state"] == "waiting_approval")
+    });
+    let previous = std::fs::read_to_string(dir.join("tasks.md")).unwrap();
+    h.api(
+        "POST",
+        &artifact,
+        json!({"previous":previous,"content":previous.replace("Updated first","Final first")}),
+    );
+    let preview = h.api("GET", &changes, Value::Null);
+    let stopped = h.api(
+        "POST",
+        &changes,
+        json!({"token":preview["token"],"stop_running":true}),
+    );
+    assert!(stopped["tasks"].as_array().unwrap().iter().any(|task| {
+        task["id"] == replacement && task["superseded"] == true && task["paused"] == true
+    }));
+    let latest = h.wait_workflow(|state| {
+        state["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["title"] == "Final first" && task["superseded"] == false)
+    });
+    assert!(
+        latest["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| { task["id"] == replacement && task["execution_state"] == "cancelled" })
     );
 }
 
@@ -2668,6 +2845,45 @@ fn projects_are_files_conflicting_edits_are_rejected_and_origins_are_checked() {
         h.api("GET", "/api/projects", Value::Null)["projects"][0],
         changed
     );
+    let query = |args: &[&str]| serde_json::from_str::<Value>(&h.ok(args)).unwrap();
+    let project_id = id.to_string();
+    let requirement = &changed["requirements"][0];
+    let requirement_id = requirement["id"].as_str().unwrap();
+    let project_entry = json!({"id":id,"name":"changed"});
+    assert_eq!(
+        query(&["project", "list", "--json"])["projects"],
+        json!([project_entry])
+    );
+    assert_eq!(
+        query(&["project", "get", &project_id, "--json"])["project"],
+        changed
+    );
+    assert_eq!(
+        query(&["requirement", "list", "--project", &project_id, "--json"])["requirements"],
+        json!([{"id":requirement_id,"title":"需求","project_id":id,"project_name":"changed"}])
+    );
+    assert_eq!(
+        query(&["requirement", "get", requirement_id, "--json"]),
+        json!({"requirement":requirement,"project":project_entry})
+    );
+    let spec = h.api(
+        "POST",
+        "/api/specs",
+        json!({"requirement_id":requirement_id,"title":"交付方案","description":"验收范围"}),
+    )["spec"]
+        .clone();
+    let spec_id = spec["id"].as_str().unwrap();
+    let specs = query(&["spec", "list", "--requirement", requirement_id, "--json"]);
+    assert_eq!(specs["specs"].as_array().unwrap().len(), 1);
+    assert_eq!(specs["specs"][0]["id"], spec["id"]);
+    let detail = query(&["spec", "get", spec_id, "--json"]);
+    assert_eq!(detail["spec"]["description"], "验收范围");
+    assert_eq!(detail["spec"]["phase"], "requirements");
+    assert_eq!(detail["spec"]["ready_for_next_phase"], false);
+    let missing = h.run(&["requirement", "get", "unknown", "--json"]);
+    assert!(!missing.status.success());
+    let error: Value = serde_json::from_slice(&missing.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "NOT_FOUND");
     let url = h.url();
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let client = reqwest::Client::new();
@@ -3245,23 +3461,56 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
         h.add_native(provider, "target");
         h.ok(&["agent", "down", "target"]);
         let work = tempfile::tempdir().unwrap();
+        let project = Uuid::new_v4();
+        let other_project = Uuid::new_v4();
         let requirement = Uuid::new_v4();
         let other = Uuid::new_v4();
-        for (name, id) in [("Refunds", requirement), ("Admin", other)] {
+        let sibling = Uuid::new_v4();
+        for (name, id, requirements) in [
+            (
+                "Refunds",
+                project,
+                vec![
+                    json!({"id":requirement,"title":"Refunds"}),
+                    json!({"id":sibling,"title":"Refund history"}),
+                ],
+            ),
+            (
+                "Admin",
+                other_project,
+                vec![json!({"id":other,"title":"Admin"})],
+            ),
+        ] {
             h.api(
                 "POST",
                 "/api/projects",
                 json!({"previous":null,"project":{
-                    "id":Uuid::new_v4(),"name":name,"directories":[work.path()],
-                    "requirements":[{"id":id,"title":name}]
+                    "id":id,"name":name,"directories":[work.path()],
+                    "requirements":requirements
                 }}),
             );
         }
+        let own_spec = h.api(
+            "POST",
+            "/api/specs",
+            json!({"requirement_id":requirement,"title":"Refund Spec","description":"Refund plan"}),
+        )["spec"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let other_spec = h.api(
+            "POST",
+            "/api/specs",
+            json!({"requirement_id":sibling,"title":"History Spec","description":"History plan"}),
+        )["spec"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let file = h.0.path().join("agents/coordinator.json");
         let mut config: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         let work_arg = work.path().to_str().unwrap().replace('\'', "'\\''");
         config["prepare"] = json!(format!(
-            "unset A2ALINKER_TEST_TRACE; export PI_CODING_AGENT_DIR='{work_arg}' CODEX_HOME='{work_arg}' REIN_TEST_OTHER_REQUIREMENT={other} REIN_TEST_CONSOLE={}",
+            "unset A2ALINKER_TEST_TRACE; export PI_CODING_AGENT_DIR='{work_arg}' CODEX_HOME='{work_arg}' REIN_TEST_OTHER_REQUIREMENT={other} REIN_TEST_OTHER_PROJECT={other_project} REIN_TEST_SIBLING_REQUIREMENT={sibling} REIN_TEST_OWN_SPEC={own_spec} REIN_TEST_OTHER_SPEC={other_spec} REIN_TEST_CONSOLE={}",
             h.url()
         ));
         std::fs::write(&file, serde_json::to_vec(&config).unwrap()).unwrap();
@@ -3273,6 +3522,15 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
         let chat = h.start("coordinator", "fixture-platform-system", None);
         let system = json_agent_reply(&h.wait(&chat, &["completed", "failed"]));
         assert_eq!(system["context"]["role"], "system");
+        assert_eq!(system["projects"]["projects"].as_array().unwrap().len(), 2);
+        assert_eq!(system["specs"]["specs"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            system["requirements"]["requirements"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
         assert_eq!(system["agent"]["enabled"], true);
         assert_eq!(system["settings"]["coding_agents"], json!(["coordinator"]));
 
@@ -3281,6 +3539,29 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
         let group = json_agent_reply(&h.get(&response));
         assert_eq!(group["context"]["role"], "group_coordinator");
         assert_eq!(group["context"]["source_message_id"], message["message_id"]);
+        assert_eq!(
+            group["projects"]["projects"],
+            json!([{"id":project,"name":"Refunds"}])
+        );
+        assert_eq!(
+            group["project"]["project"]["requirements"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            group["requirements"]["requirements"],
+            json!([{
+                "id":requirement,"title":"Refunds","project_id":project,"project_name":"Refunds"
+            }])
+        );
+        assert_eq!(group["other_project"]["error"]["code"], "NOT_FOUND");
+        assert_eq!(group["sibling"]["error"]["code"], "NOT_FOUND");
+        assert_eq!(group["specs"]["specs"].as_array().unwrap().len(), 1);
+        assert_eq!(group["specs"]["specs"][0]["id"], own_spec);
+        assert_eq!(group["spec"]["spec"]["phase"], "requirements");
+        assert_eq!(group["other_spec"]["error"]["code"], "NOT_FOUND");
         assert_eq!(group["first"], group["retry"]);
         assert_eq!(group["first"]["task"]["requirement_id"], json!(requirement));
         assert_eq!(group["conflict"]["error"]["code"], "REQUEST_CONFLICT");
@@ -3312,6 +3593,9 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
         ));
         assert_eq!(worker["context"]["role"], "coding");
         assert_eq!(worker["context"]["task_id"], task);
+        assert_eq!(worker["requirements"], group["requirements"]);
+        assert_eq!(worker["sibling"]["error"]["code"], "NOT_FOUND");
+        assert_eq!(worker["specs"]["error"]["code"], "ACCESS_DENIED");
         assert_eq!(worker["own_tasks"]["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(worker["system"]["error"]["code"], "ACCESS_DENIED");
         assert_eq!(worker["new_task"]["error"]["code"], "ACCESS_DENIED");

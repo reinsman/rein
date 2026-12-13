@@ -31,6 +31,21 @@ pub enum NextDocument {
 }
 
 impl Workflow {
+    pub(super) fn record_plan_application(&self, spec: &Spec) -> Result<()> {
+        let path = self.spec_dir(spec).join(".spec-state.json");
+        let mut progress: PlanningState = serde_json::from_str(&read_text(&path)?)?;
+        if let Some(approvals) = &spec.document_approvals {
+            for (name, revision) in approvals {
+                progress.decisions.push(json!({
+                    "document":name, "revision":revision,"decision":"approved",
+                    "message":"用户确认应用计划变更"
+                }));
+            }
+        }
+        progress.phase = Phase::Building;
+        progress.blocking = None;
+        crate::agents::write_json(&path, &progress)
+    }
     pub(crate) fn ready_for_next_phase(&self, spec: &Spec) -> bool {
         let document = match spec.phase {
             Phase::Requirements => "requirements.md",

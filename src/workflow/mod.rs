@@ -3,6 +3,7 @@ mod chat_sessions;
 mod group_chat;
 pub(crate) use group_chat::GroupPost;
 mod markdown;
+mod plan_changes;
 mod spec_chat;
 pub use spec_chat::PlanningOptions;
 mod spec_runtime;
@@ -65,13 +66,13 @@ pub enum SpecKind {
     Feature,
     Bugfix,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Criterion {
     pub id: String,
     pub text: String,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanTask {
     pub id: String,
@@ -81,7 +82,7 @@ pub struct PlanTask {
     #[serde(default)]
     pub acceptance_ids: Vec<String>,
 }
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Plan {
     pub criteria: Vec<Criterion>,
@@ -105,6 +106,8 @@ pub struct Spec {
     pub plan: Plan,
     #[serde(default)]
     pub document_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_revision: Option<String>,
     #[serde(default)]
     pub document_approvals: Option<HashMap<String, String>>,
     #[serde(default)]
@@ -146,6 +149,8 @@ pub struct QueueTask {
     pub description: String,
     pub role: Role,
     pub status: TaskStatus,
+    #[serde(default)]
+    pub superseded: bool,
     pub plan_id: Option<String>,
     pub criterion_id: Option<String>,
     pub round: u32,
@@ -181,6 +186,7 @@ impl QueueTask {
             description,
             role,
             status: TaskStatus::Todo,
+            superseded: false,
             plan_id: None,
             criterion_id: None,
             round: spec.map_or(0, |s| s.round),
@@ -467,7 +473,9 @@ impl Workflow {
                 .find(|r| r.id == id)
                 .map(|r| (project, r))
         });
-        let (project, requirement) = matches.next().context("requirement not found")?;
+        let (project, requirement) = matches
+            .next()
+            .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "requirement not found"))?;
         ensure!(
             matches.next().is_none(),
             "requirement id is ambiguous across projects"
@@ -504,6 +512,7 @@ impl Workflow {
             agent_id: None,
             plan: Plan::default(),
             document_revision: None,
+            execution_revision: None,
             document_approvals: Some(HashMap::new()),
             document_run_id: None,
             error: None,
@@ -650,6 +659,7 @@ impl Workflow {
     fn enqueue_spec_task(state: &mut Snapshot, spec: &Spec, plan_id: &str) -> Result<QueueTask> {
         if let Some(task) = state.tasks.iter().find(|task| {
             task.spec_id.as_deref() == Some(&spec.id)
+                && !task.superseded
                 && task.role == Role::Coding
                 && task.plan_id.as_deref() == Some(plan_id)
         }) {
@@ -732,19 +742,7 @@ impl Workflow {
                     spec.phase == Phase::Tasks,
                     "construction already started; use resume"
                 );
-                let (plan, revision) = self.load_documents(spec)?;
-                ensure!(
-                    !plan.tasks.is_empty() && !plan.criteria.is_empty(),
-                    "plan requires tasks and acceptance criteria"
-                );
-                bounded(
-                    &read_text(&self.spec_dir(spec).join("tasks.md"))?,
-                    128 * 1024,
-                )?;
-                spec.plan = plan;
-                spec.document_revision = Some(revision);
-                let tasks = read_text(&self.spec_dir(spec).join("tasks.md"))?;
-                self.approve_document(spec, "tasks.md", &tasks);
+                self.capture_initial_plan(spec)?;
                 spec.phase = Phase::Building;
                 spec.paused = false;
             }
@@ -779,6 +777,7 @@ impl Workflow {
                 spec.error = None;
                 for t in state.tasks.iter_mut().filter(|t| {
                     t.spec_id.as_deref() == Some(id)
+                        && !t.superseded
                         && t.status != TaskStatus::Done
                         && t.error.is_none()
                 }) {
@@ -957,6 +956,7 @@ impl Workflow {
                 .context("task not found")?;
             match action {
                 "start" => {
+                    ensure!(!t.superseded, "task was superseded by a newer Spec plan");
                     ensure!(t.status != TaskStatus::Done, "task already completed");
                     t.paused = false;
                     t.manual = true;

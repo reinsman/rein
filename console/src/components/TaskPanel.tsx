@@ -63,7 +63,9 @@ export function TaskPanel({
   const [taskMenu, setTaskMenu] = useState<{ el: HTMLElement; task: Task } | null>(null)
   const tasks = tasksInScope(data, scope).filter(
     (t) =>
-      filter === 'all' || (filter === 'waiting' ? t.execution === 'waiting' : t.agentId === filter),
+      (!t.queue?.superseded || t.status === 'running') &&
+      (filter === 'all' ||
+        (filter === 'waiting' ? t.execution === 'waiting' : t.agentId === filter)),
   )
   return (
     <section className="task-panel" aria-label="任务栏">

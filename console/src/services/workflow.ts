@@ -60,6 +60,7 @@ export interface QueueTask {
   description: string
   role: QueueRole
   status: 'todo' | 'running' | 'done'
+  superseded?: boolean
   plan_id: string | null
   criterion_id: string | null
   round: number
@@ -87,11 +88,28 @@ export interface WorkflowSnapshot {
   execution_states?: Record<string, string[]>
   execution_runs?: Record<string, { id: string; state: string; interaction_id?: string | null }[]>
   ready_spec_ids?: string[]
+  pending_spec_plan_ids?: string[]
   settings: WorkflowSettings
   specs: Spec[]
   tasks: QueueTask[]
   conversations: Conversation[]
   messages?: TaskMessage[]
+}
+export interface SpecPlanChange {
+  token: string
+  documents: string[]
+  tasks: {
+    id: string
+    title: string
+    kind: 'added' | 'updated' | 'removed'
+    status: QueueTask['status'] | null
+    followup: boolean
+    before: PlanTask | null
+    after: PlanTask | null
+  }[]
+  running: string[]
+  order_changed: boolean
+  criteria: { id: string; before: string | null; after: string | null }[]
 }
 export interface TaskMessage {
   id: string
@@ -212,6 +230,12 @@ export const workflowService = {
       body: JSON.stringify({ action }),
     }),
   plan: (id: string) => request<Spec['plan']>(`/api/specs/${id}/plan`),
+  planChanges: (id: string) => request<SpecPlanChange | null>(`/api/specs/${id}/plan-changes`),
+  applyPlanChanges: (id: string, token: string, stop_running: boolean) =>
+    request<WorkflowSnapshot>(`/api/specs/${id}/plan-changes`, {
+      method: 'POST',
+      body: JSON.stringify({ token, stop_running }),
+    }),
   submitTask: (id: string, plan_id: string) =>
     request(`/api/specs/${id}/tasks`, { method: 'POST', body: JSON.stringify({ plan_id }) }),
   retryTaskUpdate: (id: string) => request(`/api/task-messages/${id}/retry`, { method: 'POST' }),

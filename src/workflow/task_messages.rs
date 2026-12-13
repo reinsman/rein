@@ -19,7 +19,7 @@ impl TaskMessage {
                 .unwrap_or_default()
                 .as_millis() as u64,
             handoff: task.handoffs.last().map(|handoff| handoff.file.clone()),
-            update_request_id: (kind == "completed" && task.spec_id.is_some())
+            update_request_id: (kind == "completed" && task.spec_id.is_some() && !task.superseded)
                 .then(|| Uuid::new_v4().to_string()),
             update_done: false,
             update_error: None,
@@ -139,8 +139,21 @@ impl Workflow {
     pub(super) async fn update_task_documents(&self) -> Result<()> {
         let mut guard = self.state.lock().await;
         let mut state = guard.clone();
+        let pending: HashSet<_> = state
+            .specs
+            .iter()
+            .filter(|spec| spec.execution_revision.is_some() && self.has_plan_changes(spec))
+            .map(|spec| &spec.id)
+            .collect();
         let Some(index) = state.messages.iter().position(|message| {
-            state.tasks.iter().any(|task| task.id == message.task_id)
+            state
+                .tasks
+                .iter()
+                .any(|task| task.id == message.task_id && !task.superseded)
+                && message
+                    .spec_id
+                    .as_ref()
+                    .is_none_or(|id| !pending.contains(id))
                 && message.update_request_id.is_some()
                 && !message.update_done
                 && message.update_error.is_none()
@@ -219,6 +232,7 @@ impl Workflow {
                         .iter()
                         .find(|task| {
                             task.spec_id.as_deref() == Some(&spec.id)
+                                && !task.superseded
                                 && task.plan_id.as_deref() == Some(&item.id)
                                 && task.role == Role::Coding
                         })
@@ -242,6 +256,7 @@ impl Workflow {
                             .iter()
                             .find(|task| {
                                 task.spec_id.as_deref() == Some(&spec.id)
+                                    && !task.superseded
                                     && task.criterion_id.as_deref() == Some(&criterion.id)
                                     && task.round == spec.round
                                     && task.role == Role::Review

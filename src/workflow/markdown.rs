@@ -112,6 +112,76 @@ pub(super) fn artifact_revision(name: &str, content: &str) -> String {
     }
 }
 
+pub(super) fn requirement_scope(text: &str) -> Vec<&str> {
+    let mut fence = None;
+    let mut acceptance = None;
+    let mut scope = Vec::new();
+    for line in text.lines() {
+        if outside_fence(line, &mut fence)
+            && let Some((level, title)) = heading(line)
+        {
+            if title.to_ascii_lowercase().contains("acceptance criteria")
+                || title.starts_with("验收标准")
+            {
+                acceptance = Some(level);
+                continue;
+            }
+            if acceptance.is_some_and(|section| level <= section) {
+                acceptance = None;
+            }
+        }
+        if acceptance.is_none() && !line.trim().is_empty() {
+            scope.push(line.trim_end());
+        }
+    }
+    scope
+}
+
+pub(super) fn project_plan_progress(
+    tasks: &str,
+    done: &std::collections::HashSet<String>,
+) -> String {
+    let mut fence = None;
+    let mut verification = false;
+    let mut ordinal = 0;
+    let mut result = String::with_capacity(tasks.len());
+    for original in tasks.split_inclusive('\n') {
+        let line = original.trim_end_matches(['\r', '\n']);
+        let outside = outside_fence(line, &mut fence);
+        if outside
+            && let Some((level, title)) = heading(line)
+            && level <= 2
+        {
+            verification = level == 2 && title == "Verification Results";
+        }
+        if outside
+            && let Some(item) = checklist(line)
+            && let Some(index) = line.find('[')
+        {
+            ordinal += 1;
+            let (id, _) = label(item, "T-", format!("T-{ordinal:02}"));
+            result.push_str(&original[..index + 1]);
+            result.push(if done.contains(&id) { 'x' } else { ' ' });
+            result.push_str(&original[index + 2..]);
+        } else if !(outside
+            && verification
+            && line
+                .trim_start()
+                .strip_prefix("- AC-")
+                .and_then(|entry| entry.split_once(": "))
+                .is_some_and(|(_, outcome)| {
+                    matches!(
+                        outcome.split_whitespace().next(),
+                        Some("passed" | "failed" | "pending")
+                    )
+                }))
+        {
+            result.push_str(original);
+        }
+    }
+    result
+}
+
 pub(super) fn requirements(text: &str) -> Result<Vec<Criterion>> {
     let mut criteria: Vec<Criterion> = vec![];
     let mut section = None;

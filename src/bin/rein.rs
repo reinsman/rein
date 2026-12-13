@@ -40,6 +40,21 @@ enum Commands {
     },
     /// Show the active Rein execution and its permitted actions
     Context,
+    /// Find or inspect Rein projects
+    Project {
+        #[command(subcommand)]
+        command: ProjectCommand,
+    },
+    /// Find or inspect requirements within projects
+    Requirement {
+        #[command(subcommand)]
+        command: RequirementCommand,
+    },
+    /// List and inspect Specs
+    Spec {
+        #[command(subcommand)]
+        command: SpecCommand,
+    },
     /// List, create, or inspect tasks
     Task {
         #[command(subcommand)]
@@ -50,6 +65,35 @@ enum Commands {
         #[command(subcommand)]
         command: WorkflowCommand,
     },
+}
+#[derive(Subcommand)]
+enum ProjectCommand {
+    /// List visible projects
+    List,
+    /// Show project details and visible requirements
+    Get { id: String },
+}
+#[derive(Subcommand)]
+enum RequirementCommand {
+    /// List visible requirements, optionally by project
+    List {
+        /// Filter by project ID
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Show requirement details and its project
+    Get { id: String },
+}
+#[derive(Subcommand)]
+enum SpecCommand {
+    /// List visible Specs, optionally by requirement
+    List {
+        /// Filter by requirement ID
+        #[arg(long)]
+        requirement: Option<String>,
+    },
+    /// Show a Spec's phase, status and recorded plan
+    Get { id: String },
 }
 #[derive(Subcommand)]
 enum TaskCommand {
@@ -173,6 +217,22 @@ fn execute(cli: Cli) -> Result<()> {
     let json = cli.json;
     let request = match cli.command {
         Commands::Context => Request::Context,
+        Commands::Project { command } => match command {
+            ProjectCommand::List => Request::ProjectList,
+            ProjectCommand::Get { id } => Request::ProjectGet { id },
+        },
+        Commands::Requirement { command } => match command {
+            RequirementCommand::List { project } => Request::RequirementList {
+                project_id: project,
+            },
+            RequirementCommand::Get { id } => Request::RequirementGet { id },
+        },
+        Commands::Spec { command } => match command {
+            SpecCommand::List { requirement } => Request::SpecList {
+                requirement_id: requirement,
+            },
+            SpecCommand::Get { id } => Request::SpecGet { id },
+        },
         Commands::Task { command } => match command {
             TaskCommand::List { requirement } => Request::TaskList {
                 requirement_id: requirement,

@@ -164,22 +164,33 @@ impl Workflow {
 
     fn advance_spec(&self, state: &mut Snapshot, spec: &Spec) -> Result<()> {
         let spec_index = state.specs.iter().position(|s| s.id == spec.id).unwrap();
+        if state.tasks.iter().any(|task| {
+            task.spec_id.as_ref() == Some(&spec.id)
+                && task.superseded
+                && task.status == TaskStatus::Running
+        }) {
+            return Ok(());
+        }
         let coding: Vec<_> = state
             .tasks
             .iter()
-            .filter(|t| t.spec_id.as_ref() == Some(&spec.id) && t.role == Role::Coding)
+            .filter(|t| {
+                !t.superseded && t.spec_id.as_ref() == Some(&spec.id) && t.role == Role::Coding
+            })
             .collect();
         match spec.phase {
             Phase::Building => {
-                if coding.iter().any(|t| t.status != TaskStatus::Done) {
+                if coding.iter().any(|t| {
+                    t.status == TaskStatus::Running
+                        || (t.plan_id.is_none() && t.status != TaskStatus::Done)
+                }) {
                     return Ok(());
                 }
-                if let Some(plan) = spec
-                    .plan
-                    .tasks
-                    .iter()
-                    .find(|p| !coding.iter().any(|t| t.plan_id.as_ref() == Some(&p.id)))
-                {
+                if let Some(plan) = spec.plan.tasks.iter().find(|p| {
+                    !coding
+                        .iter()
+                        .any(|t| t.plan_id.as_ref() == Some(&p.id) && t.status == TaskStatus::Done)
+                }) {
                     let plan_id = plan.id.clone();
                     Self::enqueue_spec_task(state, spec, &plan_id)?;
                 } else {
@@ -198,6 +209,7 @@ impl Workflow {
                     .iter()
                     .filter(|t| {
                         t.spec_id.as_ref() == Some(&spec.id)
+                            && !t.superseded
                             && t.role == Role::Review
                             && t.round == spec.round
                     })

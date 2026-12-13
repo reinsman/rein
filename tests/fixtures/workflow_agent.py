@@ -26,14 +26,26 @@ def platform_receipt(prompt):
     if prompt.endswith("fixture-platform-system"):
         return {
             "context": call("context"),
+            "projects": call("project", "list"),
+            "requirements": call("requirement", "list"),
+            "specs": call("spec", "list"),
             "agent": call("agent", "up", "target"),
             "settings": call("workflow", "settings", "set", "--coding-agent", "coordinator", "--automatic", "false"),
         }
     if prompt.endswith("fixture-platform-queue"):
         first = ("task", "create", "--title", "First repair", "--description", "fixture-platform-work",
                  "--request-id", "task-1")
+        context = call("context")
         return {
-            "context": call("context"),
+            "context": context,
+            "projects": call("project", "list"),
+            "project": call("project", "get", context["project_id"]),
+            "requirements": call("requirement", "list"),
+            "other_project": call("requirement", "list", "--project", os.environ["REIN_TEST_OTHER_PROJECT"]),
+            "sibling": call("requirement", "get", os.environ["REIN_TEST_SIBLING_REQUIREMENT"]),
+            "specs": call("spec", "list"),
+            "spec": call("spec", "get", os.environ["REIN_TEST_OWN_SPEC"]),
+            "other_spec": call("spec", "get", os.environ["REIN_TEST_OTHER_SPEC"]),
             "first": call(*first),
             "retry": call(*first),
             "second": call("task", "create", "--title", "Second repair", "--request-id", "task-2"),
@@ -64,6 +76,9 @@ def platform_receipt(prompt):
             http_denied = True
         return {
             "context": call("context"),
+            "requirements": call("requirement", "list"),
+            "sibling": call("requirement", "get", os.environ["REIN_TEST_SIBLING_REQUIREMENT"]),
+            "specs": call("spec", "list"),
             "own_tasks": call("task", "list"),
             "system": call("agent", "down", "target"),
             "new_task": call("task", "create", "--title", "Unexpected", "--request-id", "task-3"),

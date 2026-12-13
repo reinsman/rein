@@ -27,7 +27,9 @@ The response contains `hits` with `path`, `text`, and `score`. Use relevant exce
 
 ## Create and track tasks
 
-- Use `rein task list --json` in a requirement conversation. Supply `--requirement ID` from a private chat with access to a requirement outside the turn. Ask for the intended requirement if the user did not establish it.
+- Use `rein project list --json` to find project IDs and `rein requirement list --project PROJECT_ID --json` to match requirement titles to IDs. Use `rein project get PROJECT_ID --json` and `rein requirement get REQUIREMENT_ID --json` for details. If multiple results fit the user's request, ask which one they mean.
+- Use `rein spec list --requirement REQUIREMENT_ID --json` to find Specs for a requirement and `rein spec get SPEC_ID --json` to inspect the phase and recorded plan. In a requirement conversation, `rein spec list --json` uses the current scope.
+- Use `rein task list --json` in a requirement conversation. In a system Agent private chat, supply the matching `--requirement ID`.
 - Reuse an existing task that already covers the request. Create tasks only when the current user asks to add or arrange work. Include the implementation objective and expected result. Pass a stable request ID for each intended task, for example `task-1` and `task-2` for distinct tasks from the same group message. Keep the original ID and payload on uncertain delivery. A conflict means the ID already identifies a different payload. Check the existing task before deciding what to do.
 - Create with a bounded stdin description. Pass the title as a single argument and use role `review` only for a review task.
 

@@ -7,6 +7,7 @@ import {
   planningConfirmations,
   workflowService,
   type Spec,
+  type SpecPlanChange,
 } from '../services/workflow'
 import { reinService } from '../services/reinService'
 import { preferencesService } from '../services/preferences'
@@ -64,6 +65,8 @@ export function SpecPanel({
     files.map(() => ({ generated: false, confirmed: false })),
   )
   const [transition, setTransition] = useState<{ action: string; name: string } | null>(null)
+  const [planChange, setPlanChange] = useState<SpecPlanChange | null>(null)
+  const [planError, setPlanError] = useState('')
   const pendingReview = useRef<{ name: string; id: string } | null>(null)
   const [reviewRun, setReviewRun] = useState<{ id?: string } | null>(null)
   const reviewFailed = useRef(false)
@@ -136,7 +139,9 @@ export function SpecPanel({
       ? 'stopped'
       : 'current'
   const editable = tab < 3 && (!planning || tab <= phaseTab(phase))
-  const queue = data.workflow?.tasks.filter((task) => task.spec_id === spec.id) ?? []
+  const queue =
+    data.workflow?.tasks.filter((task) => task.spec_id === spec.id && !task.superseded) ?? []
+  const pendingPlan = data.workflow?.pending_spec_plan_ids?.includes(spec.id)
   const coding = queue.filter((task) => task.role === 'coding')
   const reviews = queue.filter((task) => task.role === 'review' && task.round === spec.round)
   useEffect(() => {
@@ -323,6 +328,35 @@ export function SpecPanel({
     setViewSelection(undefined)
     setSelection({ phase: phase, tab: next })
   }
+  async function previewPlanChange() {
+    setSaving(true)
+    setPlanError('')
+    try {
+      const change = await workflowService.planChanges(spec.id)
+      setPlanChange(change)
+      if (!change) await reinService.refreshWorkflow()
+    } catch (failure) {
+      setPlanError(failure instanceof Error ? failure.message : '无法预览计划变更')
+    } finally {
+      setSaving(false)
+    }
+  }
+  async function applyPlanChange(stopRunning: boolean) {
+    if (!planChange) return
+    setSaving(true)
+    setPlanError('')
+    try {
+      await workflowService.applyPlanChanges(spec.id, planChange.token, stopRunning)
+      setPlanChange(null)
+      setProgress(undefined)
+      await reinService.refreshWorkflow()
+      notify('已应用计划变更')
+    } catch (failure) {
+      setPlanError(failure instanceof Error ? failure.message : '无法应用计划变更')
+    } finally {
+      setSaving(false)
+    }
+  }
   const primary: Partial<Record<Spec['phase'], [string, string]>> = {
     requirements: ['approve_requirements', '确认需求，继续设计'],
     design: ['approve_design', '确认设计，拆分任务'],
@@ -355,6 +389,23 @@ export function SpecPanel({
         </span>
         <Action label="Spec 工作流配置" icon="settings" onClick={onSettings} />
       </header>
+      {pendingPlan && (
+        <Alert
+          severity="info"
+          action={
+            <Button
+              size="small"
+              disabled={saving || dirty}
+              onClick={() => void previewPlanChange()}
+            >
+              预览计划变更
+            </Button>
+          }
+        >
+          计划变更待应用
+        </Alert>
+      )}
+      {planError && !planChange && <Alert severity="error">{planError}</Alert>}
       <div className="spec-stage-tabs" role="tablist" aria-label="Spec 阶段">
         {['需求', '设计', '任务', '验证'].map((label, index) => {
           const current = phase !== 'complete' && index === phaseTab(phase)
@@ -651,7 +702,7 @@ export function SpecPanel({
               {spec.paused ? '继续自动执行' : '暂停流程'}
             </Button>
           )}
-          {next && (
+          {next && !(pendingPlan && next[0] === 'build') && (
             <Button
               variant="contained"
               disabled={saving || dirty || agentRunning || (planning && !awaitingReview)}
@@ -667,6 +718,80 @@ export function SpecPanel({
           )}
         </div>
       </footer>
+      <Dialog
+        open={!!planChange}
+        onClose={() => !saving && setPlanChange(null)}
+        fullWidth
+        maxWidth="sm"
+      >
+        <DialogTitle>应用 Spec 计划变更</DialogTitle>
+        <DialogContent>
+          {!!planChange?.documents.length && <p>修改的文档 {planChange.documents.join('、')}</p>}
+          {planChange?.order_changed && <p>任务顺序已调整。</p>}
+          {!!planChange?.tasks.length && (
+            <ul>
+              {planChange.tasks.map((task) => (
+                <li key={task.id}>
+                  {{ added: '新增', updated: '更新', removed: '撤出' }[task.kind]} {task.id}{' '}
+                  {task.title}
+                  {task.followup ? ' · 已有执行记录，将安排后续任务' : ''}
+                  {task.before && task.after && task.before.title !== task.after.title && (
+                    <div className="muted">原任务名称 {task.before.title}</div>
+                  )}
+                  {task.before?.description !== task.after?.description && (
+                    <details>
+                      <summary>任务说明</summary>
+                      {task.before?.description && <p>原说明 {task.before.description}</p>}
+                      {task.after?.description && <p>新说明 {task.after.description}</p>}
+                    </details>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {!!planChange?.criteria.length && (
+            <details>
+              <summary>验收标准变更</summary>
+              <ul>
+                {planChange.criteria.map((criterion) => (
+                  <li key={criterion.id}>
+                    {criterion.id}
+                    {criterion.before && <div className="muted">原标准 {criterion.before}</div>}
+                    {criterion.after ? <div>新标准 {criterion.after}</div> : <div>移除该标准</div>}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          <p>已有执行和验收记录会保留。更新后的计划需要重新提交验收。</p>
+          {!!planChange?.running.length && (
+            <p>受影响的运行中任务 {planChange.running.join('、')}</p>
+          )}
+          {planError && <Alert severity="error">{planError}</Alert>}
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={saving} onClick={() => setPlanChange(null)}>
+            取消
+          </Button>
+          {planError && (
+            <Button disabled={saving} onClick={() => void previewPlanChange()}>
+              重新预览
+            </Button>
+          )}
+          {!!planChange?.running.length && (
+            <Button disabled={saving || agentRunning} onClick={() => void applyPlanChange(true)}>
+              停止受影响任务并应用
+            </Button>
+          )}
+          <Button
+            variant="contained"
+            disabled={saving || agentRunning}
+            onClick={() => void applyPlanChange(false)}
+          >
+            {planChange?.running.length ? '应用并等待当前执行结束' : '确认并应用'}
+          </Button>
+        </DialogActions>
+      </Dialog>
       <Dialog
         open={!!transition}
         onClose={() => !saving && setTransition(null)}

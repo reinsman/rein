@@ -234,8 +234,39 @@ impl Workflow {
             let recovering =
                 t.status == TaskStatus::Running && t.run_id.is_none() && t.request_id.is_some();
             if !recovering {
-                if t.status != TaskStatus::Todo || t.paused || t.error.is_some() {
+                if t.status != TaskStatus::Todo || t.paused || t.error.is_some() || t.superseded {
                     continue;
+                }
+                if let Some(spec_id) = &t.spec_id {
+                    if next.tasks.iter().any(|task| {
+                        task.spec_id.as_ref() == Some(spec_id)
+                            && task.superseded
+                            && task.status == TaskStatus::Running
+                    }) {
+                        continue;
+                    }
+                    if !t.manual
+                        && let Some(id) = &t.plan_id
+                        && let Some(spec) = next
+                            .specs
+                            .iter()
+                            .find(|spec| &spec.id == spec_id && spec.phase == Phase::Building)
+                        && spec
+                            .plan
+                            .tasks
+                            .iter()
+                            .take_while(|item| &item.id != id)
+                            .any(|item| {
+                                !next.tasks.iter().any(|task| {
+                                    task.spec_id.as_ref() == Some(spec_id)
+                                        && !task.superseded
+                                        && task.plan_id.as_ref() == Some(&item.id)
+                                        && task.status == TaskStatus::Done
+                                })
+                            })
+                    {
+                        continue;
+                    }
                 }
                 if !t.manual
                     && (!next.settings.automatic
@@ -443,8 +474,9 @@ impl Workflow {
                     "Spec documents differ from the approved execution snapshot; review the changed definitions before running"
                 );
             }
+            let documents = self.verified_execution_document_dir(spec)?;
             artifact_parent(&dir.join("task-index.json"))?;
-            crate::agents::write_json(&dir.join("task-index.json"),&state.tasks.iter().filter(|t|t.spec_id==task.spec_id && t.role==Role::Coding).map(|t|serde_json::json!({"id":t.id,"plan_id":t.plan_id,"title":t.title,"handoffs":t.handoffs})).collect::<Vec<_>>())?;
+            crate::agents::write_json(&dir.join("task-index.json"),&state.tasks.iter().filter(|t|!t.superseded && t.spec_id==task.spec_id && t.role==Role::Coding).map(|t|serde_json::json!({"id":t.id,"plan_id":t.plan_id,"title":t.title,"handoffs":t.handoffs})).collect::<Vec<_>>())?;
             let item = spec
                 .plan
                 .tasks
@@ -453,12 +485,13 @@ impl Workflow {
                 .map(|index| format!("This is checklist item {}, counting non-empty checklist items from top to bottom and skipping fenced code blocks.", index + 1))
                 .unwrap_or_else(|| format!("This is only acceptance criterion or repair task {}.", task.criterion_id.as_deref().unwrap_or(&task.id)));
             format!(
-                "SINGLE TASK from spec '{}'. Work ONLY on this task from {}.\n{} Exact task/criterion: {}.\nRead these files first in {}: requirements.md (Acceptance Criteria), design.md, tasks.md and task-index.json. The task index lists coding task UUIDs and handoffs for responsibility analysis. These documents may contain newer manual edits; the saved TITLE and DESCRIPTION below plus this execution snapshot define this job's scope. Do not reinterpret the job from newer document content.\nEXECUTION_SNAPSHOT: {}",
+                "SINGLE TASK from spec '{}'. Work ONLY on this task from {}.\n{} Exact task/criterion: {}.\nRead requirements.md (Acceptance Criteria), design.md, and tasks.md in {}. The task index at {} lists coding task UUIDs and handoffs for responsibility analysis. The saved TITLE and DESCRIPTION below plus this execution snapshot define this job's scope.\nEXECUTION_SNAPSHOT: {}",
                 spec.title,
-                dir.join("tasks.md").display(),
+                documents.join("tasks.md").display(),
                 item,
                 task.title,
-                dir.display(),
+                documents.display(),
+                dir.join("task-index.json").display(),
                 serde_json::json!({"task":{"plan_id":task.plan_id,"criterion_id":task.criterion_id,"title":task.title,"description":task.description},"criteria":if task.role == Role::Review { vec![Criterion {id:task.criterion_id.clone().unwrap_or_default(),text:task.description.clone()}] } else { spec.plan.criteria.iter().filter(|criterion| task.criterion_id.as_ref() == Some(&criterion.id) || spec.plan.tasks.iter().any(|item| Some(&item.id) == task.plan_id.as_ref() && item.acceptance_ids.contains(&criterion.id))).cloned().collect() }})
             )
         } else {

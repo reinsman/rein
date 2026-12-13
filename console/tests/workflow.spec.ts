@@ -483,6 +483,33 @@ test('Spec build and verification use the shared queue and real handoff artifact
   })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
   expect(errors).toEqual([])
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const tasksUrl = `/api/artifacts/${spec.id}/tasks.md`
+  const { content: previous } = await (await request.get(tasksUrl)).json()
+  const addition = '- [ ] T-03 补充目录校验\n  Acceptance: AC-01\n\n'
+  const content = previous.includes('## Verification Results')
+    ? previous.replace('## Verification Results', addition + '## Verification Results')
+    : previous + '\n' + addition
+  expect((await request.post(tasksUrl, { data: { content, previous } })).ok()).toBeTruthy()
+  const preview = page.getByRole('button', { name: '预览计划变更' })
+  await expect(preview).toBeVisible()
+  await preview.click()
+  const dialog = page.getByRole('dialog', { name: '应用 Spec 计划变更' })
+  await expect(dialog).toContainText('新增 T-03 补充目录校验')
+  await page.screenshot({
+    path: 'test-results/spec-plan-preview-desktop.png',
+    animations: 'disabled',
+    fullPage: true,
+  })
+  await dialog.getByRole('button', { name: '确认并应用', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect
+    .poll(async () => {
+      const { specs } = await (await request.get('/api/workflow')).json()
+      return specs.find((item: { id: string }) => item.id === spec.id).plan.tasks.at(-1).id
+    })
+    .toBe('T-03')
 })
 
 test('Spec conversations stay isolated and requirement chat creates direct tasks', async ({

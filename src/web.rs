@@ -156,6 +156,10 @@ pub fn router(
         )
         .route("/api/specs/{id}/start", post(start_spec))
         .route("/api/specs/{id}/plan", get(spec_plan))
+        .route(
+            "/api/specs/{id}/plan-changes",
+            get(spec_plan_changes).post(apply_spec_plan_changes),
+        )
         .route("/api/specs/{id}/tasks", post(submit_spec_task))
         .route(
             "/api/artifacts/{id}/{name}",
@@ -235,6 +239,14 @@ async fn workflow_view(s: &WebState) -> Result<Value> {
         .collect();
     let mut view = json!(snapshot);
     view["ready_spec_ids"] = json!(ready_specs);
+    view["pending_spec_plan_ids"] = json!(
+        snapshot
+            .specs
+            .iter()
+            .filter(|spec| s.workflow.has_plan_changes(spec))
+            .map(|spec| &spec.id)
+            .collect::<Vec<_>>()
+    );
     view["execution_states"] = json!(states);
     view["execution_runs"] = json!(executions);
     view["chat_mentions"] = json!(chat_mentions(s, &snapshot, &sessions).await?);
@@ -425,6 +437,26 @@ async fn start_spec(State(s): State<WebState>, Path(id): Path<String>) -> ApiRes
 }
 async fn spec_plan(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
     Ok(Json(json!(s.workflow.document_plan(&id).await?)))
+}
+async fn spec_plan_changes(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(json!(s.workflow.plan_changes(&id).await?)))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplySpecPlanChanges {
+    token: String,
+    #[serde(default)]
+    stop_running: bool,
+}
+async fn apply_spec_plan_changes(
+    State(s): State<WebState>,
+    Path(id): Path<String>,
+    Json(body): Json<ApplySpecPlanChanges>,
+) -> ApiResult {
+    s.workflow
+        .apply_plan_changes(&id, &body.token, body.stop_running)
+        .await?;
+    workflow_snapshot(State(s)).await
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

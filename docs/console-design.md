@@ -132,7 +132,7 @@ components:
 
 Rein is a compact application for operating a workspace through scoped group conversations and Agent tasks. White work areas, a pale sidebar, white task columns and small controls keep conversation, task status and execution output visible together. Typography and spacing serve scanning and frequent interaction.
 
-The visual authority is [Figma pzrgKXgJAyugcvBNC16Ick](https://www.figma.com/design/pzrgKXgJAyugcvBNC16Ick): main workspace `2:34`, task detail `2:35`, login `12:1111`, settings `12:1112`–`12:1116`, account menu `24:3887` and logout dialog `24:4369`. The implemented source of tokens is `src/theme.ts`; `src/App.css` and the components define layout and component details. Preserve these references when extending the application.
+The visual authority is [Figma pzrgKXgJAyugcvBNC16Ick](https://www.figma.com/design/pzrgKXgJAyugcvBNC16Ick): main workspace `2:34`, task detail `2:35`, login `12:1111`, settings `12:1112`–`12:1116`, account menu `24:3887` and logout dialog `24:4369`. The implemented source of tokens is `console/src/theme.ts`; `console/src/App.css` and the components define layout and component details. Preserve these references when extending the application.
 
 **Key Characteristics:**
 

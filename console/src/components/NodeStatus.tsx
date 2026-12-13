@@ -86,6 +86,7 @@ function collectNotices({ tasks, workflow }: AppData) {
   }
   for (const task of tasks) {
     const queue = task.queue
+    if (queue?.superseded && queue.status !== 'running') continue
     const spec = queue?.spec_id ? specs.get(queue.spec_id) : undefined
     const failure =
       queue?.error ||
