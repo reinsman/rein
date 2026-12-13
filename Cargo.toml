@@ -33,6 +33,7 @@ sha2 = "0.10"
 toml = "0.9"
 pulldown-cmark = { version = "0.13", default-features = false }
 rustix = { version = "1", features = ["fs"] }
+deunicode = "1.6"
 
 [dev-dependencies]
 tempfile = "3"

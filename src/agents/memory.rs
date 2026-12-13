@@ -564,6 +564,33 @@ fn peer_in_directory(directory: &str) -> Option<&str> {
     }
 }
 
+impl super::AgentConfig {
+    pub(crate) fn openviking_peer_id(&self) -> String {
+        if let Some(MemoryConfig::Openviking { base_path, .. }) = &self.memory
+            && let Some(peer) = peer_in_directory(&memory_directory(base_path))
+        {
+            return peer.to_owned();
+        }
+        self.name.clone()
+    }
+}
+
+pub(crate) fn group_connection_id(runtime: &Path) -> Result<Option<String>> {
+    let config = connection(runtime)?;
+    if config.url().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&json!([
+            config.url(),
+            config.account,
+            config.user,
+            config.api_key.as_ref().or(config.root_api_key.as_ref())
+        ]))?)
+    )))
+}
+
 const RECORDING_IDLE_SECONDS: u64 = 30 * 60;
 
 pub(crate) struct Recording {
@@ -571,6 +598,7 @@ pub(crate) struct Recording {
     pub(crate) id: String,
     directory: String,
     peer: Option<String>,
+    group: bool,
 }
 
 impl Recording {
@@ -605,7 +633,93 @@ impl Recording {
             id: format!("rein-{}", &digest[..32]),
             directory,
             peer,
+            group: false,
         })
+    }
+
+    pub(crate) fn group(
+        runtime: &Path,
+        connection_id: &str,
+        context: &crate::local::ChatContext,
+    ) -> Result<Option<Self>> {
+        if group_connection_id(runtime)?.as_deref() != Some(connection_id) {
+            return Ok(None);
+        }
+        let mut recording = Self::new(runtime, "viking://~/memories", context.scope_id())?;
+        recording.id = recording.scoped_session_id(context, false);
+        recording.id.insert_str("rein-".len(), "group-");
+        recording.group = true;
+        Ok(Some(recording))
+    }
+
+    pub(crate) fn scoped_session_id(
+        &self,
+        context: &crate::local::ChatContext,
+        legacy: bool,
+    ) -> String {
+        fn name(title: &str, id: &str, legacy: bool) -> String {
+            let translated;
+            let title = if legacy {
+                title
+            } else {
+                translated = deunicode::deunicode_with_tofu(title, "").to_ascii_lowercase();
+                &translated
+            };
+            let mut segment = String::new();
+            for ch in title.chars() {
+                if ch.is_ascii_alphanumeric() || (legacy && ch.is_alphanumeric()) {
+                    if segment.len() + ch.len_utf8() > 24 {
+                        break;
+                    }
+                    segment.push(ch);
+                } else if !segment.is_empty() && !segment.ends_with('-') && segment.len() < 24 {
+                    segment.push('-');
+                }
+            }
+            let segment = segment.trim_end_matches('-');
+            if segment.is_empty() {
+                return id
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .take(12)
+                    .collect();
+            }
+            segment.to_owned()
+        }
+
+        let project = name(&context.project_name, &context.project_id, legacy);
+        let requirement = name(&context.requirement_title, &context.requirement_id, legacy);
+        let suffix = &self.id["rein-".len()..];
+        if let Some(spec) = &context.spec_id {
+            let spec = name(
+                context.spec_title.as_deref().unwrap_or_default(),
+                spec,
+                legacy,
+            );
+            format!("rein-p-{project}--r-{requirement}--s-{spec}--{suffix}")
+        } else {
+            format!("rein-p-{project}--r-{requirement}--{suffix}")
+        }
+    }
+
+    pub(crate) async fn legacy_session_exists(&self, id: &str) -> Result<bool> {
+        let response = Api::request(self.api.http.get(self.api.request_url(
+            &format!("api/v1/sessions/{id}"),
+            &[("auto_create", "false")],
+        )?))
+        .await?;
+        if matches!(
+            response.status(),
+            StatusCode::NOT_FOUND | StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+        ) {
+            return Ok(false);
+        }
+        let result = Api::decode(response).await?;
+        ensure!(
+            result["result"]["session_id"] == id,
+            "OpenViking 返回了不同的会话 ID"
+        );
+        Ok(true)
     }
 
     pub(crate) async fn create(&self) -> Result<()> {
@@ -619,7 +733,7 @@ impl Recording {
             },
             "memory_policy": {
                 "self": {"enabled": self.peer.is_none()},
-                "peer": {"enabled": self.peer.is_some()}
+                "peer": {"enabled": self.group || self.peer.is_some()}
             }
         });
         let response = Api::request(
@@ -685,13 +799,25 @@ impl Recording {
         turn_id: &str,
         prompt: &str,
         answer: Option<&str>,
+        peer_id: &str,
     ) -> Result<()> {
         let mut messages = vec![json!({"role": "user", "content": prompt, "turn_id": turn_id})];
         if let Some(answer) = answer {
             messages.push(json!({
-                "role": "assistant", "content": answer, "turn_id": turn_id, "peer_id": self.peer
+                "role": "assistant", "content": answer, "turn_id": turn_id, "peer_id": peer_id
             }));
         }
+        self.append_messages(messages).await
+    }
+
+    pub(crate) async fn append_system(&self, message_id: &str, text: &str) -> Result<()> {
+        self.append_messages(vec![json!({
+            "role": "assistant", "content": text, "turn_id": message_id, "peer_id": "rein-system"
+        })])
+        .await
+    }
+
+    pub(crate) async fn append_messages(&self, messages: Vec<Value>) -> Result<()> {
         let path = format!("api/v1/sessions/{}/messages/batch", self.id);
         let response = Api::request(
             self.api

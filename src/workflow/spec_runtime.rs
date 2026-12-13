@@ -1,10 +1,28 @@
-use super::*;
+use super::{chat_sessions::SpecChatHead, *};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 impl Workflow {
     pub fn spawn_specs(&self, stop: CancellationToken) -> tokio::task::JoinHandle<()> {
         let runtime = self.clone();
+        let memory_runtime = self.clone();
+        let memory_stop = stop.clone();
+        let memory = tokio::spawn(async move {
+            let upload = async {
+                let mut tick = tokio::time::interval(Duration::from_secs(5));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tick.tick().await;
+                    if let Err(error) = memory_runtime.upload_task_messages().await {
+                        eprintln!("reind: OpenViking system messages: {error:#}");
+                    }
+                }
+            };
+            tokio::select! {
+                _ = memory_stop.cancelled() => {}
+                _ = upload => {}
+            }
+        });
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(400));
             loop {
@@ -13,106 +31,16 @@ impl Workflow {
                     if let Err(error)=runtime.update_task_documents().await {eprintln!("reind: task document update: {error:#}");}
                 }}
             }
+            let _ = memory.await;
         })
     }
     async fn spec_tick(&self) -> Result<()> {
         let mut guard = self.state.lock().await;
         let mut state = guard.clone();
         for index in 0..state.specs.len() {
-            let spec = state.specs[index].clone();
-            let latest: Option<(String, String)> = sqlx::query_as("SELECT snapshot,prompt FROM local_runs WHERE session_id=? ORDER BY rowid DESC LIMIT 1")
-                .bind(&spec.session_id).fetch_optional(&self.local.store.pool).await?;
-            let run = latest
-                .as_ref()
-                .map(|(snapshot, _)| serde_json::from_str::<crate::execution::LocalRun>(snapshot))
-                .transpose()?;
-            let completed = run.as_ref().is_some_and(|run| run.state == "completed");
-            if completed {
-                if state.specs[index].document_run_id.as_deref()
-                    != run.as_ref().map(|run| run.run_id.as_str())
-                {
-                    let message = latest
-                        .as_ref()
-                        .and_then(|(_, prompt)| prompt.rsplit_once("\nREIN_SPEC_USER_MESSAGE:\n"))
-                        .and_then(|(_, message)| {
-                            serde_json::from_str::<serde_json::Value>(message).ok()
-                        });
-                    if let Some(message) = message
-                        && let Some(name) = message["keep_document"].as_str()
-                    {
-                        let content = read_text(&self.spec_dir(&spec).join(name))?;
-                        if message["keep_revision"].as_str()
-                            != Some(markdown::artifact_revision(name, &content).as_str())
-                        {
-                            state.specs[index].error = Some(format!(
-                                "{name} 未按保留要求保持原样，请让主 Agent 修正后继续。"
-                            ));
-                            continue;
-                        }
-                    }
-                    if state.specs[index].document_revision.is_some() {
-                        state.specs[index].document_revision = Some(self.document_revision(&spec)?);
-                    }
-                }
-                if let Err(error) = self.sync_document_approvals(&mut state.specs[index]) {
-                    state.specs[index].error = Some(format!(".spec-state.json: {error:#}"));
-                    continue;
-                }
-                state.specs[index].document_run_id = run.as_ref().map(|run| run.run_id.clone());
-                if !matches!(
-                    spec.phase,
-                    Phase::Requirements | Phase::Design | Phase::Tasks
-                ) {
-                    if let Err(error) = self.sync_spec_state(&mut state, &spec.id) {
-                        state.specs[index].error = Some(format!(".spec-state.json: {error:#}"));
-                        continue;
-                    }
-                }
-            }
-            if matches!(
-                spec.phase,
-                Phase::Requirements | Phase::Design | Phase::Tasks
-            ) {
-                if let Some(run) = &run {
-                    if matches!(run.state.as_str(), "failed" | "cancelled") {
-                        state.specs[index].error = Some(if run.state == "cancelled" {
-                            "主 Agent 执行已取消，当前阶段文档可能尚未保存。可继续当前阶段，重新生成后再审阅。".into()
-                        } else {
-                            format!(
-                                "主 Agent 执行失败：{}。可继续当前阶段。",
-                                run.error.as_deref().unwrap_or("执行异常结束")
-                            )
-                        });
-                        continue;
-                    }
-                    if state.specs[index]
-                        .error
-                        .as_deref()
-                        .is_some_and(|error| error.starts_with("主 Agent 执行"))
-                    {
-                        state.specs[index].error = None;
-                    }
-                }
-                if run.is_none_or(|run| run.state == "completed") {
-                    if let Err(error) = self.sync_spec_state(&mut state, &spec.id) {
-                        state.specs[index].error = Some(format!(".spec-state.json: {error:#}"));
-                        continue;
-                    }
-                    if state.specs[index]
-                        .error
-                        .as_deref()
-                        .is_some_and(|error| error.starts_with(".spec-state.json:"))
-                    {
-                        state.specs[index].error = None;
-                    }
-                }
-            } else if let Some(run) = &run
-                && matches!(run.state.as_str(), "failed" | "cancelled")
-            {
-                state.specs[index].error = Some(format!(
-                    "主 Agent 执行未完成：{}。请重试文档审阅。",
-                    run.error.as_deref().unwrap_or(&run.state)
-                ));
+            let head = self.latest_spec_chat(&state.specs[index]).await?;
+            if !self.reconcile_spec_chat(&mut state, index, &head)? {
+                continue;
             }
             let spec = state.specs[index].clone();
             if spec.paused {
@@ -129,6 +57,111 @@ impl Workflow {
         }
         Ok(())
     }
+    pub(super) fn reconcile_spec_chat(
+        &self,
+        state: &mut Snapshot,
+        index: usize,
+        head: &SpecChatHead,
+    ) -> Result<bool> {
+        let spec = state.specs[index].clone();
+        let (run, prompt) = match head {
+            SpecChatHead::Empty => (None, None),
+            SpecChatHead::Deleted => return Ok(true),
+            SpecChatHead::Run { run, prompt } => (Some(run.as_ref()), Some(prompt.as_str())),
+        };
+        let failed = run.filter(|run| matches!(run.state.as_str(), "failed" | "cancelled"));
+        let current_failure = failed.filter(|run| run.session_id == spec.session_id);
+        if failed.is_some()
+            && current_failure.is_none()
+            && spec
+                .error
+                .as_deref()
+                .is_some_and(|error| error.starts_with("主 Agent 执行"))
+        {
+            state.specs[index].error = None;
+        }
+        let completed = run.is_some_and(|run| run.state == "completed");
+        if completed {
+            if state.specs[index].document_run_id.as_deref() != run.map(|run| run.run_id.as_str()) {
+                let message = prompt
+                    .and_then(|prompt| prompt.rsplit_once(spec_chat::USER_MESSAGE))
+                    .and_then(|(_, message)| {
+                        serde_json::from_str::<serde_json::Value>(message).ok()
+                    });
+                if let Some(message) = message
+                    && let Some(name) = message["keep_document"].as_str()
+                {
+                    let content = read_text(&self.spec_dir(&spec).join(name))?;
+                    if message["keep_revision"].as_str()
+                        != Some(markdown::artifact_revision(name, &content).as_str())
+                    {
+                        state.specs[index].error = Some(format!(
+                            "{name} 未按保留要求保持原样，请让主 Agent 修正后继续。"
+                        ));
+                        return Ok(false);
+                    }
+                }
+                if state.specs[index].document_revision.is_some() {
+                    state.specs[index].document_revision = Some(self.document_revision(&spec)?);
+                }
+            }
+            if let Err(error) = self.sync_document_approvals(&mut state.specs[index]) {
+                state.specs[index].error = Some(format!(".spec-state.json: {error:#}"));
+                return Ok(false);
+            }
+            state.specs[index].document_run_id = run.map(|run| run.run_id.clone());
+            if !matches!(
+                spec.phase,
+                Phase::Requirements | Phase::Design | Phase::Tasks
+            ) {
+                if let Err(error) = self.sync_spec_state(state, &spec.id) {
+                    state.specs[index].error = Some(format!(".spec-state.json: {error:#}"));
+                    return Ok(false);
+                }
+            }
+        }
+        if matches!(
+            spec.phase,
+            Phase::Requirements | Phase::Design | Phase::Tasks
+        ) {
+            if let Some(run) = current_failure {
+                state.specs[index].error = Some(if run.state == "cancelled" {
+                    "主 Agent 执行已取消，当前阶段文档可能尚未保存。可继续当前阶段，重新生成后再审阅。".into()
+                } else {
+                    format!(
+                        "主 Agent 执行失败：{}。可继续当前阶段。",
+                        run.error.as_deref().unwrap_or("执行异常结束")
+                    )
+                });
+            }
+            if failed.is_some() {
+                return Ok(false);
+            }
+            if run.is_some_and(|run| run.session_id == spec.session_id) {
+                state.specs[index].clear_chat_execution_error();
+            }
+            if run.is_none_or(|run| run.state == "completed") {
+                if let Err(error) = self.sync_spec_state(state, &spec.id) {
+                    state.specs[index].error = Some(format!(".spec-state.json: {error:#}"));
+                    return Ok(false);
+                }
+                if state.specs[index]
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.starts_with(".spec-state.json:"))
+                {
+                    state.specs[index].error = None;
+                }
+            }
+        } else if let Some(run) = current_failure {
+            state.specs[index].error = Some(format!(
+                "主 Agent 执行未完成：{}。请重试文档审阅。",
+                run.error.as_deref().unwrap_or(&run.state)
+            ));
+        }
+        Ok(true)
+    }
+
     fn advance_spec(&self, state: &mut Snapshot, spec: &Spec) -> Result<()> {
         let spec_index = state.specs.iter().position(|s| s.id == spec.id).unwrap();
         let coding: Vec<_> = state

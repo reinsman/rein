@@ -34,6 +34,23 @@ impl LocalStore {
                 .execute(&pool)
                 .await?;
         }
+        let has_chat_context: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('local_sessions') WHERE name='chat_context')",
+        )
+        .fetch_one(&pool)
+        .await?;
+        if !has_chat_context {
+            sqlx::query("ALTER TABLE local_sessions ADD COLUMN chat_context TEXT")
+                .execute(&pool)
+                .await?;
+        }
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS local_sessions_chat_scope ON local_sessions (
+                COALESCE(json_extract(chat_context,'$.spec_id'),json_extract(chat_context,'$.requirement_id'))
+             ) WHERE chat_context IS NOT NULL",
+        )
+        .execute(&pool)
+        .await?;
         Ok(Self { pool })
     }
 }

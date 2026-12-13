@@ -79,11 +79,27 @@ export type RunRecord = {
   }[]
 }
 export type RunUpdate = RunRecord & { events: AgentEvent[] }
+export type ChatContext = {
+  project_id: string
+  project_name: string
+  requirement_id: string
+  requirement_title: string
+  spec_id: string | null
+  spec_title: string | null
+}
 export type HistoryPage = {
   runs: RunUpdate[]
-  sessions: { id: string; prompt: string; created_at?: string; project_session?: boolean }[]
+  sessions: {
+    id: string
+    prompt: string
+    created_at?: string
+    project_session?: boolean
+    agent_id?: string
+    context?: ChatContext | null
+  }[]
   session_id: string
   next_cursor: string
+  context?: ChatContext | null
   stream_cursor: string
 }
 export type ChatFork = {
@@ -261,10 +277,11 @@ export const localService = {
     session: string,
     before: string,
     signal: AbortSignal,
+    path = `/api/agents/${encodeURIComponent(agent)}/history`,
   ): Promise<HistoryPage> {
     const query = new URLSearchParams({ session_id: session, before })
     const page = await request<Omit<HistoryPage, 'runs'> & { runs: LocalRecord[] }>(
-      `/api/agents/${encodeURIComponent(agent)}/history?${query}`,
+      `${path}?${query}`,
       { signal },
     )
     return { ...page, runs: page.runs.map(toUpdate) }
@@ -272,15 +289,18 @@ export const localService = {
   stream(agent: string, _cursor: string) {
     return new EventSource(`/api/agents/${encodeURIComponent(agent)}/events`)
   },
-  deleteSession(agent: string, session: string, current: string, deleteRemote: boolean) {
-    return request(
-      `/api/agents/${encodeURIComponent(agent)}/sessions/${encodeURIComponent(session)}`,
-      {
-        method: 'DELETE',
-        body: JSON.stringify({ current_session_id: current, delete_remote: deleteRemote }),
-        signal: AbortSignal.timeout(120000),
-      },
-    )
+  deleteSession(
+    agent: string,
+    session: string,
+    current: string,
+    deleteRemote: boolean,
+    path = `/api/agents/${encodeURIComponent(agent)}/sessions`,
+  ) {
+    return request(`${path}/${encodeURIComponent(session)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ current_session_id: current, delete_remote: deleteRemote }),
+      signal: AbortSignal.timeout(120000),
+    })
   },
   chatForks: (session: string, signal?: AbortSignal) =>
     request<ChatFork[]>(`/api/sessions/${encodeURIComponent(session)}/forks`, { signal }),

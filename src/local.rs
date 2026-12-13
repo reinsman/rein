@@ -3,6 +3,7 @@
 mod forks;
 #[path = "local_history.rs"]
 mod history;
+pub(crate) use history::SessionOwner;
 #[path = "local_memory_recording.rs"]
 mod memory_recording;
 
@@ -97,6 +98,24 @@ pub(crate) struct RunContext {
     pub directory: Option<PathBuf>,
     pub project: Option<Project>,
     pub memory_prompt: Option<String>,
+    pub chat_context: Option<ChatContext>,
+    pub group_requirement_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ChatContext {
+    pub project_id: String,
+    pub project_name: String,
+    pub requirement_id: String,
+    pub requirement_title: String,
+    pub spec_id: Option<String>,
+    pub spec_title: Option<String>,
+}
+
+impl ChatContext {
+    pub fn scope_id(&self) -> &str {
+        self.spec_id.as_deref().unwrap_or(&self.requirement_id)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -167,11 +186,17 @@ impl LocalRuntime {
                 );
             }
         }
-        let rows = sqlx::query("SELECT id,snapshot FROM local_runs WHERE json_extract(snapshot,'$.state') NOT IN ('completed','failed','cancelled')").fetch_all(&runtime.store.pool).await?;
+        let rows = sqlx::query("SELECT id,snapshot,EXISTS(SELECT 1 FROM group_agent_sessions g
+            WHERE g.session_id=local_runs.session_id) AS group_run
+            FROM local_runs WHERE json_extract(snapshot,'$.state') NOT IN ('completed','failed','cancelled')").fetch_all(&runtime.store.pool).await?;
         for row in rows {
             let mut run: LocalRun = serde_json::from_str(row.get("snapshot"))?;
             run.state = "failed".into();
-            run.error = Some("Daemon interrupted this execution; start a new conversation. Remote execution may still be running.".into());
+            run.error = Some(if row.get::<bool, _>("group_run") {
+                "服务重启中断了本轮执行，可以再次 @ 该 Agent 继续。".into()
+            } else {
+                "Daemon interrupted this execution; start a new conversation. Remote execution may still be running.".into()
+            });
             sqlx::query("UPDATE local_sessions SET blocked=1 WHERE id=?")
                 .bind(&run.session_id)
                 .execute(&runtime.store.pool)
@@ -533,7 +558,15 @@ impl LocalRuntime {
         request_id: String,
         context: RunContext,
     ) -> Result<LocalRun> {
-        self.validate_run_request(&prompt, &request_id)?;
+        if context.group_requirement_id.is_some() {
+            ensure!(
+                !prompt.trim().is_empty() && prompt.len() <= 2 * 1024 * 1024,
+                "群聊输入超过 2 MiB"
+            );
+            Uuid::parse_str(&request_id).context("request_id must be a UUID")?;
+        } else {
+            self.validate_run_request(&prompt, &request_id)?;
+        }
         let fork_directory = self.fork_directory(session_id.as_deref()).await?;
         let is_fork = fork_directory.is_some();
         if let Some(row) = sqlx::query(
@@ -607,6 +640,20 @@ impl LocalRuntime {
             Uuid::parse_str(&session_id).is_ok(),
             "session_id must be a UUID"
         );
+        let group_owner: Option<(String, String)> = sqlx::query_as(
+            "SELECT requirement_id,agent_id FROM group_agent_sessions WHERE session_id=?",
+        )
+        .bind(&session_id)
+        .fetch_optional(&self.store.pool)
+        .await?;
+        ensure!(
+            group_owner.as_ref().map(|(id, _)| id.as_str())
+                == context.group_requirement_id.as_deref()
+                && group_owner
+                    .as_ref()
+                    .is_none_or(|(_, owner)| owner == &agent_id),
+            "请在所属需求群聊中通过 @ 继续此会话"
+        );
         let existing = sqlx::query(
             "SELECT *, context_id IS NOT NULL OR EXISTS (
                 SELECT 1 FROM local_runs WHERE session_id=local_sessions.id
@@ -616,47 +663,73 @@ impl LocalRuntime {
         .bind(&session_id)
         .fetch_optional(&self.store.pool)
         .await?;
+        let saved_context = existing
+            .as_ref()
+            .and_then(|row| row.get::<Option<String>, _>("chat_context"));
+        if let Some(saved) = &saved_context {
+            let saved: ChatContext = serde_json::from_str(saved)?;
+            ensure!(
+                context.chat_context.as_ref().is_some_and(|current| {
+                    saved.project_id == current.project_id
+                        && saved.requirement_id == current.requirement_id
+                        && saved.spec_id == current.spec_id
+                }),
+                "请在此会话所属的需求或 Spec 中继续对话"
+            );
+        }
+        // A group keeps its local conversation identity even if a provider change or an
+        // interrupted execution makes its previous native session unsuitable for resume.
+        let reset_group_backend = group_owner.is_some()
+            && existing.as_ref().is_some_and(|row| {
+                let saved = row.get::<String, _>("config_hash");
+                row.get::<i64, _>("blocked") != 0
+                    || (saved != independent_key && saved != default_key)
+            });
         let native_id = if let Some(row) = &existing {
             ensure!(
                 row.get::<String, _>("agent_id") == agent_id,
                 "session belongs to a different agent"
             );
             ensure!(
-                row.get::<i64, _>("blocked") == 0,
+                row.get::<i64, _>("blocked") == 0 || reset_group_backend,
                 "previous execution could not confirm shutdown; start a new conversation"
             );
             ensure!(
                 !row.get::<bool, _>("retired_remote"),
                 "旧远程会话只能查看历史，请开始新对话"
             );
-            let saved_configuration = row.get::<String, _>("config_hash");
-            let native_id = row.get::<Option<String>, _>("native_id");
-            if saved_configuration == default_key {
-                session_independent = Some(false);
-            } else if saved_configuration == independent_key
-                || saved_configuration == managed_configuration
-            {
-                session_independent = Some(true);
-            } else if saved_configuration == legacy_configuration {
-                session_independent = None;
+            if reset_group_backend {
+                None
             } else {
-                // Older native sessions recorded their provider in the run and saved a config hash.
-                let same_native_provider = native_id.is_some()
-                    && !saved_configuration.starts_with("native:")
-                    && sqlx::query_scalar::<_, String>(
-                        "SELECT json_extract(snapshot,'$.provider') FROM local_runs WHERE session_id=? LIMIT 1",
-                    )
-                    .bind(&session_id)
-                    .fetch_optional(&self.store.pool)
-                    .await?
-                    .as_deref() == Some(provider);
-                ensure!(
-                    same_native_provider,
-                    "conversation belongs to a different execution backend; start a new conversation"
-                );
-                session_independent = Some(true);
+                let saved_configuration = row.get::<String, _>("config_hash");
+                let native_id = row.get::<Option<String>, _>("native_id");
+                if saved_configuration == default_key {
+                    session_independent = Some(false);
+                } else if saved_configuration == independent_key
+                    || saved_configuration == managed_configuration
+                {
+                    session_independent = Some(true);
+                } else if saved_configuration == legacy_configuration {
+                    session_independent = None;
+                } else {
+                    // Older native sessions recorded their provider in the run and saved a config hash.
+                    let same_native_provider = native_id.is_some()
+                        && !saved_configuration.starts_with("native:")
+                        && sqlx::query_scalar::<_, String>(
+                            "SELECT json_extract(snapshot,'$.provider') FROM local_runs WHERE session_id=? LIMIT 1",
+                        )
+                        .bind(&session_id)
+                        .fetch_optional(&self.store.pool)
+                        .await?
+                        .as_deref() == Some(provider);
+                    ensure!(
+                        same_native_provider,
+                        "conversation belongs to a different execution backend; start a new conversation"
+                    );
+                    session_independent = Some(true);
+                }
+                native_id
             }
-            native_id
         } else {
             ensure!(
                 !self.session_was_deleted(&session_id).await?,
@@ -793,14 +866,20 @@ impl LocalRuntime {
         let permit = self.execution.reserve(writable_directories)?;
         run.working_directory = Some(directory);
         let mut tx = self.store.pool.begin().await?;
+        let chat_context = context
+            .chat_context
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         if existing.is_none() {
             sqlx::query(
-                "INSERT INTO local_sessions(id,agent_id,config_hash,instructions) VALUES(?,?,?,?)",
+                "INSERT INTO local_sessions(id,agent_id,config_hash,instructions,chat_context) VALUES(?,?,?,?,?)",
             )
             .bind(&session_id)
             .bind(&agent_id)
             .bind(configuration)
             .bind(serde_json::to_string(&instructions)?)
+            .bind(&chat_context)
             .execute(&mut *tx)
             .await?;
         } else if saved_instructions.is_none() {
@@ -811,13 +890,48 @@ impl LocalRuntime {
                 .execute(&mut *tx)
                 .await?;
         }
+        if reset_group_backend {
+            sqlx::query(
+                "UPDATE local_sessions SET config_hash=?,native_id=NULL,blocked=0 WHERE id=?",
+            )
+            .bind(configuration)
+            .bind(&session_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        if existing.is_some() && saved_context.is_none() && chat_context.is_some() {
+            sqlx::query("UPDATE local_sessions SET chat_context=? WHERE id=?")
+                .bind(&chat_context)
+                .bind(&session_id)
+                .execute(&mut *tx)
+                .await?;
+        }
         sqlx::query("INSERT INTO local_runs(id,request_id,agent_id,session_id,prompt,snapshot) VALUES(?,?,?,?,?,?)").bind(&run.run_id).bind(request_id).bind(&agent_id).bind(&session_id).bind(&prompt).bind(serde_json::to_string(&run)?).execute(&mut *tx).await?;
+        if let Some(spec_id) = context
+            .chat_context
+            .as_ref()
+            .and_then(|scope| scope.spec_id.as_deref())
+        {
+            sqlx::query(
+                "INSERT INTO local_spec_chat_heads(spec_id,run_id) VALUES(?,?)
+                 ON CONFLICT(spec_id) DO UPDATE SET run_id=excluded.run_id",
+            )
+            .bind(spec_id)
+            .bind(&run.run_id)
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
         let initial = run.clone();
         let memory_turn = match (&config.memory, context.memory_prompt) {
             (Some(MemoryConfig::Openviking { base_path, .. }), Some(text)) => Some(
-                self.schedule_memory_turn(&run, base_path.clone(), text)
-                    .await,
+                self.schedule_memory_turn(
+                    &run,
+                    base_path.clone(),
+                    text,
+                    config.openviking_peer_id(),
+                )
+                .await,
             ),
             _ => None,
         };
@@ -1050,18 +1164,42 @@ impl LocalRuntime {
         Ok(terminal(&state) && self.ensure_idle(&agent).await.is_ok())
     }
     pub async fn history(&self, agent: &str, session: &str, before: &str) -> Result<Value> {
+        self.chat_history(agent, session, before, None).await
+    }
+
+    pub(crate) async fn chat_history(
+        &self,
+        agent: &str,
+        session: &str,
+        before: &str,
+        context: Option<&ChatContext>,
+    ) -> Result<Value> {
         let _guard = self.operations.lock().await;
         let sessions = sqlx::query(
-            "SELECT r.session_id,r.prompt,r.created_at,
+            "SELECT r.session_id,r.prompt,r.created_at,r.agent_id,s.chat_context,
                     json_extract(s.instructions,'$.project_id') IS NOT NULL AS project_session
              FROM local_runs r LEFT JOIN local_sessions s ON s.id=r.session_id
-             WHERE r.agent_id=? AND NOT EXISTS (SELECT 1 FROM local_chat_forks WHERE id=r.session_id)
+             WHERE NOT EXISTS (SELECT 1 FROM group_agent_sessions g WHERE g.session_id=r.session_id)
+             AND ((?1 IS NULL AND r.agent_id=?2 AND (s.chat_context IS NULL OR json_extract(s.chat_context,'$.spec_id') IS NOT NULL)) OR (
+                s.chat_context IS NOT NULL AND
+                COALESCE(json_extract(s.chat_context,'$.spec_id'),json_extract(s.chat_context,'$.requirement_id'))=?1
+                AND json_extract(s.chat_context,'$.project_id')=?3
+                AND json_extract(s.chat_context,'$.spec_id') IS ?4
+             )) AND NOT EXISTS (SELECT 1 FROM local_chat_forks WHERE id=r.session_id)
              GROUP BY r.session_id HAVING r.rowid=MIN(r.rowid) ORDER BY MIN(r.rowid) DESC",
-        ).bind(agent).fetch_all(&self.store.pool).await?;
-        let session = if session.is_empty() || self.session_was_deleted(session).await? {
+        )
+        .bind(context.map(ChatContext::scope_id))
+        .bind(agent)
+        .bind(context.map(|context| &context.project_id))
+        .bind(context.and_then(|context| context.spec_id.as_deref()))
+        .fetch_all(&self.store.pool)
+        .await?;
+        let session = if context.is_none()
+            && (session.is_empty() || self.session_was_deleted(session).await?)
+        {
             sessions
                 .first()
-                .map(|r| r.get::<String, _>("session_id"))
+                .map(|row| row.get::<String, _>("session_id"))
                 .unwrap_or_default()
         } else {
             session.into()
@@ -1071,7 +1209,22 @@ impl LocalRuntime {
         } else {
             before.parse::<i64>().context("invalid history cursor")?
         };
-        let rows = sqlx::query("SELECT rowid,id FROM local_runs WHERE agent_id=? AND session_id=? AND rowid<? ORDER BY rowid DESC LIMIT 21").bind(agent).bind(&session).bind(before).fetch_all(&self.store.pool).await?;
+        let owner = if context.is_some() {
+            sessions
+                .iter()
+                .find(|row| row.get::<String, _>("session_id") == session)
+                .map(|row| row.get::<String, _>("agent_id"))
+        } else {
+            Some(agent.into())
+        };
+        let rows = if let Some(owner) = owner {
+            sqlx::query("SELECT rowid,id FROM local_runs WHERE agent_id=? AND session_id=? AND rowid<?
+                AND NOT EXISTS (SELECT 1 FROM group_agent_sessions g WHERE g.session_id=local_runs.session_id)
+                ORDER BY rowid DESC LIMIT 21")
+                .bind(owner).bind(&session).bind(before).fetch_all(&self.store.pool).await?
+        } else {
+            Vec::new()
+        };
         let more = rows.len() > 20;
         let mut records = Vec::new();
         for row in rows.iter().take(20) {
@@ -1079,22 +1232,48 @@ impl LocalRuntime {
         }
         let sessions: Vec<_> = sessions
             .iter()
-            .map(|row| {
-                json!({
+            .map(|row| -> Result<Value> {
+                let context = row
+                    .get::<Option<String>, _>("chat_context")
+                    .map(|value| serde_json::from_str::<ChatContext>(&value))
+                    .transpose()?;
+                Ok(json!({
                     "id": row.get::<String, _>("session_id"),
                     "prompt": row.get::<String, _>("prompt"),
                     "created_at": row.get::<String, _>("created_at"),
+                    "agent_id": row.get::<String, _>("agent_id"),
                     "project_session": row.get::<bool, _>("project_session"),
-                })
+                    "context": context,
+                }))
             })
-            .collect();
+            .collect::<Result<_>>()?;
         Ok(json!({
             "runs": records,
             "sessions": sessions,
             "session_id": session,
+            "context": context,
             "next_cursor": if more { rows[19].get::<i64, _>("rowid").to_string() } else { String::new() },
             "stream_cursor": "local",
         }))
+    }
+
+    pub(crate) async fn scoped_session_agent(
+        &self,
+        context: &ChatContext,
+        session: &str,
+    ) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT agent_id FROM local_sessions WHERE id=?
+               AND json_extract(chat_context,'$.project_id')=?
+               AND json_extract(chat_context,'$.requirement_id')=?
+               AND json_extract(chat_context,'$.spec_id') IS ?",
+        )
+        .bind(session)
+        .bind(&context.project_id)
+        .bind(&context.requirement_id)
+        .bind(&context.spec_id)
+        .fetch_optional(&self.store.pool)
+        .await?)
     }
     pub async fn command(
         &self,

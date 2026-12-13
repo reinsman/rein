@@ -22,6 +22,10 @@ CREATE TABLE IF NOT EXISTS local_session_deletions (
     session_id TEXT PRIMARY KEY NOT NULL,
     agent_id TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS local_spec_chat_heads (
+    spec_id TEXT PRIMARY KEY NOT NULL,
+    run_id TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS local_ov_sessions (
     session_id TEXT NOT NULL REFERENCES local_sessions(id) ON DELETE CASCADE,
     ov_session_id TEXT NOT NULL,
@@ -51,3 +55,47 @@ CREATE TABLE IF NOT EXISTS local_chat_forks (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS local_chat_forks_source
     ON local_chat_forks(source_session_id, source_run_id) WHERE deleted=0;
+CREATE TABLE IF NOT EXISTS local_ov_system_messages (
+    session_id TEXT NOT NULL REFERENCES local_sessions(id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL,
+    PRIMARY KEY (session_id, message_id)
+);
+CREATE TABLE IF NOT EXISTS group_messages (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    requirement_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    agent_id TEXT,
+    peer_id TEXT,
+    content TEXT NOT NULL,
+    parts TEXT,
+    run_id TEXT,
+    created_at INTEGER NOT NULL,
+    sync_to_ov INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS group_messages_scope ON group_messages(requirement_id, sequence);
+CREATE TABLE IF NOT EXISTS group_dispatches (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    message_id TEXT NOT NULL REFERENCES group_messages(id),
+    agent_id TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (message_id, agent_id)
+);
+CREATE INDEX IF NOT EXISTS group_dispatches_pending ON group_dispatches(done, message_id);
+CREATE TABLE IF NOT EXISTS group_agent_sessions (
+    requirement_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    session_id TEXT NOT NULL UNIQUE,
+    PRIMARY KEY (requirement_id, agent_id)
+);
+CREATE TABLE IF NOT EXISTS group_ov_sessions (
+    requirement_id TEXT NOT NULL,
+    connection_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    last_sequence INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (requirement_id, connection_id)
+);
+CREATE TABLE IF NOT EXISTS group_migrations (
+    name TEXT PRIMARY KEY NOT NULL
+);

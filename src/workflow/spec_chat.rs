@@ -1,7 +1,7 @@
-use super::*;
+use super::{chat_sessions::SpecChatHead, *};
 use serde_json::json;
 
-const USER_MESSAGE: &str = "\nREIN_SPEC_USER_MESSAGE:\n";
+pub(super) const USER_MESSAGE: &str = "\nREIN_SPEC_USER_MESSAGE:\n";
 
 #[derive(Serialize, Deserialize)]
 struct PlanningState {
@@ -182,6 +182,7 @@ impl Workflow {
             spec.title, kind, spec.description
         );
         // The Spec UUID is also the initial request ID, so retries never start a second conversation.
+        let started_session = spec.session_id;
         let result = self.chat(id, prompt, spec.id).await;
         if let Err(error) = &result {
             self.edit(|state| {
@@ -190,7 +191,9 @@ impl Workflow {
                     .iter_mut()
                     .find(|s| s.id == id)
                     .context("Spec not found")?;
-                spec.error = Some(format!("开始 Spec 对话失败：{error:#}"));
+                if spec.session_id == started_session {
+                    spec.error = Some(format!("开始 Spec 对话失败：{error:#}"));
+                }
                 Ok(())
             })
             .await?;
@@ -231,7 +234,8 @@ impl Workflow {
         let spec = &next.specs[index];
         ensure!(
             session_id.is_none_or(|session| {
-                session == spec.session_id && spec.agent_id == next.settings.main_agent
+                session == spec.session_id
+                    && (spec.agent_id.is_none() || spec.agent_id == next.settings.main_agent)
             }),
             "Spec 会话已切换，请检查排队消息"
         );
@@ -292,9 +296,9 @@ impl Workflow {
             busy == 0,
             "主 Agent 正在处理此 Spec，请等待完成后再确认或发送消息"
         );
-        let previous: Option<String> = sqlx::query_scalar("SELECT json_extract(snapshot,'$.state') FROM local_runs WHERE session_id=? ORDER BY rowid DESC LIMIT 1")
-            .bind(&spec.session_id).fetch_optional(&self.local.store.pool).await?;
-        if previous.is_none_or(|state| state == "completed")
+        let previous = self.latest_spec_chat(spec).await?;
+        if (matches!(previous, SpecChatHead::Empty)
+            || matches!(previous, SpecChatHead::Run { run, .. } if run.state == "completed"))
             && spec.error.is_none()
             && matches!(
                 spec.phase,
@@ -320,6 +324,7 @@ impl Workflow {
         }
         let validation_error = spec.error.take();
         let (project, requirement) = self.requirement(&spec.requirement_id)?;
+        let chat_context = ChatContext::new(&project, &requirement, Some(spec));
         let directory = project
             .preferred_directory
             .clone()
@@ -381,6 +386,8 @@ impl Workflow {
                     directory: Some(directory),
                     project: Some(project),
                     memory_prompt: Some(prompt),
+                    chat_context: Some(chat_context),
+                    ..Default::default()
                 },
             )
             .await?;

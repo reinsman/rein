@@ -1,4 +1,7 @@
 //! Durable Spec state and a shared Todo queue. Agent execution remains in LocalRuntime.
+mod chat_sessions;
+mod group_chat;
+pub(crate) use group_chat::GroupPost;
 mod markdown;
 mod spec_chat;
 pub use spec_chat::PlanningOptions;
@@ -6,7 +9,7 @@ mod spec_runtime;
 mod task_messages;
 mod task_runtime;
 
-use crate::local::{LocalRuntime, RunContext, TaskStatus};
+use crate::local::{ChatContext, LocalRuntime, RunContext, TaskStatus};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -99,6 +102,16 @@ pub struct Spec {
     pub document_run_id: Option<String>,
     pub error: Option<String>,
 }
+impl Spec {
+    fn clear_chat_execution_error(&mut self) {
+        if self.error.as_deref().is_some_and(|error| {
+            error.starts_with("主 Agent 执行") || error.starts_with("开始 Spec 对话失败：")
+        }) {
+            self.error = None;
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Handoff {
     pub kind: String,
@@ -193,6 +206,8 @@ pub struct TaskMessage {
     pub event_key: String,
     pub requirement_id: String,
     pub spec_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub task_id: String,
     pub run_id: Option<String>,
     pub agent_id: String,
@@ -203,6 +218,8 @@ pub struct TaskMessage {
     pub handoff: Option<String>,
     pub update_done: bool,
     pub update_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    memory_sessions: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Conversation {
@@ -261,118 +278,6 @@ impl Plan {
     }
 }
 impl Workflow {
-    pub async fn conversation(&self, id: &str) -> Result<Conversation> {
-        self.requirement(id)?;
-        self.edit(|state| {
-            let agent = state
-                .settings
-                .main_agent
-                .clone()
-                .context("configure the main Agent first")?;
-            if let Some(conversation) = state
-                .conversations
-                .iter()
-                .find(|c| c.requirement_id == id && c.agent_id == agent)
-            {
-                return Ok(conversation.clone());
-            }
-            let conversation = Conversation {
-                id: format!("requirement-{id}"),
-                requirement_id: id.into(),
-                agent_id: agent,
-                session_id: Uuid::new_v4().to_string(),
-            };
-            state.conversations.push(conversation.clone());
-            Ok(conversation)
-        })
-        .await
-    }
-    pub async fn requirement_chat(
-        &self,
-        id: &str,
-        prompt: String,
-        request_id: String,
-        origin: &str,
-        session_id: Option<&str>,
-    ) -> Result<crate::execution::LocalRun> {
-        bounded(&prompt, 32 * 1024)?;
-        ensure!(
-            Uuid::parse_str(&request_id).is_ok(),
-            "request_id must be a UUID"
-        );
-        let conversation = self.conversation(id).await?;
-        ensure!(
-            session_id.is_none_or(|session| session == conversation.session_id),
-            "需求会话已切换，请检查排队消息"
-        );
-        let (project, requirement) = self.requirement(id)?;
-        let directory = project
-            .preferred_directory
-            .clone()
-            .or(project.directories.first().cloned())
-            .context("configure a project working directory first")?;
-        let direct = ["添加任务：", "添加任务:", "新建任务：", "新建任务:"]
-            .iter()
-            .find_map(|prefix| prompt.trim().strip_prefix(prefix))
-            .map(str::trim)
-            .filter(|text| !text.is_empty());
-        let created = if let Some(title) = direct {
-            ensure!(prompt.len() <= 12000, "task description is too long");
-            let title: String = title.chars().take(80).collect();
-            self.edit(|state| {
-                if let Some(existing) = state.tasks.iter().find(|t| t.id == request_id) {
-                    ensure!(
-                        existing.requirement_id == id && existing.description == prompt,
-                        "request_id reused with different task content"
-                    );
-                    return Ok(());
-                }
-                let mut task = QueueTask::new(
-                    id.into(),
-                    None,
-                    title,
-                    prompt.clone(),
-                    Role::Coding,
-                    request_id.clone(),
-                );
-                task.id = request_id.clone();
-                let dir = self.task_dir(&task);
-                fs::create_dir_all(&dir)?;
-                fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-                state.tasks.push(task);
-                Ok(())
-            })
-            .await?;
-            format!(
-                "The daemon ALREADY created direct Coding task {request_id} from this message. Acknowledge it; do NOT create another task."
-            )
-        } else {
-            "No task was created automatically.".into()
-        };
-        let full = format!(
-            "You are the main Agent in this requirement discussion. Requirement: {}. Working directory: {}. {}\nDiscuss and clarify the user's request. When the user explicitly requests adding tasks, use the local Todo API to create them: POST {}/api/tasks with JSON {{\"requirement_id\":\"{}\",\"title\":\"task title\",\"description\":\"scope and acceptance\",\"role\":\"coding\"}} (or role review for validation). Check existing tasks via GET {}/api/workflow first; never duplicate an already-created task. Do not execute the implementation in this discussion; Coding and Review Agents are dispatched by the task runtime. Never claim a task was created unless the API succeeds. For a Spec, direct the user to its independent Spec discussion.\nUSER MESSAGE:\n{}",
-            requirement.title,
-            directory.display(),
-            created,
-            origin,
-            id,
-            origin,
-            prompt
-        );
-        self.local
-            .start_with_context(
-                conversation.agent_id,
-                Some(conversation.session_id),
-                full,
-                request_id,
-                RunContext {
-                    directory: Some(directory),
-                    project: Some(project),
-                    memory_prompt: Some(prompt),
-                },
-            )
-            .await
-    }
     pub async fn new(local: LocalRuntime) -> Result<Self> {
         sqlx::query("CREATE TABLE IF NOT EXISTS workflow_state (id INTEGER PRIMARY KEY CHECK(id=1), snapshot TEXT NOT NULL)").execute(&local.store.pool).await?;
         let saved: Option<String> =
@@ -398,6 +303,9 @@ impl Workflow {
             local,
             state: Arc::new(Mutex::new(state)),
         };
+        workflow.backfill_chat_contexts().await?;
+        workflow.migrate_group_history().await?;
+        workflow.backfill_task_message_sessions().await?;
         workflow
             .edit(|state| {
                 for spec in &mut state.specs {
@@ -428,8 +336,16 @@ impl Workflow {
         Ok(workflow)
     }
     async fn commit(&self, state: &Snapshot) -> Result<()> {
-        sqlx::query("INSERT INTO workflow_state(id,snapshot) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot").bind(serde_json::to_string(state)?).execute(&self.local.store.pool).await?;
+        let mut tx = self.local.store.pool.begin().await?;
+        Self::write_snapshot(&mut tx, state).await?;
+        tx.commit().await?;
         Ok(())
+    }
+    async fn write_snapshot(db: &mut sqlx::SqliteConnection, state: &Snapshot) -> Result<()> {
+        let snapshot = serde_json::to_string(state)?;
+        sqlx::query("INSERT INTO workflow_state(id,snapshot) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot")
+            .bind(&snapshot).execute(&mut *db).await?;
+        Self::append_group_task_messages(db, &snapshot).await
     }
     async fn edit<T>(&self, apply: impl FnOnce(&mut Snapshot) -> Result<T>) -> Result<T> {
         let mut guard = self.state.lock().await;

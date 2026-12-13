@@ -1,0 +1,272 @@
+import { defaultKeymap } from '@codemirror/commands'
+import { EditorState, StateEffect, StateField } from '@codemirror/state'
+import { Decoration, EditorView, keymap, placeholder } from '@codemirror/view'
+import { ButtonBase, Paper } from '@mui/material'
+import { useEffect, useId, useRef, useState } from 'react'
+import type { Agent } from '../types'
+import type { GroupPart } from '../services/workflow'
+import { AgentAvatar, ChatSendButton } from './shared'
+
+type Mention = { from: number; to: number; agent: string }
+type Draft = { doc: string; mentions: readonly Mention[] }
+type Query = { from: number; to: number; text: string }
+const drafts = new Map<string, Draft>()
+const addMention = StateEffect.define<Mention>()
+const mentions = StateField.define<readonly Mention[]>({
+  create: () => [],
+  update(previous, transaction) {
+    const current = previous.flatMap((mention) => {
+      let edited = false
+      transaction.changes.iterChangedRanges((from, to) => {
+        if (from < mention.to && to > mention.from) edited = true
+      })
+      return edited
+        ? []
+        : [
+            {
+              ...mention,
+              from: transaction.changes.mapPos(mention.from, 1),
+              to: transaction.changes.mapPos(mention.to, -1),
+            },
+          ]
+    })
+    for (const effect of transaction.effects) if (effect.is(addMention)) current.push(effect.value)
+    return current.sort((a, b) => a.from - b.from)
+  },
+  provide: (field) =>
+    EditorView.decorations.from(field, (items) =>
+      Decoration.set(
+        items.map(({ from, to }) => Decoration.mark({ class: 'group-mention' }).range(from, to)),
+      ),
+    ),
+})
+
+function queryAt(state: EditorState): Query | undefined {
+  const { head, empty } = state.selection.main
+  if (!empty || state.field(mentions).some(({ from, to }) => from < head && head <= to)) return
+  const line = state.doc.lineAt(head)
+  const match = line.text
+    .slice(0, head - line.from)
+    .match(/(?:^|[^A-Za-z0-9_.%+@-])@([\p{L}\p{N}_-]*)$/u)
+  if (match) return { from: head - match[1].length - 1, to: head, text: match[1] }
+}
+
+function partsFrom(state: EditorState): GroupPart[] {
+  const items: GroupPart[] = []
+  let start = 0
+  for (const { from, to, agent } of state.field(mentions)) {
+    if (from > start) items.push({ type: 'text', text: state.sliceDoc(start, from) })
+    items.push({ type: 'mention', agent_id: agent })
+    start = to
+  }
+  if (start < state.doc.length) items.push({ type: 'text', text: state.sliceDoc(start) })
+  return items
+}
+
+export function GroupComposer({
+  requirementId,
+  agents,
+  sendMode,
+  onSend,
+}: {
+  requirementId: string
+  agents: Agent[]
+  sendMode: string
+  onSend: (parts: GroupPart[]) => Promise<boolean>
+}) {
+  const element = useRef<HTMLDivElement>(null)
+  const editor = useRef<EditorView>(null)
+  const listId = useId()
+  const [query, setQuery] = useState<Query>()
+  const [selected, setSelected] = useState(0)
+  const [empty, setEmpty] = useState(() => !drafts.get(requirementId)?.doc.trim())
+  const [sending, setSending] = useState(false)
+  const busy = useRef(false)
+  const keyboard = useRef<(event: KeyboardEvent) => boolean>(() => false)
+  const candidates = query
+    ? agents.filter(
+        (agent) =>
+          !agent.retired_remote &&
+          agent.name.toLocaleLowerCase().includes(query.text.toLocaleLowerCase()),
+      )
+    : []
+  const index = Math.min(selected, candidates.length - 1)
+  useEffect(() => {
+    const input = editor.current?.contentDOM
+    if (!input) return
+    input.setAttribute('aria-expanded', String(index >= 0))
+    if (index >= 0) {
+      input.setAttribute('aria-controls', listId)
+      input.setAttribute('aria-activedescendant', `${listId}-${index}`)
+    } else {
+      input.removeAttribute('aria-controls')
+      input.removeAttribute('aria-activedescendant')
+    }
+  }, [index, listId])
+  function choose(agent: Agent) {
+    const view = editor.current
+    if (!view || !query) return
+    const inserted = `@${agent.name}`
+    view.dispatch({
+      changes: { from: query.from, to: query.to, insert: inserted + ' ' },
+      effects: addMention.of({
+        from: query.from,
+        to: query.from + inserted.length,
+        agent: agent.id,
+      }),
+      selection: { anchor: query.from + inserted.length + 1 },
+    })
+    setQuery(undefined)
+    view.focus()
+  }
+  async function send() {
+    const view = editor.current
+    if (!view || busy.current || !view.state.doc.toString().trim()) return
+    const submitted = view.state.doc
+    busy.current = true
+    setSending(true)
+    setQuery(undefined)
+    try {
+      if (await onSend(partsFrom(view.state))) {
+        if (editor.current === view && view.state.doc === submitted) {
+          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' } })
+          view.focus()
+        } else if (!editor.current && drafts.get(requirementId)?.doc === submitted.toString()) {
+          drafts.delete(requirementId)
+        }
+      }
+    } finally {
+      busy.current = false
+      setSending(false)
+    }
+  }
+  useEffect(() => {
+    keyboard.current = (event) => {
+      if (event.isComposing) return false
+      if (query && event.key === 'Escape') {
+        setQuery(undefined)
+        return true
+      }
+      if (candidates.length && query) {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          setSelected(
+            (index + (event.key === 'ArrowDown' ? 1 : -1) + candidates.length) % candidates.length,
+          )
+          return true
+        }
+        if (
+          (event.key === 'Enter' || event.key === 'Tab') &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.shiftKey
+        ) {
+          choose(candidates[index])
+          return true
+        }
+      }
+      if (
+        event.key === 'Enter' &&
+        !event.shiftKey &&
+        !event.altKey &&
+        (sendMode === 'Enter 发送' || event.metaKey || event.ctrlKey)
+      ) {
+        void send()
+        return true
+      }
+      return false
+    }
+  })
+  useEffect(() => {
+    if (!element.current) return
+    const draft = drafts.get(requirementId)
+    const view = new EditorView({
+      parent: element.current,
+      state: EditorState.create({
+        doc: draft?.doc ?? '',
+        extensions: [
+          mentions.init(() => draft?.mentions ?? []),
+          EditorView.lineWrapping,
+          keymap.of(defaultKeymap),
+          EditorView.contentAttributes.of({
+            'aria-label': '发送消息',
+            'aria-autocomplete': 'list',
+          }),
+          placeholder('发消息到群聊… 输入 @ 选择 Agent'),
+          EditorView.domEventHandlers({
+            keydown(event) {
+              if (!keyboard.current(event)) return false
+              event.preventDefault()
+              return true
+            },
+            blur() {
+              setQuery(undefined)
+            },
+          }),
+          EditorView.updateListener.of((update) => {
+            if (update.docChanged) {
+              const doc = update.state.doc.toString()
+              if (doc) drafts.set(requirementId, { doc, mentions: update.state.field(mentions) })
+              else drafts.delete(requirementId)
+              setEmpty(!doc.trim())
+            }
+            if (update.docChanged || update.selectionSet) {
+              setQuery(queryAt(update.state))
+              if (update.docChanged) setSelected(0)
+            }
+          }),
+        ],
+      }),
+    })
+    editor.current = view
+    return () => {
+      editor.current = null
+      view.destroy()
+    }
+  }, [requirementId])
+
+  return (
+    <Paper
+      component="form"
+      variant="outlined"
+      className="composer group-composer"
+      onSubmit={(event) => {
+        event.preventDefault()
+        void send()
+      }}
+    >
+      {!!candidates.length && (
+        <div
+          className="group-mention-picker"
+          id={listId}
+          role="listbox"
+          aria-label="选择要 @ 的 Agent"
+        >
+          {candidates.map((agent, position) => (
+            <ButtonBase
+              key={agent.id}
+              role="option"
+              id={`${listId}-${position}`}
+              aria-selected={index === position}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => choose(agent)}
+            >
+              <AgentAvatar agent={agent} size={20} />
+              <span>{agent.name}</span>
+              {!agent.online && <small>离线</small>}
+            </ButtonBase>
+          ))}
+        </div>
+      )}
+      <div ref={element} className="group-compose-editor" />
+      <div className="composer-actions">
+        <span className="spacer" />
+        <ChatSendButton
+          label="发送消息按钮"
+          sendMode={sendMode}
+          disabled={empty || sending}
+          className="send-button"
+        />
+      </div>
+    </Paper>
+  )
+}

@@ -31,6 +31,7 @@ import type {
   AgentEvent,
   AgentRun,
   ChatFork,
+  ChatContext,
   HistoryPage,
   RunRecord,
   RunUpdate,
@@ -52,7 +53,6 @@ import {
   taskMessagePreview,
   workflowService,
   type Spec,
-  type Conversation,
   type TaskMessage,
   type WorkflowSnapshot,
 } from '../services/workflow'
@@ -109,7 +109,6 @@ export function AgentChat({
   userName,
   sendMode,
   spec,
-  conversation,
   title,
   onSettings,
   hasUnsavedSpec,
@@ -132,7 +131,6 @@ export function AgentChat({
   userName: string
   sendMode: string
   spec?: Spec
-  conversation?: Conversation
   title?: string
   onSettings?: () => void
   hasUnsavedSpec?: () => boolean
@@ -151,26 +149,24 @@ export function AgentChat({
   onForkSubmitted?: (fork: ChatFork) => void
   onSessionsDeleted?: () => void
 }) {
-  const contextId = spec?.id ?? conversation?.id ?? ''
+  const contextId = spec?.id ?? ''
+  const contextPath = contextId && `/api/specs/${encodeURIComponent(contextId)}/sessions`
+  const currentScopeSession = spec?.session_id
   const branchSession = fork?.id
   const isSideChat = !!fork
   const [records, setRecords] = useState<LoadedRun[]>([])
   const cache = useRef(new Map<string, LoadedRun>())
   const deletedSessions = useRef(new Set<string>())
   const [selectedSession, setSession] = useState(() =>
-    fork
-      ? (fork.id ?? '')
-      : (spec?.session_id ?? conversation?.session_id ?? savedSession(agent.id)),
+    fork ? (fork.id ?? '') : (spec?.session_id ?? savedSession(agent.id)),
   )
   const session = selectedSession ?? ''
   const sessionRef = useRef(session)
   const draftKey = fork
     ? `fork:${agent.id}:${fork.source_run_id}`
     : spec
-      ? `spec:${spec.id}`
-      : conversation
-        ? `scope:${conversation.requirement_id}`
-        : `agent:${agent.id}:${session}`
+      ? `spec:${spec.id}:${session}`
+      : `agent:${agent.id}:${session}`
   const {
     draft,
     setDraft,
@@ -188,6 +184,14 @@ export function AgentChat({
   const [hasMore, setHasMore] = useState(false)
   const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [context, setContext] = useState<ChatContext>()
+  const [switching, setSwitching] = useState(false)
+  const [archived, setArchived] = useState(false)
+  const selectedSummary = sessions.find(({ id }) => id === session)
+  const scopeReadOnly =
+    archived || (spec?.session_id === session && !!spec?.agent_id && spec.agent_id !== agent.id)
+  const readOnly = scopeReadOnly || (!contextId && !!selectedSummary?.context)
+  const scopeLabel = contextLabel(selectedSummary?.context ?? context)
   const historyButton = useRef<HTMLButtonElement>(null)
   const [starting, setStarting] = useState(false)
   const [cancelling, setCancelling] = useState<string>()
@@ -196,7 +200,9 @@ export function AgentChat({
   const log = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const freshSession = useRef(!contextId && selectedSession === '')
-  const loadHistory = useRef<(session: string, older: boolean) => Promise<void>>(async () => {})
+  const loadHistory = useRef<
+    (session: string, older: boolean, background?: boolean) => Promise<void>
+  >(async () => {})
   const cursors = useRef(new Map<string, string>())
   const cancelHistory = useRef<() => void>(() => {})
   const followBottom = useRef(true)
@@ -221,6 +227,7 @@ export function AgentChat({
       onSessionsDeleted?.()
       if (deleted.has(sessionRef.current)) {
         setSelectedFork(undefined)
+        setArchived(false)
         void loadHistory.current('', false)
       }
     },
@@ -333,21 +340,39 @@ export function AgentChat({
     },
     [isSideChat],
   )
-  function chooseSession(value: string, fetchHistory = true) {
-    sessionRef.current = value
-    setSession(value)
-    if (!contextId && !fork) persistSession(agent.id, value)
-    if (value !== session) setSelectedFork(undefined)
-    followBottom.current = true
-    setHasMore(!!cursors.current.get(value))
-    if (fetchHistory) {
-      if (value) void loadHistory.current(value, false)
-      else cancelHistory.current()
+  const chooseSession = useCallback(
+    (value: string, fetchHistory = true) => {
+      const previous = sessionRef.current
+      sessionRef.current = value
+      setSession(value)
+      if (!contextId && !isSideChat) persistSession(agent.id, value)
+      if (value !== previous) {
+        setSelectedFork(undefined)
+        restoreScroll.current = null
+      }
+      followBottom.current = true
+      setHasMore(!!cursors.current.get(value))
+      if (fetchHistory) {
+        if (value) void loadHistory.current(value, false)
+        else cancelHistory.current()
+      }
+    },
+    [agent.id, contextId, isSideChat, setSelectedFork],
+  )
+  const lastScopeSession = useRef(currentScopeSession)
+  useEffect(() => {
+    if (currentScopeSession === lastScopeSession.current) return
+    lastScopeSession.current = currentScopeSession
+    if (currentScopeSession && !archived && currentScopeSession !== sessionRef.current) {
+      chooseSession(currentScopeSession)
     }
-  }
-  function closeSessionHistory() {
+  }, [currentScopeSession, archived, chooseSession])
+  function closeSessionHistory(focusComposer = false) {
     setHistoryOpen(false)
-    requestAnimationFrame(() => historyButton.current?.focus())
+    requestAnimationFrame(() => {
+      if (focusComposer) input.current?.focus()
+      else historyButton.current?.focus()
+    })
   }
   useEffect(() => {
     if (isSideChat && !branchSession) return
@@ -381,7 +406,7 @@ export function AgentChat({
         try {
           const record = toUpdate(JSON.parse(message.data))
           merge(record)
-          rememberSession(record)
+          if (!contextId) rememberSession(record)
           publishRecords()
         } catch {
           source?.close()
@@ -396,7 +421,7 @@ export function AgentChat({
         if (!disposed && source === connection) forgetSessions(JSON.parse(message.data))
       })
     }
-    loadHistory.current = async (requestedSession, older) => {
+    loadHistory.current = async (requestedSession, older, background = false) => {
       const before = older ? cursors.current.get(requestedSession) || '' : ''
       if (older && (fetchingOlder || !before)) return
       historyController?.abort()
@@ -406,7 +431,7 @@ export function AgentChat({
       fetchingOlder = older
       if (older) setLoadingOlder(true)
       else {
-        setLoading(true)
+        setLoading(!background)
         setLoadingOlder(false)
       }
       try {
@@ -415,6 +440,7 @@ export function AgentChat({
           requestedSession,
           before,
           controller.signal,
+          contextPath || undefined,
         )
         if (disposed || currentRequest !== requestNumber) return
         if (older && log.current) {
@@ -429,14 +455,19 @@ export function AgentChat({
             }
         }
         for (const record of page.runs) merge(record)
-        setSessions((previous) =>
-          [
-            ...page.sessions,
-            ...previous.filter((item) => !page.sessions.some((entry) => entry.id === item.id)),
-          ].filter(({ id }) => !deletedSessions.current.has(id)),
-        )
+        setContext(page.context ?? undefined)
+        setSessions((previous) => {
+          const loaded = contextPath
+            ? page.sessions
+            : [
+                ...page.sessions,
+                ...previous.filter((item) => !page.sessions.some((entry) => entry.id === item.id)),
+              ]
+          return loaded.filter(({ id }) => !deletedSessions.current.has(id))
+        })
         cursors.current.set(page.session_id, page.next_cursor)
         if (!freshSession.current || requestedSession) {
+          if (contextPath && page.session_id !== requestedSession) setArchived(false)
           sessionRef.current = page.session_id
           setSession(page.session_id)
           if (!contextId && !isSideChat) persistSession(agent.id, page.session_id)
@@ -475,15 +506,16 @@ export function AgentChat({
       loadHistory.current = async () => {}
       cancelHistory.current = () => {}
     }
-  }, [agent.id, branchSession, contextId, isSideChat, rememberSession, forgetSessions])
+  }, [agent.id, branchSession, contextId, contextPath, isSideChat, rememberSession, forgetSessions])
   const visible = records.filter((record) => record.run.sessionId === session)
+  const sessionMessages = messages.filter((message) => message.session_id === session)
   const timeline = [
     ...visible.map((record) => ({
       kind: 'run' as const,
       record,
       time: Date.parse(record.created_at),
     })),
-    ...messages.map((message) => ({
+    ...sessionMessages.map((message) => ({
       kind: 'task' as const,
       message,
       time: message.created_at,
@@ -492,6 +524,7 @@ export function AgentChat({
   ].sort((a, b) => a.time - b.time)
   const active = visible.find((record) => !terminalRun(record.run))
   const canGuide =
+    !readOnly &&
     !agent.retired_remote &&
     active?.run.state === 'RUN_STATE_RUNNING' &&
     !active.run.cancelRequested
@@ -510,7 +543,7 @@ export function AgentChat({
       if (anchor) panel.scrollTop += anchor.getBoundingClientRect().top - restoreScroll.current.top
       restoreScroll.current = null
     } else if (followBottom.current) panel.scrollTop = panel.scrollHeight
-  }, [records, session, messages.length, historyOpen])
+  }, [records, session, sessionMessages.length, historyOpen])
   async function postChat(text: string, requestId: string, expectedSession?: string) {
     if (spec && hasUnsavedSpec?.()) {
       throw new Error('请先保存右侧 Spec 草稿，再继续对话或确认阶段。')
@@ -521,16 +554,15 @@ export function AgentChat({
         : undefined
     const response =
       submittedFork ??
-      (conversation
-        ? await workflowService.requirementChat(
-            conversation.requirement_id,
+      (spec
+        ? await workflowService.chat(
+            spec.id,
             text,
             requestId,
-            expectedSession,
+            undefined,
+            expectedSession ?? session,
           )
-        : spec
-          ? await workflowService.chat(spec.id, text, requestId, undefined, expectedSession)
-          : await localService.create(agent.id, branchSession ?? session, text, requestId))
+        : await localService.create(agent.id, branchSession ?? session, text, requestId))
     if (submittedFork) onForkSubmitted?.(submittedFork.fork)
     const record = cache.current.get(response.run.id) ?? pendingRecord(response.run, text)
     cache.current.set(response.run.id, record)
@@ -547,7 +579,16 @@ export function AgentChat({
   }
   async function send(steer = false) {
     const text = draft.trim()
-    if (!text || loading || sending || !agent.online || (steer ? !canGuide : queued)) return
+    if (
+      !text ||
+      readOnly ||
+      switching ||
+      loading ||
+      sending ||
+      !agent.online ||
+      (steer ? !canGuide : queued)
+    )
+      return
     if (spec && hasUnsavedSpec?.()) {
       setError('请先保存右侧 Spec 草稿，再继续对话或确认阶段。')
       return
@@ -590,6 +631,49 @@ export function AgentChat({
       setSending(false)
       if (document.activeElement === document.body || document.activeElement?.closest('.composer'))
         input.current?.focus()
+    }
+  }
+  async function selectSession(entry?: SessionSummary) {
+    if (switching) return
+    setError('')
+    if (!contextPath) {
+      freshSession.current = !entry
+      chooseSession(entry?.id ?? '')
+      closeSessionHistory(!entry)
+      return
+    }
+    if (entry?.agent_id && entry.agent_id !== agent.id) {
+      setArchived(true)
+      chooseSession(entry.id)
+      closeSessionHistory()
+      return
+    }
+    if (entry && entry.id === currentScopeSession) {
+      setArchived(false)
+      chooseSession(entry.id)
+      closeSessionHistory()
+      return
+    }
+    setSwitching(true)
+    try {
+      const { session_id, context } = await request<{ session_id: string; context: ChatContext }>(
+        contextPath,
+        {
+          method: 'POST',
+          body: JSON.stringify({ session_id: entry?.id ?? null }),
+        },
+      )
+      setContext(context)
+      setPollError('')
+      setArchived(false)
+      chooseSession(session_id, !!entry)
+      if (!entry) void loadHistory.current(session_id, false, true)
+      closeSessionHistory(!entry)
+      void reinService.refreshWorkflow()
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '切换会话失败')
+    } finally {
+      setSwitching(false)
     }
   }
   async function begin() {
@@ -639,21 +723,15 @@ export function AgentChat({
         />
       ) : (
         <header className="panel-header chat-header">
-          {conversation ? (
-            <Icon name="people" size={24} />
-          ) : (
-            <AgentAvatar agent={agent} size={24} />
-          )}
+          <AgentAvatar agent={agent} size={24} />
           <div className="chat-heading">
             <h1>{title ?? agent.name}</h1>
             <span>
-              {conversation
-                ? `需求讨论 · ${agent.name}`
-                : spec
-                  ? `主 Agent · ${agent.name}`
-                  : agent.retired_remote
-                    ? '原远程 Agent'
-                    : `${agent.cli} · 原生`}{' '}
+              {spec
+                ? `主 Agent · ${agent.name}`
+                : agent.retired_remote
+                  ? '原远程 Agent'
+                  : `${agent.cli} · 原生`}{' '}
               ·{' '}
               {agent.retired_remote
                 ? '已停用'
@@ -664,37 +742,34 @@ export function AgentChat({
                     : 'reind 离线'}
             </span>
           </div>
-          {contextId ? (
-            <Action
-              label={conversation ? '需求配置' : 'Spec 配置'}
-              icon="settings"
-              onClick={() => onSettings?.()}
-            />
-          ) : (
-            <Fragment>
-              {!historyOpen && (
-                <Button
-                  ref={historyButton}
-                  color="inherit"
-                  startIcon={<Icon name={History} />}
-                  onClick={() => setHistoryOpen(true)}
-                >
-                  会话历史
-                </Button>
-              )}
-              <Button
-                startIcon={<Icon name={Plus} />}
-                onClick={() => {
-                  freshSession.current = true
-                  chooseSession('')
-                  setHistoryOpen(false)
-                }}
-              >
-                新对话
-              </Button>
-            </Fragment>
+          {!historyOpen && (
+            <Button
+              ref={historyButton}
+              color="inherit"
+              startIcon={<Icon name={History} />}
+              onClick={() => {
+                setHistoryOpen(true)
+                if (contextPath) void loadHistory.current(sessionRef.current, false)
+              }}
+            >
+              会话历史
+            </Button>
           )}
+          <Button
+            startIcon={<Icon name={Plus} />}
+            aria-busy={switching || undefined}
+            disabled={!!contextId && (switching || !!active || sending || !!queued || starting)}
+            onClick={() => void selectSession()}
+          >
+            新对话
+          </Button>
+          {contextId && <Action label="Spec 配置" icon="settings" onClick={() => onSettings?.()} />}
         </header>
+      )}
+      {scopeLabel && contextId && (
+        <p className="hub-chat-context" title={scopeLabel}>
+          {scopeLabel}
+        </p>
       )}
       {(error || pollError) && (
         <Alert
@@ -727,19 +802,27 @@ export function AgentChat({
           sessions={sessions}
           session={session}
           loading={loading}
-          remoteMemory={agent.memory?.provider === 'openviking'}
-          onBack={closeSessionHistory}
+          scopeSession={contextPath ? (archived ? currentScopeSession : session) : undefined}
+          canDeleteRemote={(entry) => {
+            const owner =
+              entry.agent_id && entry.agent_id !== agent.id
+                ? members.find(({ id }) => id === entry.agent_id)
+                : agent
+            return owner?.memory?.provider === 'openviking'
+          }}
+          onBack={() => closeSessionHistory()}
+          selecting={switching || (!!contextPath && (sending || !!queued || starting))}
           onDelete={async (id, deleteRemote) => {
-            await localService.deleteSession(agent.id, id, sessionRef.current, deleteRemote)
+            await localService.deleteSession(
+              agent.id,
+              id,
+              sessionRef.current,
+              deleteRemote,
+              contextPath || undefined,
+            )
             forgetSessions([id])
           }}
-          onSelect={(id) => {
-            if (id !== session) {
-              freshSession.current = false
-              chooseSession(id)
-            }
-            closeSessionHistory()
-          }}
+          onSelect={(entry) => void selectSession(entry)}
         />
       )}
       <div
@@ -778,23 +861,6 @@ export function AgentChat({
             {loadingOlder ? '正在加载更早记录…' : '加载更早记录'}
           </Button>
         )}
-        {!fork && !timeline.length && (
-          <div className="empty-message">
-            <Icon name="chat" />
-            <p>{loading ? '正在读取执行记录…' : `与 ${agent.name} 开始对话`}</p>
-            {spec ? (
-              <Button
-                variant="contained"
-                disabled={loading || starting || !agent.online}
-                onClick={() => void begin()}
-              >
-                {starting ? '正在开始…' : spec.error ? '重试开始对话' : '开始 Spec 对话'}
-              </Button>
-            ) : (
-              <span>消息会交给已注册的 Agent 执行。</span>
-            )}
-          </div>
-        )}
         {timeline.map((item) =>
           item.kind === 'run' ? (
             <RunMessages
@@ -807,12 +873,23 @@ export function AgentChat({
                     }
                   : item.record
               }
-              agent={agent}
+              agent={
+                item.record.run.agentId === agent.id
+                  ? agent
+                  : (members.find(({ id }) => id === item.record.run.agentId) ?? {
+                      ...agent,
+                      id: item.record.run.agentId,
+                      name: item.record.run.agentId,
+                    })
+              }
               userName={userName}
               sideChat={forks.find((entry) => entry.source_run_id === item.record.run.id)}
               sideChatSelected={openedFork?.source_run_id === item.record.run.id}
               createSideChat={
-                onForkVisibilityChange && item.record.run.canFork && !agent.retired_remote
+                onForkVisibilityChange &&
+                item.record.run.canFork &&
+                !readOnly &&
+                !agent.retired_remote
                   ? (button) => openFork(item.record, button)
                   : undefined
               }
@@ -872,12 +949,27 @@ export function AgentChat({
               </article>
               {item.message.kind === 'update_waiting' &&
                 item.message.run_id &&
-                messages.findLast(
+                sessionMessages.findLast(
                   (message) =>
                     message.kind === 'update_waiting' && message.run_id === item.message.run_id,
                 )?.id === item.message.id && <RunInteraction id={item.message.run_id} />}
             </Fragment>
           ),
+        )}
+        {!fork && !visible.length && !sessionMessages.length && (
+          <div className="empty-message">
+            <Icon name="chat" />
+            <p>{loading ? '正在读取执行记录…' : `与 ${agent.name} 开始对话`}</p>
+            {spec && !spec.document_run_id && !sessions.length && !readOnly ? (
+              <Button
+                variant="contained"
+                disabled={loading || starting || !agent.online}
+                onClick={() => void begin()}
+              >
+                {starting ? '正在开始…' : spec.error ? '重试开始对话' : '开始 Spec 对话'}
+              </Button>
+            ) : null}
+          </div>
         )}
       </div>
       <div className="composer-dock hub-composer-dock" hidden={historyOpen}>
@@ -900,66 +992,75 @@ export function AgentChat({
           </div>
         )}
         {queued && <FollowupStatus followup={queued} onWithdraw={withdrawFollowup} />}
-        <Paper
-          component="form"
-          variant="outlined"
-          className="composer"
-          onSubmit={(event) => {
-            event.preventDefault()
-            void send()
-          }}
-        >
-          <InputBase
-            autoFocus={!!fork}
-            inputRef={input}
-            multiline
-            maxRows={5}
-            fullWidth
-            value={draft}
-            onChange={(event) => {
-              if (!fork && !contextId && !session && !freshSession.current) {
-                freshSession.current = true
-                persistSession(agent.id, '')
-              }
-              setDraft(event.target.value)
+        {readOnly ? (
+          <p className="hub-chat-context">
+            {contextId ? '此主 Agent 的历史会话仅供查看' : '请在所属需求或 Spec 中继续此会话'}
+          </p>
+        ) : (
+          <Paper
+            component="form"
+            variant="outlined"
+            className="composer"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void send()
             }}
-            placeholder={fork ? '发送给侧边对话…' : `发送给 ${agent.name}…`}
-            inputProps={{ 'aria-label': fork ? '发送侧边对话消息' : '发送消息' }}
-            onKeyDown={(event) => {
-              const action = chatEnter(event, !!active, sendMode)
-              if (action) void send(action === 'steer')
-            }}
-          />
-          <div className="composer-actions">
-            <span className="hub-connection-note">
-              {active
-                ? canGuide
-                  ? `Enter 排队 · ${steerShortcut} 立即指导`
-                  : 'Enter 排队，结束后发送'
-                : agent.retired_remote
-                  ? '仅查看历史'
-                  : '原生 Agent'}
-            </span>
-            <span className="spacer" />
-            {canGuide && (
-              <Button
-                size="small"
-                disabled={loading || sending || !agent.online || !draft.trim()}
-                onClick={() => void send(true)}
-              >
-                发送指导
-              </Button>
-            )}
-            <ChatSendButton
-              label={active ? '排队发送' : '发送消息按钮'}
-              sendMode={sendMode}
-              active={!!active}
-              canGuide={canGuide}
-              disabled={loading || sending || !!queued || !agent.online || !draft.trim()}
-              className="send-button"
+          >
+            <InputBase
+              autoFocus={!!fork}
+              inputRef={input}
+              multiline
+              maxRows={5}
+              fullWidth
+              disabled={switching}
+              value={draft}
+              onChange={(event) => {
+                if (!fork && !contextId && !session && !freshSession.current) {
+                  freshSession.current = true
+                  persistSession(agent.id, '')
+                }
+                setDraft(event.target.value)
+              }}
+              placeholder={fork ? '发送给侧边对话…' : `发送给 ${agent.name}…`}
+              inputProps={{ 'aria-label': fork ? '发送侧边对话消息' : '发送消息' }}
+              onKeyDown={(event) => {
+                const action = chatEnter(event, !!active, sendMode)
+                if (action) void send(action === 'steer')
+              }}
             />
-          </div>
-        </Paper>
+            <div className="composer-actions">
+              <span className="hub-connection-note">
+                {active
+                  ? canGuide
+                    ? `Enter 排队 · ${steerShortcut} 立即指导`
+                    : 'Enter 排队，结束后发送'
+                  : agent.retired_remote
+                    ? '仅查看历史'
+                    : '原生 Agent'}
+              </span>
+              <span className="spacer" />
+              {canGuide && (
+                <Button
+                  size="small"
+                  disabled={loading || sending || !agent.online || !draft.trim()}
+                  onClick={() => void send(true)}
+                >
+                  发送指导
+                </Button>
+              )}
+              <ChatSendButton
+                label={active ? '排队发送' : '发送消息按钮'}
+                sendMode={sendMode}
+                active={!!active}
+                canGuide={canGuide}
+                disabled={
+                  loading || switching || sending || !!queued || !agent.online || !draft.trim()
+                }
+                className="send-button"
+              />
+            </div>
+          </Paper>
+        )}
       </div>
     </section>
   )
@@ -1088,11 +1189,21 @@ function sessionText(prompt: string) {
   return { title: title.trim() || '未命名会话', preview: rest.join(' ').trim() }
 }
 
+function contextLabel(context?: ChatContext | null) {
+  return context
+    ? [context.project_name, context.requirement_title, context.spec_title]
+        .filter(Boolean)
+        .join(' / ')
+    : ''
+}
+
 function SessionHistory({
   sessions,
   session,
   loading,
-  remoteMemory,
+  scopeSession,
+  canDeleteRemote,
+  selecting,
   onBack,
   onSelect,
   onDelete,
@@ -1100,9 +1211,11 @@ function SessionHistory({
   sessions: SessionSummary[]
   session: string
   loading: boolean
-  remoteMemory: boolean
+  scopeSession?: string
+  canDeleteRemote: (entry: SessionSummary) => boolean
+  selecting: boolean
   onBack: () => void
-  onSelect: (id: string) => void
+  onSelect: (entry: SessionSummary) => void
   onDelete: (id: string, deleteRemote: boolean) => Promise<void>
 }) {
   const heading = useRef<HTMLHeadingElement>(null)
@@ -1118,7 +1231,9 @@ function SessionHistory({
   const entries = useMemo(
     () => sessions.map((item) => ({ ...item, ...sessionText(item.prompt) })),
     [sessions],
-  ).filter(({ title, preview }) => `${title} ${preview}`.toLowerCase().includes(term))
+  ).filter(({ title, preview, context, agent_id }) =>
+    `${title} ${preview} ${contextLabel(context)} ${agent_id ?? ''}`.toLowerCase().includes(term),
+  )
   const yesterday = new Date(today)
   yesterday.setDate(today.getDate() - 1)
 
@@ -1131,12 +1246,13 @@ function SessionHistory({
     requestAnimationFrame(() => trigger.current?.focus())
   }
 
-  async function remove(id: string) {
-    if (id === session || deleting) return
+  async function remove(entry: SessionSummary) {
+    const { id } = entry
+    if (id === session || id === scopeSession || selecting || deleting) return
     setDeleting(true)
     setDeleteError('')
     try {
-      await onDelete(id, remoteMemory && deleteRemote)
+      await onDelete(id, canDeleteRemote(entry) && deleteRemote)
       setConfirmId(undefined)
       search.current?.focus()
     } catch (failure) {
@@ -1184,9 +1300,19 @@ function SessionHistory({
         )}
         {entries.length ? (
           <ul>
-            {entries.map(({ id, title, preview, created_at, project_session: projectSession }) => {
+            {entries.map((entry) => {
+              const {
+                id,
+                title,
+                preview,
+                created_at,
+                project_session: projectSession,
+                context,
+              } = entry
+              const path = contextLabel(context)
               const date = created_at ? new Date(created_at) : null
-              const canDelete = id !== session && !projectSession
+              const current = id === (scopeSession ?? session)
+              const canDelete = id !== session && !current && (!!scopeSession || !projectSession)
               const confirming = canDelete && confirmId === id
               return (
                 <li
@@ -1199,17 +1325,26 @@ function SessionHistory({
                     type="button"
                     className="hub-session-history-row"
                     aria-current={id === session || undefined}
-                    disabled={deleting}
+                    disabled={deleting || selecting}
                     onClick={() => {
-                      if (!confirming) onSelect(id)
+                      if (!confirming) onSelect(entry)
                     }}
                   >
                     <span className="hub-session-history-label">
                       <span>
                         <strong title={title}>{title}</strong>
-                        {id === session && <small>当前会话</small>}
-                        {projectSession && id !== session && <small>项目会话</small>}
+                        {current ? (
+                          <small>当前会话</small>
+                        ) : (
+                          id === session && <small>正在查看</small>
+                        )}
+                        {projectSession && !context && id !== session && <small>项目会话</small>}
                       </span>
+                      {path && (
+                        <span className="hub-session-history-preview" title={path}>
+                          {path}
+                        </span>
+                      )}
                       {preview && <span className="hub-session-history-preview">{preview}</span>}
                     </span>
                     {date && Number.isFinite(date.getTime()) && (
@@ -1234,7 +1369,7 @@ function SessionHistory({
                       <IconButton
                         size="small"
                         aria-label={`删除会话 ${title}`}
-                        disabled={deleting}
+                        disabled={deleting || selecting}
                         onClick={(event) => {
                           trigger.current = event.currentTarget
                           setConfirmId(id)
@@ -1249,6 +1384,7 @@ function SessionHistory({
                   {confirming && (
                     <ClickAwayListener
                       onClickAway={() => {
+                        if (deleting) return
                         setConfirmId((current) => (current === id ? undefined : current))
                         setDeleteError('')
                       }}
@@ -1260,7 +1396,7 @@ function SessionHistory({
                       >
                         <div className="hub-session-delete-details">
                           <strong>删除这段会话？</strong>
-                          {remoteMemory && (
+                          {canDeleteRemote(entry) && (
                             <div className="hub-session-delete-option">
                               <FormControlLabel
                                 label="同时删除 OpenViking 会话"
@@ -1300,7 +1436,7 @@ function SessionHistory({
                             size="small"
                             color="error"
                             disabled={deleting}
-                            onClick={() => void remove(id)}
+                            onClick={() => void remove(entry)}
                           >
                             {deleting ? '正在删除…' : '删除'}
                           </Button>
@@ -1327,6 +1463,7 @@ export function RunMessages({
   agent,
   userName,
   directory = agent.directory ?? undefined,
+  hidePrompt = false,
   sideChat,
   sideChatSelected,
   createSideChat,
@@ -1335,6 +1472,7 @@ export function RunMessages({
   agent: Agent
   userName: string
   directory?: string
+  hidePrompt?: boolean
   sideChat?: ChatFork
   sideChatSelected?: boolean
   createSideChat?: (button: HTMLElement) => void
@@ -1479,7 +1617,7 @@ export function RunMessages({
   }
   return (
     <>
-      {!record.prompt.startsWith('REIN SPEC TASK UPDATE\n') && (
+      {!hidePrompt && !record.prompt.startsWith('REIN SPEC TASK UPDATE\n') && (
         <article className="message own" data-run-anchor={`${record.run.id}-user`}>
           <AgentAvatar />
           <div className="message-content">
@@ -1648,7 +1786,7 @@ export function RunMessages({
   )
 }
 
-function RunInteraction({ id }: { id: string }) {
+export function RunInteraction({ id }: { id: string }) {
   const [record, setRecord] = useState<RunUpdate>()
   const [error, setError] = useState('')
   useEffect(() => {

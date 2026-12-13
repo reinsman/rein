@@ -39,6 +39,41 @@ impl Harness {
     fn workflow(&self) -> Value {
         self.api("GET", "/api/workflow", Value::Null)
     }
+    fn group_post(&self, requirement: Uuid, text: &str, agent: Option<&str>) -> Value {
+        let mut parts = vec![json!({"type":"text","text":text})];
+        if let Some(agent) = agent {
+            parts.insert(0, json!({"type":"mention","agent_id":agent}));
+        }
+        self.api(
+            "POST",
+            &format!("/api/requirements/{requirement}/chat"),
+            json!({"request_id":Uuid::new_v4(),"parts":parts}),
+        )
+    }
+    fn group_reply(&self, requirement: Uuid, message: &Value) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let group = self.api(
+                "GET",
+                &format!("/api/requirements/{requirement}/chat"),
+                Value::Null,
+            );
+            if let Some(reply) = group["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|reply| reply["reply_to"] == message["message_id"])
+            {
+                assert_eq!(reply["kind"], "assistant", "{reply}");
+                return reply["record"]["run"].clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "waiting for group reply: {group}"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
     fn wait_workflow(&self, predicate: impl Fn(&Value) -> bool) -> Value {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
@@ -348,12 +383,9 @@ fn native_workspace_defaults_to_type_directory_and_projects_use_their_preferred_
         "/api/workflow/settings",
         json!({"main_agent":"codex","coding_agents":["pi"],"automatic":false}),
     );
-    let chat = h.api(
-        "POST",
-        &format!("/api/requirements/{requirement}/chat"),
-        json!({"prompt":"添加任务：验证工作目录","request_id":Uuid::new_v4()}),
-    )["run"]
-        .clone();
+    h.group_post(requirement, "添加任务：验证工作目录", None);
+    let post = h.group_post(requirement, "讨论工作目录。", Some("codex"));
+    let chat = h.group_reply(requirement, &post);
     let expected = json!(preferred.canonicalize().unwrap());
     assert_eq!(chat["working_directory"], expected);
     h.wait(&chat, &["completed"]);
@@ -400,7 +432,7 @@ fn native_workspace_defaults_to_type_directory_and_projects_use_their_preferred_
             .as_str()
             .is_some_and(|text| text.contains("Use the project glossary.\nReport test results."))
     }));
-    for expected_start in ["You are the main Agent", "REIN TASK RUNTIME"] {
+    for expected_start in ["You are codex, an addressed Agent", "REIN TASK RUNTIME"] {
         assert!(entries.iter().any(|entry| {
             let request = &entry["request"];
             let text = match request["method"].as_str() {
@@ -541,22 +573,18 @@ fn project_and_agent_instructions_are_frozen_for_native_session_resume() {
             "/api/workflow/settings",
             json!({"main_agent":provider,"automatic":false}),
         );
-        let chat = |requirement: Uuid, session: Option<&str>| {
-            let run = h.api(
-                "POST",
-                &format!("/api/requirements/{requirement}/chat"),
-                json!({
-                    "prompt":"Continue the discussion.",
-                    "session_id":session,
-                    "request_id":Uuid::new_v4()
-                }),
-            )["run"]
-                .clone();
-            let record = h.wait(&run, &["completed"]);
-            assert!(!record["prompt"].as_str().unwrap().contains("Project rules"));
+        let chat = |requirement: Uuid| {
+            let message = h.group_post(requirement, "Continue the discussion.", Some(provider));
+            let run = h.group_reply(requirement, &message);
+            assert!(
+                !h.get(&run)["prompt"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Project rules")
+            );
             run
         };
-        let first = chat(requirement, None);
+        let first = chat(requirement);
         let session = first["session_id"].as_str().unwrap();
         let previous = project.clone();
         project["custom_instructions"] = json!("Project rules B.");
@@ -569,8 +597,8 @@ fn project_and_agent_instructions_are_frozen_for_native_session_resume() {
         h.api("PUT", &format!("/api/agents/{provider}"), agent);
         h.ok(&["daemon", "restart"]);
 
-        assert_eq!(chat(requirement, Some(session))["session_id"], session);
-        assert_ne!(chat(other_requirement, None)["session_id"], session);
+        assert_eq!(chat(requirement)["session_id"], session);
+        assert_ne!(chat(other_requirement)["session_id"], session);
         let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
         let inputs: Vec<String> = trace
             .lines()
@@ -592,6 +620,10 @@ fn project_and_agent_instructions_are_frozen_for_native_session_resume() {
         assert!(
             inputs[2].contains("Project rules B.") && inputs[2].contains("Agent preference B.")
         );
+        h.sql(&format!(
+            "UPDATE local_sessions SET blocked=1 WHERE id='{session}'"
+        ));
+        assert_eq!(chat(requirement)["session_id"], session);
     }
 }
 
@@ -625,20 +657,13 @@ fn a_task_waits_when_its_extra_directory_overlaps_an_active_workspace() {
     );
     let active = h.start("holder", "slow", None);
     h.wait(&active, &["running"]);
-    let (status, response) = h.http(
-        "POST",
+    let group = h.group_post(requirement, "Discuss this project.", Some("coder"));
+    let queued = h.api(
+        "GET",
         &format!("/api/requirements/{requirement}/chat"),
-        json!({
-            "prompt":"Discuss this project.",
-            "request_id":Uuid::new_v4()
-        }),
+        Value::Null,
     );
-    assert_eq!(status, 400);
-    assert!(
-        response
-            .to_string()
-            .contains("directory already has an active execution")
-    );
+    assert!(queued["executions"][0]["record"].is_null());
     let task = h.api("POST", "/api/tasks", json!({
         "requirement_id":requirement,"title":"Multi-directory task","description":"Use both directories.","role":"coding"
     }))["task"].clone();
@@ -652,6 +677,7 @@ fn a_task_waits_when_its_extra_directory_overlaps_an_active_workspace() {
     h.wait(&active, &["cancelled"]);
     let done = h.wait_workflow(|state| state["tasks"][0]["status"] == "done");
     assert!(done["tasks"][0]["last_run_id"].is_string());
+    h.group_reply(requirement, &group);
 }
 
 #[test]
@@ -2082,14 +2108,13 @@ fn workflow_artifact_conflicts_and_requirement_chat_creation_are_safe() {
         "POST",
         &format!("/api/requirements/{requirement}/chat"),
         json!({
-            "prompt":"添加任务：过期会话不应创建任务",
-            "request_id":Uuid::new_v4(),
-            "session_id":Uuid::new_v4()
+            "parts":[{"type":"mention","agent_id":"missing"},{"type":"text","text":"添加任务：未知 Agent"}],
+            "request_id":Uuid::new_v4()
         }),
     );
     assert_eq!(status, 400);
     assert_eq!(h.workflow()["tasks"].as_array().unwrap().len(), 0);
-    let body = json!({"prompt":"添加任务：需求对话中的直接任务","request_id":request});
+    let body = json!({"parts":[{"type":"text","text":"添加任务：需求对话中的直接任务"}],"request_id":request});
     let first = h.api(
         "POST",
         &format!("/api/requirements/{requirement}/chat"),
@@ -2100,14 +2125,19 @@ fn workflow_artifact_conflicts_and_requirement_chat_creation_are_safe() {
         &format!("/api/requirements/{requirement}/chat"),
         body,
     );
-    assert_eq!(first["run"]["run_id"], second["run"]["run_id"]);
-    h.wait(&first["run"], &["completed"]);
+    assert_eq!(first["message_id"], second["message_id"]);
     let state = h.workflow();
     assert_eq!(state["tasks"].as_array().unwrap().len(), 1);
     assert!(state["tasks"][0]["spec_id"].is_null());
     assert_eq!(state["tasks"][0]["status"], "todo");
     h.ok(&["daemon", "restart"]);
-    assert_eq!(h.workflow()["conversations"], state["conversations"]);
+    let history = h.api(
+        "GET",
+        &format!("/api/requirements/{requirement}/chat"),
+        Value::Null,
+    );
+    assert_eq!(history["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(history["messages"][0]["id"], first["message_id"]);
 }
 
 #[test]

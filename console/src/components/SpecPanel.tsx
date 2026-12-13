@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material'
 import { Check, LoaderCircle } from 'lucide-react'
 import type { AppData } from '../types'
@@ -98,6 +98,17 @@ export function SpecPanel({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [loadError, setLoadError] = useState('')
+  const currentSession = useRef(spec.session_id)
+  useLayoutEffect(() => {
+    if (currentSession.current === spec.session_id) return
+    currentSession.current = spec.session_id
+    pendingReview.current = null
+    reviewFailed.current = false
+    actionRequest.current = null
+    setReviewRun(null)
+    setTransition(null)
+    setError('')
+  }, [spec.session_id])
   const loadingDocument = documentValue.tab !== tab
   const planning = ['requirements', 'design', 'tasks'].includes(phase)
   const reviewRequested =
@@ -207,7 +218,7 @@ export function SpecPanel({
       disposed = true
       window.clearInterval(timer)
     }
-  }, [spec.id, phase, tab, dirty, saving, reviewRun?.id])
+  }, [spec.id, spec.session_id, phase, tab, dirty, saving, reviewRun?.id])
   useEffect(() => {
     if (!dirty) return
     const warn = (event: BeforeUnloadEvent) => {
@@ -226,12 +237,17 @@ export function SpecPanel({
       baseline.current = document
       setDirty(false)
       changeView('preview')
-      if (changed) {
+      if (changed && currentSession.current === spec.session_id) {
         pendingReview.current = { name: files[tab], id: crypto.randomUUID() }
         await reviewSavedDocument()
       }
-      notify('文档已保存，主 Agent 将在对应阶段审阅')
+      notify(
+        currentSession.current === spec.session_id
+          ? '文档已保存，主 Agent 将在对应阶段审阅'
+          : '文档已保存',
+      )
     } catch (failure) {
+      if (currentSession.current !== spec.session_id) return
       setError(
         `${pendingReview.current ? '文档已保存，但主 Agent 尚未完成审阅：' : ''}${failure instanceof Error ? failure.message : '保存失败'}`,
       )
@@ -249,7 +265,9 @@ export function SpecPanel({
       `我手动修改并保存了 ${request.name}。请先读取改动，回到对应阶段审阅并澄清产品问题；没有问题后询问我是否进入下一阶段。不要把保存当作确认，不要覆盖我的修改或提前修改后续文档。`,
       request.id,
       { edited_document: request.name },
+      spec.session_id,
     )
+    if (currentSession.current !== spec.session_id) return
     setReviewRun({ id: response.run.id })
     await reinService.refreshWorkflow()
   }
@@ -276,9 +294,11 @@ export function SpecPanel({
           prompt,
           actionRequest.current.id,
           choice ? { next_document: choice } : undefined,
+          spec.session_id,
         )
       } else await workflowService.specAction(spec.id, value)
       await reinService.refreshWorkflow()
+      if (currentSession.current !== spec.session_id) return
       actionRequest.current = null
       setTransition(null)
       notify(
@@ -289,7 +309,9 @@ export function SpecPanel({
             : '工作流状态已更新',
       )
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '操作失败')
+      if (currentSession.current === spec.session_id) {
+        setError(failure instanceof Error ? failure.message : '操作失败')
+      }
     } finally {
       setSaving(false)
     }

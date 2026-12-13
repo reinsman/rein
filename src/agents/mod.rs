@@ -105,7 +105,7 @@ fn read_retired_remote<'de, D: serde::Deserializer<'de>>(
 }
 
 impl AgentConfig {
-    fn memory_enabled(&self) -> bool {
+    pub(crate) fn memory_enabled(&self) -> bool {
         matches!(self.memory, Some(memory::MemoryConfig::Openviking { .. }))
     }
 

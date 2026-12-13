@@ -56,6 +56,7 @@ impl Workflow {
                     directory: Some(directory),
                     project,
                     memory_prompt,
+                    ..Default::default()
                 },
             )
             .await

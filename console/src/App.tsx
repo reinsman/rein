@@ -393,6 +393,7 @@ export default function App() {
                 userName={userName}
                 sendMode={preferences.sendMode}
                 canSplitChat={canSplitChat}
+                onSessionsDeleted={refreshHistoryIndex}
                 onForkVisibilityChange={setForkOpen}
                 onSettings={() => setSettings(true)}
               />
@@ -416,7 +417,6 @@ export default function App() {
               data={data}
               scope={scope}
               onTask={showTask}
-              onMembers={() => setInfo('members')}
               notify={notify}
               sendMode={preferences.sendMode}
               canSplitChat={canSplitChat}

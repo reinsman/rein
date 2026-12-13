@@ -146,6 +146,14 @@ pub fn router(
         .route("/api/specs", post(create_spec))
         .route("/api/specs/{id}/action", post(spec_action))
         .route("/api/specs/{id}/chat", post(spec_chat))
+        .route(
+            "/api/specs/{id}/sessions",
+            get(specs_history).post(specs_session),
+        )
+        .route(
+            "/api/specs/{id}/sessions/{session}",
+            axum::routing::delete(delete_specs_session),
+        )
         .route("/api/specs/{id}/start", post(start_spec))
         .route("/api/specs/{id}/plan", get(spec_plan))
         .route("/api/specs/{id}/tasks", post(submit_spec_task))
@@ -155,10 +163,9 @@ pub fn router(
         )
         .route("/api/tasks", post(create_task))
         .route(
-            "/api/requirements/{id}/conversation",
-            get(requirement_conversation),
+            "/api/requirements/{id}/chat",
+            get(group_history).post(post_group_chat),
         )
-        .route("/api/requirements/{id}/chat", post(requirement_chat))
         .route("/api/tasks/{id}", axum::routing::delete(delete_task))
         .route("/api/tasks/{id}/action", post(task_action))
         .route("/api/tasks/{id}/chat", post(task_chat))
@@ -297,44 +304,63 @@ async fn chat_mentions(
         }
     }
     let mut output = std::collections::BTreeMap::<_, Vec<_>>::new();
-    if scopes.is_empty() {
-        return Ok(output);
-    }
-    let runs: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT id,session_id,json_extract(snapshot,'$.mentions') FROM local_runs
-         WHERE session_id IN (SELECT value FROM json_each(?))
-           AND json_type(snapshot,'$.mentions')='object'
-         ORDER BY rowid",
+    let runs: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT r.id,r.session_id,json_extract(r.snapshot,'$.mentions'),
+                COALESCE(json_extract(s.chat_context,'$.spec_id'),json_extract(s.chat_context,'$.requirement_id'), g.requirement_id)
+         FROM local_runs r LEFT JOIN local_sessions s ON s.id=r.session_id
+         LEFT JOIN group_agent_sessions g ON g.session_id=r.session_id
+         WHERE json_type(r.snapshot,'$.mentions')='object'
+           AND (g.requirement_id IS NOT NULL OR s.chat_context IS NOT NULL OR r.session_id IN (SELECT value FROM json_each(?)))
+         ORDER BY r.rowid",
     )
     .bind(serde_json::to_string(&scopes.keys().collect::<Vec<_>>())?)
     .fetch_all(&s.local.store.pool)
     .await?;
-    for (run_id, session, mentions) in runs {
+    for (run_id, session, mentions, scope) in runs {
         let mentions: std::collections::BTreeMap<String, Vec<String>> =
             serde_json::from_str(&mentions)?;
-        if let Some(recipients) = scopes.get(&session) {
-            for (item_id, names) in mentions {
-                let entry = json!({"run_id":run_id,"item_id":item_id,"names":names});
-                for &scope in recipients {
-                    output.entry(scope.into()).or_default().push(entry.clone());
-                }
+        let recipients = scopes.get(&session).map(Vec::as_slice).unwrap_or_default();
+        for (item_id, names) in mentions {
+            let entry = json!({"run_id":run_id,"item_id":item_id,"names":names});
+            for scope in recipients
+                .iter()
+                .copied()
+                .chain(scope.as_deref().filter(|scope| !recipients.contains(scope)))
+            {
+                output.entry(scope.into()).or_default().push(entry.clone());
             }
         }
     }
     Ok(output)
 }
-async fn requirement_conversation(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
-    Ok(Json(json!(s.workflow.conversation(&id).await?)))
+#[derive(Deserialize)]
+struct GroupHistoryQuery {
+    before: Option<i64>,
+    after: Option<i64>,
 }
-async fn requirement_chat(
+
+async fn group_history(
     State(s): State<WebState>,
     Path(id): Path<String>,
-    Json(body): Json<SpecChat>,
+    Query(query): Query<GroupHistoryQuery>,
 ) -> ApiResult {
     Ok(Json(
-        json!({"run":s.workflow.requirement_chat(&id,body.prompt,body.request_id,&s.origin,body.session_id.as_deref()).await?}),
+        s.workflow
+            .group_history(&id, query.before, query.after)
+            .await?,
     ))
 }
+
+async fn post_group_chat(
+    State(s): State<WebState>,
+    Path(id): Path<String>,
+    Json(body): Json<crate::workflow::GroupPost>,
+) -> ApiResult {
+    Ok(Json(
+        s.workflow.post_group_chat(&id, body, &s.origin).await?,
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TaskChat {
@@ -671,7 +697,34 @@ async fn history(
     ))
 }
 #[derive(Deserialize)]
-struct DeleteAgentSession {
+#[serde(deny_unknown_fields)]
+struct SwitchChatSession {
+    session_id: Option<String>,
+}
+
+async fn specs_history(
+    State(s): State<WebState>,
+    Path(id): Path<String>,
+    Query(q): Query<HistoryQuery>,
+) -> ApiResult {
+    Ok(Json(
+        s.workflow
+            .spec_history(&id, &q.session_id, &q.before)
+            .await?,
+    ))
+}
+
+async fn specs_session(
+    State(s): State<WebState>,
+    Path(id): Path<String>,
+    Json(body): Json<SwitchChatSession>,
+) -> ApiResult {
+    let (session_id, context) = s.workflow.switch_spec_session(&id, body.session_id).await?;
+    Ok(Json(json!({"session_id":session_id,"context":context})))
+}
+
+#[derive(Deserialize)]
+struct DeleteChatSession {
     #[serde(default)]
     current_session_id: String,
     #[serde(default)]
@@ -680,17 +733,30 @@ struct DeleteAgentSession {
 async fn delete_agent_session(
     State(s): State<WebState>,
     Path((name, id)): Path<(String, String)>,
-    Json(body): Json<DeleteAgentSession>,
+    Json(body): Json<DeleteChatSession>,
 ) -> ApiResult {
     let project_session = s.workflow.owns_chat_session(&id).await;
     s.local
-        .delete_agent_session(
-            &name,
+        .delete_chat_session(
+            crate::local::SessionOwner::Agent {
+                name: &name,
+                project_session,
+            },
             &id,
             &body.current_session_id,
             body.delete_remote,
-            project_session,
+            async |_| Ok(()),
         )
+        .await?;
+    Ok(Json(json!({"deleted": true})))
+}
+async fn delete_specs_session(
+    State(s): State<WebState>,
+    Path((id, session)): Path<(String, String)>,
+    Json(body): Json<DeleteChatSession>,
+) -> ApiResult {
+    s.workflow
+        .delete_spec_session(&id, &session, &body.current_session_id, body.delete_remote)
         .await?;
     Ok(Json(json!({"deleted": true})))
 }
@@ -702,6 +768,7 @@ async fn agent_memory(State(s): State<WebState>, Path(name): Path<String>) -> Ap
         "SELECT run.session_id,run.id,substr(run.prompt,1,160),fork.source_session_id
          FROM local_runs AS run LEFT JOIN local_chat_forks AS fork ON fork.id=run.session_id
          WHERE run.agent_id=? AND COALESCE(fork.deleted,0)=0
+         AND NOT EXISTS (SELECT 1 FROM group_agent_sessions g WHERE g.session_id=run.session_id)
          GROUP BY run.session_id HAVING run.rowid=MIN(run.rowid) ORDER BY MIN(run.rowid) DESC",
     )
     .bind(&name)
@@ -1029,7 +1096,7 @@ async fn events(State(s): State<WebState>, Path(name): Path<String>) -> impl Int
                     let event = Event::default().event("sessions_deleted").json_data(ids)?;
                     tokio::select! { _ = s.stop.cancelled() => return Ok(()), result = tx.send(Ok(event)) => { result?; } }
                 }
-                let rows = sqlx::query("SELECT id,version FROM local_runs WHERE agent_id=? ORDER BY rowid DESC LIMIT 20").bind(&name).fetch_all(&s.local.store.pool).await?;
+                let rows = sqlx::query("SELECT id,version FROM local_runs WHERE agent_id=? AND NOT EXISTS (SELECT 1 FROM group_agent_sessions g WHERE g.session_id=local_runs.session_id) ORDER BY rowid DESC LIMIT 20").bind(&name).fetch_all(&s.local.store.pool).await?;
                 for row in rows.into_iter().rev() {
                     let id: String = row.get("id");
                     let version: i64 = row.get("version");

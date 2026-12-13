@@ -67,10 +67,25 @@ test('chat previews workspace files and clears an at-mention only after it is vi
   const unread = node.locator('.node-mention')
 
   const response = await request.post(`/api/requirements/${requirement.id}/chat`, {
-    data: { prompt: 'fixture-chat-references', request_id: randomUUID() },
+    data: {
+      parts: [
+        { type: 'mention', agent_id: 'pi' },
+        { type: 'text', text: 'fixture-chat-references' },
+      ],
+      request_id: randomUUID(),
+    },
   })
   expect(response.ok()).toBe(true)
-  const { run } = await response.json()
+  const { message_id } = await response.json()
+  let run: { run_id: string }
+  await expect
+    .poll(async () => {
+      const history = await (await request.get(`/api/requirements/${requirement.id}/chat`)).json()
+      run = history.messages.find((item: { reply_to?: string }) => item.reply_to === message_id)
+        ?.record?.run
+      return run?.run_id
+    })
+    .toBeTruthy()
   await expect(unread).toBeVisible()
   const observerContext = await browser.newContext({ baseURL: new URL(page.url()).origin })
   const observer = await observerContext.newPage()
@@ -94,11 +109,12 @@ test('chat previews workspace files and clears an at-mention only after it is vi
   await expect(observerUnread).toHaveCount(0)
   await observerContext.close()
   for (const author of ['user', 'agent']) {
-    const header = page.locator(`[data-run-anchor="${run.run_id}-${author}"] .message-author`)
+    const id = author === 'user' ? message_id : run!.run_id
+    const header = page.locator(`[data-run-anchor="${id}-${author}"] .message-author`)
     const gap = await header.evaluate((element) => {
       const name = element.firstElementChild!.getBoundingClientRect()
       const time = element.querySelector('time')!.getBoundingClientRect()
-      return time.left - name.right
+      return Math.max(name.left, time.left) - Math.min(name.right, time.right)
     })
     expect(gap).toBe(11)
   }
@@ -117,7 +133,7 @@ test('chat previews workspace files and clears an at-mention only after it is vi
   await answer.getByRole('button', { name: '符号链接', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('alert')).toContainText('符号链接')
   await expect(page.getByRole('dialog')).not.toContainText('outside content')
-  const blocked = await request.post(`/api/runs/${run.run_id}/file`, {
+  const blocked = await request.post(`/api/runs/${run!.run_id}/file`, {
     data: { path: '../secret-outside.txt' },
   })
   expect(blocked.status()).toBe(400)
@@ -504,7 +520,7 @@ test('Spec conversations stay isolated and requirement chat creates direct tasks
   await expect(page.getByText('只属于 A 的讨论', { exact: true })).toBeVisible()
   await expect(page.getByText('只属于 B 的讨论', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: requirement.title, exact: true }).click()
-  await expect(composer).toHaveValue('需求讨论草稿')
+  await expect(composer).toHaveText('需求讨论草稿')
   await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('添加任务：补充配置文档')
   await page.getByRole('button', { name: '发送消息按钮', exact: true }).click()
   const ownAuthor = page.locator('.message.own').filter({ hasText: '添加任务：补充配置文档' })
@@ -1346,6 +1362,42 @@ test('sidebar follows Spec generation, interaction and failure away from the Spe
   await page.getByRole('button', { name: '展开侧栏', exact: true }).click()
   await expect(specStatus).toHaveCount(0)
   expect(streams).toBe(1)
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const before = await (await request.get(`/api/specs/${spec.id}/sessions`)).json()
+  await page.getByRole('button', { name: '新对话', exact: true }).click()
+  await expect(specWorkspace.getByText(/主 Agent 执行失败/)).toHaveCount(0)
+  const fresh = await (await request.get(`/api/specs/${spec.id}/sessions`)).json()
+  expect(fresh.session_id).not.toBe(before.session_id)
+  expect(fresh.runs).toEqual([])
+  await page.reload()
+  await expect(specWorkspace).toBeVisible()
+  await expect(specWorkspace.getByText(/主 Agent 执行失败/)).toHaveCount(0)
+  const reloaded = await (await request.get('/api/workflow')).json()
+  expect(reloaded.specs.find((item: { id: string }) => item.id === spec.id).error).toBeNull()
+  const previous = await (
+    await request.get(`/api/specs/${spec.id}/sessions?session_id=${before.session_id}`)
+  ).json()
+  expect(previous.runs[0].run.state).toBe('failed')
+
+  await page.route(
+    `**/api/specs/${spec.id}/chat`,
+    (route) => route.fulfill({ status: 400, json: { error: '模拟文档审阅失败' } }),
+    { times: 1 },
+  )
+  const artifact = `/api/artifacts/${spec.id}/requirements.md`
+  const { content } = await (await request.get(artifact)).json()
+  await specWorkspace.getByRole('button', { name: '源码', exact: true }).click()
+  await replaceMarkdown(
+    page,
+    specWorkspace.getByRole('textbox', { name: 'Spec 文档' }),
+    `${content}\n\n保留这次文档编辑。`,
+  )
+  await specWorkspace.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(specWorkspace.getByText(/模拟文档审阅失败/)).toBeVisible()
+  await page.getByRole('button', { name: '新对话', exact: true }).click()
+  await expect(specWorkspace.getByText(/模拟文档审阅失败/)).toHaveCount(0)
+  expect((await (await request.get(artifact)).json()).content).toContain('保留这次文档编辑。')
 })
 
 test('a failed Spec task in Todo warns both nodes and clears after retry', async ({
@@ -1456,4 +1508,359 @@ test('a failed Spec task in Todo warns both nodes and clears after retry', async
   await expect(card).toContainText('已完成')
   await expect(requirementStatus).toHaveCount(0)
   await expect(specStatus.and(page.locator('[data-state="failed"]'))).toHaveCount(0)
+})
+
+test('requirement group dispatches selected mentions and records one public OpenViking session', async ({
+  page,
+  request,
+}) => {
+  const { project, requirement } = await projectWithSpec(request, '群聊协作')
+  const { agents } = await (await request.get('/api/agents')).json()
+  const runtime = dirname(agents.find((agent: { name: string }) => agent.name === 'pi').directory)
+  const settings = await (await request.get('/api/openviking/settings')).json()
+  const connection = JSON.parse(
+    readFileSync(join(runtime, settings.url ? 'memory.json' : 'ov-connection.json'), 'utf8'),
+  )
+  if (!settings.url)
+    expect((await request.put('/api/openviking/settings', { data: connection })).ok()).toBe(true)
+  for (const [name, provider, peer] of [
+    ['Chris', 'pi', 'chris-peer'],
+    ['Mina', 'codex', 'mina-peer'],
+  ]) {
+    const { skills: _skills, ...base } = agents.find(
+      (agent: { name: string }) => agent.name === provider,
+    )
+    expect(
+      (
+        await request.post('/api/agents', {
+          data: {
+            ...base,
+            name,
+            memory: { provider: 'openviking', base_path: `viking://~/peers/${peer}/memories` },
+          },
+        })
+      ).ok(),
+    ).toBe(true)
+    expect(
+      (await request.post(`/api/agents/${name}/availability`, { data: { enabled: true } })).ok(),
+    ).toBe(true)
+  }
+  expect(
+    (
+      await request.post('/api/workflow/settings', {
+        data: {
+          main_agent: null,
+          coding_agents: ['pi'],
+          review_agents: ['codex'],
+          automatic: false,
+        },
+      })
+    ).ok(),
+  ).toBe(true)
+
+  await select(page, project.name, requirement.title)
+  const group = page.getByRole('region', { name: '需求群聊', exact: true })
+  const members = group.getByRole('list', { name: '群聊成员' })
+  await expect(members.getByRole('listitem')).toContainText(['Chris', 'Mina', 'codex', 'pi'])
+  await expect(group.getByRole('button', { name: /新对话|会话历史/ })).toHaveCount(0)
+  const composer = group.getByRole('textbox', { name: '发送消息', exact: true })
+  const timeline = group.getByRole('log', { name: '群聊记录', exact: true })
+  const pick = group.getByRole('listbox', { name: '选择要 @ 的 Agent' })
+  const send = group.getByRole('button', { name: '发送消息按钮', exact: true })
+  const path = `/api/requirements/${requirement.id}/chat`
+  async function history() {
+    return (await request.get(path)).json()
+  }
+
+  await composer.fill('@Chris')
+  await expect(pick.getByRole('option', { name: /Chris/ })).toBeVisible()
+  await composer.press('Escape')
+  await send.click()
+  await expect(timeline.getByText('@Chris', { exact: true })).toBeVisible()
+  await expect(timeline.locator('.group-mention')).toHaveCount(0)
+  expect((await history()).executions).toEqual([])
+  for (let index = 0; index < 11; index++) {
+    expect(
+      (
+        await request.post(path, {
+          data: {
+            request_id: randomUUID(),
+            parts: [{ type: 'text', text: `最近消息 ${index}` }],
+          },
+        })
+      ).ok(),
+    ).toBe(true)
+  }
+  const recent = (await history()).messages
+    .slice(-10)
+    .map((message: { content: string }) => message.content)
+
+  await composer.fill('@Chris')
+  await pick.getByRole('option', { name: /Chris/ }).click()
+  await page.keyboard.insertText('@Mina')
+  await pick.getByRole('option', { name: /Mina/ }).click()
+  await page.keyboard.insertText('请分别回复')
+  await expect(composer.locator('.group-mention')).toHaveText(['@Chris', '@Mina'])
+  const submitted = page.waitForResponse(
+    (response) => response.url().endsWith(path) && response.request().method() === 'POST',
+  )
+  await send.click()
+  const { message_id } = await (await submitted).json()
+  await expect(timeline.locator('.group-mention')).toHaveText(['@Chris', '@Mina'])
+
+  async function replies(replyTo: string) {
+    return (await history()).messages.filter(
+      (message: { kind: string; reply_to: string }) =>
+        message.kind === 'assistant' && message.reply_to === replyTo,
+    )
+  }
+  await expect.poll(async () => (await replies(message_id)).length).toBe(2)
+  const initial = await replies(message_id)
+  expect(initial.map((reply: { agent_id: string }) => reply.agent_id).sort()).toEqual([
+    'Chris',
+    'Mina',
+  ])
+  for (const reply of initial) {
+    const { prompt } = await (await request.get(`/api/runs/${reply.record.run.run_id}`)).json()
+    const context = JSON.parse(
+      prompt.split('RECENT GROUP MESSAGES (oldest first):\n')[1].split('\nUSER MESSAGE:\n')[0],
+    )
+    expect(context.map((message: { 内容: string }) => message.内容)).toEqual(recent)
+    expect(prompt.split('\nUSER MESSAGE:\n').at(-1)).toBe('请分别回复')
+  }
+  const resend = await request.post(path, {
+    data: {
+      request_id: randomUUID(),
+      parts: [
+        { type: 'mention', agent_id: 'Chris' },
+        { type: 'text', text: '继续讨论' },
+      ],
+    },
+  })
+  const { message_id: followup } = await resend.json()
+  await expect.poll(async () => (await replies(followup)).length).toBe(1)
+  const second = (await replies(followup))[0]
+  expect(second.record.run.session_id).toBe(
+    initial.find((reply: { agent_id: string }) => reply.agent_id === 'Chris').record.run.session_id,
+  )
+  expect((await (await request.get('/api/agents/Chris/history')).json()).sessions).toEqual([])
+
+  const direct = await request.post(path, {
+    data: {
+      request_id: randomUUID(),
+      parts: [{ type: 'text', text: '添加任务：测试群系统消息' }],
+    },
+  })
+  const { message_id: taskId } = await direct.json()
+  expect(
+    (await request.post(`/api/tasks/${taskId}/action`, { data: { action: 'start' } })).ok(),
+  ).toBe(true)
+
+  async function recordings() {
+    const { result } = await (
+      await request.get(`${connection.url}/api/v1/sessions`, {
+        headers: { 'x-api-key': connection.api_key },
+      })
+    ).json()
+    return result.filter((session: { session_id: string }) =>
+      session.session_id.startsWith('rein-group-p-qun-liao-xie-zuo--r-qun-liao-xie-zuo-xu-qiu--'),
+    )
+  }
+  await expect
+    .poll(
+      async () => {
+        const session = (await recordings())[0]
+        return session?.messages
+          .filter((msg: { peer_id?: string }) => msg.peer_id)
+          .map((msg: { peer_id: string }) => msg.peer_id)
+      },
+      { timeout: 12000 },
+    )
+    .toEqual(expect.arrayContaining(['chris-peer', 'mina-peer', 'rein-system']))
+  const saved = await recordings()
+  expect(saved).toHaveLength(1)
+  expect(
+    saved[0].messages.filter((msg: { turn_id: string }) => msg.turn_id === message_id),
+  ).toHaveLength(1)
+  expect(
+    saved[0].messages.some((msg: { content: string }) =>
+      msg.content.includes('RECENT GROUP MESSAGES'),
+    ),
+  ).toBe(false)
+  await page.reload()
+  await expect(timeline.locator('.group-mention')).toHaveText(['@Chris', '@Mina', '@Chris'])
+})
+
+test('a new Spec conversation starts empty after task activity', async ({ page, request }) => {
+  const { project, requirement } = await projectWithSpec(request, 'Spec 任务通知')
+  const created = await request.post('/api/specs', {
+    data: {
+      requirement_id: requirement.id,
+      title: '计算器功能',
+      description: '实现基础计算器',
+      start: true,
+    },
+  })
+  await expect(created).toBeOK()
+  const { spec } = await created.json()
+  const path = `/api/specs/${spec.id}/sessions`
+  const history = async () => await (await request.get(path)).json()
+  await expect.poll(async () => (await history()).runs[0]?.run.state).toBe('completed')
+  for (const [prompt, phase] of [
+    ['确认需求，继续设计', 'design'],
+    ['确认设计，拆分任务', 'tasks'],
+    ['确认任务，开始构建', 'building'],
+  ]) {
+    const response = await request.post(`/api/specs/${spec.id}/chat`, {
+      data: { prompt, request_id: randomUUID(), session_id: spec.session_id },
+    })
+    await expect(response).toBeOK()
+    await expect.poll(async () => (await history()).runs[0]?.run.state).toBe('completed')
+    await expect
+      .poll(async () => {
+        const workflow = await (await request.get('/api/workflow')).json()
+        return workflow.specs.find((item: { id: string }) => item.id === spec.id)?.phase
+      })
+      .toBe(phase)
+  }
+  const { tasks } = await (await request.get('/api/workflow')).json()
+  const task = tasks.find((item: { spec_id: string }) => item.spec_id === spec.id)
+  await expect(
+    await request.post(`/api/tasks/${task.id}/action`, { data: { action: 'start' } }),
+  ).toBeOK()
+  await select(page, project.name, requirement.title)
+  await page.getByRole('button', { name: '打开 Spec 计算器功能', exact: true }).click()
+  const chat = page.getByRole('region', { name: 'Agent 对话', exact: true })
+  const notices = chat.locator('[data-task-message="started"]')
+  await expect(notices).toHaveCount(1)
+  await chat.getByRole('button', { name: '新对话', exact: true }).click()
+  await expect.poll(async () => (await history()).session_id).not.toBe(spec.session_id)
+  await expect(notices).toHaveCount(0)
+  await expect(chat.getByText('与 pi 开始对话', { exact: true })).toBeVisible()
+  await page.reload()
+  await expect(chat.getByText('与 pi 开始对话', { exact: true })).toBeVisible()
+  await expect(notices).toHaveCount(0)
+  await chat.getByRole('button', { name: '会话历史', exact: true }).click()
+  await chat.getByText('请创建 Spec「计算器功能」。', { exact: true }).click()
+  await expect(notices).toHaveCount(1)
+})
+
+test('Chinese Spec titles use ASCII OpenViking sessions for new and historical conversations', async ({
+  page,
+  request,
+}) => {
+  const { project, requirement } = await projectWithSpec(request, '历史验证')
+  const { agents } = await (await request.get('/api/agents')).json()
+  const { skills: _skills, ...base } = agents.find((agent: { name: string }) => agent.name === 'pi')
+  const settings = await (await request.get('/api/openviking/settings')).json()
+  const connection = JSON.parse(
+    readFileSync(
+      join(dirname(base.directory), settings.url ? 'memory.json' : 'ov-connection.json'),
+      'utf8',
+    ),
+  )
+  if (!settings.url)
+    expect((await request.put('/api/openviking/settings', { data: connection })).ok()).toBe(true)
+  const name = 'spec-ov-chinese'
+  expect(
+    (
+      await request.post('/api/agents', {
+        data: {
+          ...base,
+          name,
+          memory: {
+            provider: 'openviking',
+            base_path: 'viking://~/peers/spec-ov-chinese/memories',
+          },
+        },
+      })
+    ).ok(),
+  ).toBe(true)
+  expect(
+    (await request.post(`/api/agents/${name}/availability`, { data: { enabled: true } })).ok(),
+  ).toBe(true)
+  expect(
+    (
+      await request.post('/api/workflow/settings', {
+        data: {
+          main_agent: name,
+          coding_agents: ['pi'],
+          review_agents: ['codex'],
+          automatic: false,
+        },
+      })
+    ).ok(),
+  ).toBe(true)
+  const { spec } = await (
+    await request.post('/api/specs', {
+      data: {
+        requirement_id: requirement.id,
+        title: '计算器功能',
+        description: '验收历史',
+        start: true,
+      },
+    })
+  ).json()
+  const path = `/api/specs/${spec.id}/sessions`
+  async function history() {
+    return (await request.get(path)).json()
+  }
+  await expect.poll(async () => (await history()).runs[0]?.run.state).toBe('completed')
+  const initial = await history()
+  const old = initial.session_id
+  async function ovSession(turn: string): Promise<string | undefined> {
+    const { result } = await (
+      await request.get(`${connection.url}/api/v1/sessions`, {
+        headers: { 'x-api-key': connection.api_key },
+      })
+    ).json()
+    return result.find((session: { messages: { turn_id: string }[] }) =>
+      session.messages.some((message) => message.turn_id === turn),
+    )?.session_id
+  }
+  const pattern =
+    /^rein-p-li-shi-yan-zheng--r-li-shi-yan-zheng-xu-qiu--s-ji-suan-qi-gong-neng--[0-9a-f]{32}$/
+  const oldRun = initial.runs[0].run.run_id
+  await expect.poll(() => ovSession(oldRun)).toMatch(pattern)
+  await select(page, project.name, requirement.title)
+  await page.getByRole('button', { name: '打开 Spec 计算器功能', exact: true }).click()
+  const composer = page.getByRole('textbox', { name: '发送消息', exact: true })
+  let releaseSwitch!: () => void
+  const pendingSwitch = new Promise<void>((resolve) => {
+    releaseSwitch = resolve
+  })
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().method() === 'POST') await pendingSwitch
+    await route.continue()
+  })
+  try {
+    await page.getByRole('button', { name: '新对话', exact: true }).click()
+    await expect(composer).toBeDisabled()
+  } finally {
+    releaseSwitch()
+  }
+  await expect.poll(async () => (await history()).session_id).not.toBe(old)
+  await composer.fill('新会话验证')
+  await composer.press('Enter')
+  await expect.poll(async () => (await history()).runs[0]?.run.state).toBe('completed')
+  const current = await history()
+  const newRun = current.runs[0].run.run_id
+  await expect.poll(() => ovSession(newRun)).toMatch(pattern)
+  expect(await ovSession(newRun)).not.toBe(await ovSession(oldRun))
+  await page.getByRole('button', { name: '会话历史', exact: true }).click()
+  const panel = page.getByRole('region', { name: '会话历史', exact: true })
+  const title = '请创建 Spec「计算器功能」。'
+  await panel.getByText(title, { exact: true }).hover()
+  await panel.getByRole('button', { name: `删除会话 ${title}`, exact: true }).click()
+  await panel.getByRole('checkbox', { name: '同时删除 OpenViking 会话' }).check()
+  await panel
+    .getByRole('group', { name: '确认删除会话' })
+    .getByRole('button', { name: '删除', exact: true })
+    .click()
+  await expect(panel.getByText(title, { exact: true })).toHaveCount(0)
+  expect((await history()).sessions.map((session: { id: string }) => session.id)).toEqual([
+    current.session_id,
+  ])
+  expect(await ovSession(oldRun)).toBeUndefined()
+  expect(await ovSession(newRun)).toMatch(pattern)
 })

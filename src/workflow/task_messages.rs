@@ -8,6 +8,7 @@ impl TaskMessage {
             event_key: format!("{}:{}:{kind}:{key}", task.id, task.attempt),
             requirement_id: task.requirement_id.clone(),
             spec_id: task.spec_id.clone(),
+            session_id: None,
             task_id: task.id.clone(),
             run_id: task.run_id.clone().or(task.last_run_id.clone()),
             agent_id: task.agent_id.clone().unwrap_or_default(),
@@ -22,19 +23,99 @@ impl TaskMessage {
                 .then(|| Uuid::new_v4().to_string()),
             update_done: false,
             update_error: None,
+            memory_sessions: Vec::new(),
         }
     }
 }
 
 impl Workflow {
-    pub(super) fn publish_task_message(state: &mut Snapshot, message: TaskMessage) {
+    pub(super) fn publish_task_message(state: &mut Snapshot, mut message: TaskMessage) {
         if !state
             .messages
             .iter()
             .any(|existing| existing.event_key == message.event_key)
         {
+            if let Some(spec) = state
+                .specs
+                .iter()
+                .find(|spec| Some(&spec.id) == message.spec_id.as_ref())
+            {
+                message.session_id = Some(spec.session_id.clone());
+                if let Some(agent) = &state.settings.main_agent
+                    && spec.agent_id.as_ref().is_none_or(|owner| owner == agent)
+                {
+                    message.memory_sessions.push(spec.session_id.clone());
+                }
+            }
             state.messages.push(message);
         }
+    }
+
+    pub(super) async fn backfill_task_message_sessions(&self) -> Result<()> {
+        // Older notices lack a session ID. Use the memory target when available, or the
+        // latest conversation that had already started when the notice was published.
+        let sessions: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT json_extract(s.chat_context,'$.spec_id'),s.id,
+                    CAST(ROUND(unixepoch(MIN(r.created_at),'subsec') * 1000) AS INTEGER)
+             FROM local_sessions s JOIN local_runs r ON r.session_id=s.id
+             WHERE json_extract(s.chat_context,'$.spec_id') IS NOT NULL
+             GROUP BY s.id ORDER BY MIN(r.created_at) DESC, MIN(r.rowid) DESC",
+        )
+        .fetch_all(&self.local.store.pool)
+        .await?;
+        self.edit(|state| {
+            for message in &mut state.messages {
+                let Some(spec_id) = message.spec_id.as_ref() else {
+                    continue;
+                };
+                if message.session_id.is_none() {
+                    message.session_id = message.memory_sessions.first().cloned().or_else(|| {
+                        sessions
+                            .iter()
+                            .find(|(spec, _, started)| {
+                                spec == spec_id && *started <= message.created_at as i64
+                            })
+                            .map(|(_, session, _)| session.clone())
+                    });
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(super) async fn upload_task_messages(&self) -> Result<()> {
+        let agents: Vec<String> = self
+            .local
+            .agents
+            .list()?
+            .into_iter()
+            .filter(|agent| agent.memory_enabled())
+            .map(|agent| agent.name)
+            .collect();
+        if agents.is_empty() {
+            return Ok(());
+        }
+        let pending: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT s.id,s.agent_id,json_extract(message.value,'$.id'),json_extract(message.value,'$.content')
+             FROM workflow_state w, json_each(w.snapshot,'$.messages') message,
+                  json_each(message.value,'$.memory_sessions') target
+             JOIN local_sessions s ON s.id=target.value AND json_extract(s.chat_context,'$.spec_id') IS NOT NULL
+             WHERE s.agent_id IN (SELECT value FROM json_each(?))
+               AND NOT EXISTS (SELECT 1 FROM local_ov_system_messages sent
+                   WHERE sent.session_id=s.id AND sent.message_id=json_extract(message.value,'$.id'))
+             ORDER BY message.key LIMIT 32",
+        ).bind(serde_json::to_string(&agents)?).fetch_all(&self.local.store.pool).await?;
+        for (session, agent, message, content) in pending {
+            if let Err(error) = self
+                .local
+                .upload_system_message(session, &agent, message.clone(), content)
+                .await
+            {
+                eprintln!("reind: OpenViking system message {message} upload failed: {error:#}");
+            }
+        }
+        Ok(())
     }
 
     pub async fn retry_task_update(&self, id: &str) -> Result<()> {

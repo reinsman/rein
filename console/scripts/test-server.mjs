@@ -54,6 +54,8 @@ const openViking = createServer(async (request, response) => {
   }
   if (pathname === sessionsPath && request.method === 'POST') {
     const { session_id, auto_commit_policy, memory_policy } = await readJson(request)
+    if (!/^[A-Za-z0-9-]+$/.test(session_id))
+      return send(400, { status: 'error', error: { code: 'INVALID_ARGUMENT' } })
     if (sessions.has(session_id)) return send(409, { status: 'error' })
     const session = {
       session_id,
@@ -67,8 +69,14 @@ const openViking = createServer(async (request, response) => {
     return send(200, { status: 'ok', result: session })
   }
   const deletion = pathname.match(/^\/openviking\/api\/v1\/sessions\/([^/]+)$/)
+  if (deletion && request.method === 'GET') {
+    const session = sessions.get(decodeURIComponent(deletion[1]))
+    return session
+      ? send(200, { status: 'ok', result: session })
+      : send(404, { status: 'error', error: { code: 'NOT_FOUND' } })
+  }
   if (deletion && request.method === 'DELETE') {
-    const session_id = deletion[1]
+    const session_id = decodeURIComponent(deletion[1])
     const session = sessions.get(session_id)
     if (!session) return send(404, { status: 'error', error: { code: 'NOT_FOUND' } })
     if (session.messages.some(({ content }) => content === '远程删除失败'))
@@ -78,7 +86,7 @@ const openViking = createServer(async (request, response) => {
   }
   const batch = pathname.match(/^\/openviking\/api\/v1\/sessions\/([^/]+)\/messages\/batch$/)
   if (batch && request.method === 'POST') {
-    const session = sessions.get(batch[1])
+    const session = sessions.get(decodeURIComponent(batch[1]))
     if (!session) return send(404, { status: 'error' })
     const { messages } = await readJson(request)
     session.attempts.push(messages[0].content)

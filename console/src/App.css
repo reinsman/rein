@@ -5235,3 +5235,90 @@ button.memory-card-title:hover {
   font-size: 12px;
   line-height: 20px;
 }
+
+.hub-chat-context {
+  margin: 0;
+  padding: 6px 16px;
+  color: var(--secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.group-members {
+  display: flex;
+  flex: none;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 8px 16px 0;
+  max-height: 88px;
+  overflow: auto;
+  list-style: none;
+}
+.group-member {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  color: var(--secondary);
+  font-size: 12px;
+}
+.group-member:hover {
+  color: inherit;
+}
+.group-composer {
+  position: relative;
+  z-index: 1;
+  overflow: visible;
+}
+.group-compose-editor {
+  width: 100%;
+}
+.group-compose-editor .cm-editor {
+  font: inherit;
+  max-height: 140px;
+}
+.group-compose-editor .cm-editor.cm-focused {
+  outline: none;
+}
+.group-compose-editor .cm-content {
+  padding: 4px 0;
+}
+.group-compose-editor .cm-line {
+  padding: 0;
+}
+.group-compose-editor .cm-placeholder {
+  color: var(--secondary);
+}
+.group-mention {
+  border-radius: 4px;
+  background: #e5efff;
+  color: #1246a0;
+  font-weight: 600;
+}
+.group-mention-picker {
+  position: absolute;
+  z-index: 5;
+  inset-inline: 0;
+  bottom: calc(100% + 5px);
+  display: grid;
+  max-height: 200px;
+  overflow: auto;
+  padding: 4px;
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 22px #1e35551a;
+}
+.group-mention-picker > button {
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 7px;
+  border-radius: 4px;
+}
+.group-mention-picker > button:is(:hover, [aria-selected='true']) {
+  background: #edf4ff;
+}
+.group-mention-picker small {
+  margin-inline-start: auto;
+  color: var(--secondary);
+}

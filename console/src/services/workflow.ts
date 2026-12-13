@@ -1,5 +1,5 @@
 import { request, toUpdate } from './localService'
-import type { RunUpdate } from './localService'
+import type { ChatContext, RunUpdate } from './localService'
 
 export type QueueRole = 'coding' | 'review'
 export type SpecKind = 'feature' | 'bugfix'
@@ -96,6 +96,7 @@ export interface TaskMessage {
   id: string
   requirement_id: string
   spec_id: string | null
+  session_id?: string
   task_id: string
   run_id?: string | null
   agent_id: string
@@ -135,25 +136,58 @@ export const planningConfirmations: Record<string, string> = {
   approve_design: '确认设计，拆分任务',
   build: '确认任务，开始构建',
 }
+export type GroupPart = { type: 'text'; text: string } | { type: 'mention'; agent_id: string }
+
+export type GroupMessage = {
+  id: string
+  sequence: number
+  kind: 'user' | 'assistant' | 'system' | 'notice'
+  agent_id?: string
+  content: string
+  parts?: GroupPart[]
+  created_at: number
+  record?: RunUpdate
+}
+
+export type GroupExecution = { id: string; agent_id: string; record?: RunUpdate }
+
+type GroupPage = {
+  context: ChatContext
+  messages: GroupMessage[]
+  executions: GroupExecution[]
+  next_cursor: number | null
+}
+
 export const workflowService = {
-  conversation: (id: string) => request<Conversation>(`/api/requirements/${id}/conversation`),
-  async requirementChat(id: string, prompt: string, request_id: string, session_id?: string) {
-    const response = await request<{ run: Parameters<typeof toUpdate>[0]['run'] }>(
-      `/api/requirements/${id}/chat`,
-      { method: 'POST', body: JSON.stringify({ prompt, request_id, session_id }) },
-    )
+  async groupHistory(id: string, query: { before?: number; after?: number }, signal?: AbortSignal) {
+    type RawRecord = Parameters<typeof toUpdate>[0]
+    type Raw<T> = Omit<T, 'record'> & { record?: RawRecord | null }
+    const params = new URLSearchParams()
+    if (query.before !== undefined) params.set('before', String(query.before))
+    if (query.after !== undefined) params.set('after', String(query.after))
+    const page = await request<
+      Omit<GroupPage, 'messages' | 'executions'> & {
+        messages: Raw<GroupMessage>[]
+        executions: Raw<GroupExecution>[]
+      }
+    >(`/api/requirements/${encodeURIComponent(id)}/chat?${params}`, { signal })
     return {
-      run: toUpdate({
-        run: response.run,
-        agent_id: '',
-        version: '0',
-        prompt,
-        created_at: '',
-        events: [],
-        command_acks: [],
-      }).run,
+      ...page,
+      messages: page.messages.map(({ record, ...item }) => ({
+        ...item,
+        record: record ? toUpdate(record) : undefined,
+      })),
+      executions: page.executions.map(({ record, ...item }) => ({
+        ...item,
+        record: record ? toUpdate(record) : undefined,
+      })),
     }
   },
+  postGroupMessage: (id: string, parts: GroupPart[], request_id: string) =>
+    request<{ message_id: string }>(`/api/requirements/${encodeURIComponent(id)}/chat`, {
+      method: 'POST',
+      body: JSON.stringify({ parts, request_id }),
+    }),
   snapshot: (signal?: AbortSignal) => request<WorkflowSnapshot>('/api/workflow', { signal }),
   readChatMentions: (keys: string[]) =>
     request<{ keys: string[] }>('/api/workflow/chat-mentions/read', {
