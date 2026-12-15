@@ -42,11 +42,16 @@ impl From<anyhow::Error> for ApiError {
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":format!("{:#}", self.0)})),
-        )
-            .into_response()
+        let status = match self
+            .0
+            .downcast_ref::<crate::CommandError>()
+            .map(|err| err.code.as_str())
+        {
+            Some("NOT_FOUND") => StatusCode::NOT_FOUND,
+            Some("CONFLICT") => StatusCode::CONFLICT,
+            _ => StatusCode::BAD_REQUEST,
+        };
+        (status, Json(json!({"error":format!("{:#}", self.0)}))).into_response()
     }
 }
 pub fn listen_address() -> Result<SocketAddr> {
@@ -140,10 +145,32 @@ pub fn router(
         .route("/api/runs/{id}/reply", post(reply))
         .route("/api/runs/{id}/instruction", post(instruction))
         .route("/api/projects", get(projects).post(save_project))
-        .route("/api/workflow", get(workflow_snapshot))
-        .route("/api/workflow/chat-mentions/read", post(read_chat_mentions))
-        .route("/api/workflow/settings", post(workflow_settings))
-        .route("/api/specs", post(create_spec))
+        .route(
+            "/api/requirements",
+            get(requirements).post(create_requirement),
+        )
+        .route(
+            "/api/requirements/{id}",
+            get(get_requirement).patch(update_requirement),
+        )
+        // The static path also matches an existing Agent named "roles".
+        .route(
+            "/api/agents/roles",
+            get(roles)
+                .post(save_roles)
+                .put(|s, body| update_agent(s, Path("roles".into()), body))
+                .delete(|s| remove_agent(s, Path("roles".into()))),
+        )
+        .route(
+            "/api/requirements/{id}/chat/mentions/read",
+            post(read_chat_mentions),
+        )
+        .route(
+            "/api/requirements/{id}/chat/mentions",
+            get(requirement_mentions),
+        )
+        .route("/api/specs", get(specs).post(create_spec))
+        .route("/api/specs/{id}", get(get_spec))
         .route("/api/specs/{id}/action", post(spec_action))
         .route("/api/specs/{id}/chat", post(spec_chat))
         .route(
@@ -165,12 +192,12 @@ pub fn router(
             "/api/artifacts/{id}/{name}",
             get(workflow_file).post(save_workflow_file),
         )
-        .route("/api/tasks", post(create_task))
+        .route("/api/tasks", get(tasks).post(create_task))
         .route(
             "/api/requirements/{id}/chat",
             get(group_history).post(post_group_chat),
         )
-        .route("/api/tasks/{id}", axum::routing::delete(delete_task))
+        .route("/api/tasks/{id}", get(get_task).delete(delete_task))
         .route("/api/tasks/{id}/action", post(task_action))
         .route("/api/tasks/{id}/chat", post(task_chat))
         .route("/api/task-messages/{id}/retry", post(retry_task_update))
@@ -179,12 +206,136 @@ pub fn router(
         .layer(middleware::from_fn_with_state(state.clone(), same_origin))
         .with_state(state)
 }
-async fn workflow_snapshot(State(s): State<WebState>) -> ApiResult {
-    Ok(Json(workflow_view(&s).await?))
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResourceQuery {
+    requirement_id: Option<String>,
+    agent_id: Option<String>,
+    #[serde(default)]
+    include_superseded: bool,
 }
-async fn workflow_view(s: &WebState) -> Result<Value> {
-    let snapshot = s.workflow.snapshot().await;
-    let sessions: HashMap<_, _> = snapshot
+
+fn web_spec(s: &WebState, spec: &crate::workflow::Spec) -> Value {
+    let mut detail = crate::agent_access::spec_detail(&s.workflow, spec);
+    detail["directory"] = json!(spec.directory);
+    detail["session_id"] = json!(spec.session_id);
+    detail["agent_id"] = json!(spec.agent_id);
+    detail["document_run_id"] = json!(spec.document_run_id);
+    detail["document_revision"] = json!(spec.document_revision);
+    detail["execution_revision"] = json!(spec.execution_revision);
+    detail
+}
+
+async fn specs(State(s): State<WebState>, Query(query): Query<ResourceQuery>) -> ApiResult {
+    if let Some(id) = &query.requirement_id {
+        s.workflow.requirement(id)?;
+    }
+    let state = s
+        .workflow
+        .read(|state| {
+            let mut selected = crate::workflow::Snapshot::default();
+            let mut related = std::collections::HashSet::new();
+            if let Some(agent) = &query.agent_id {
+                related.extend(
+                    state
+                        .tasks
+                        .iter()
+                        .filter(|t| t.agent_id.as_ref() == Some(agent))
+                        .filter_map(|t| t.spec_id.as_ref()),
+                );
+                related.extend(
+                    state
+                        .messages
+                        .iter()
+                        .filter(|m| &m.agent_id == agent)
+                        .filter_map(|m| m.spec_id.as_ref()),
+                );
+            }
+            selected.specs =
+                crate::agent_access::scoped_specs(state, None, query.requirement_id.as_deref())
+                    .filter(|spec| {
+                        query.agent_id.as_ref().is_none_or(|agent| {
+                            spec.agent_id.as_ref() == Some(agent) || related.contains(&spec.id)
+                        })
+                    })
+                    .cloned()
+                    .collect();
+            let ids: std::collections::HashSet<_> = selected.specs.iter().map(|s| &s.id).collect();
+            selected.messages = state
+                .messages
+                .iter()
+                .filter(|m| !m.update_done && m.spec_id.as_ref().is_some_and(|id| ids.contains(id)))
+                .cloned()
+                .collect();
+            selected
+        })
+        .await;
+    let runs = execution_runs(&s, &state).await?;
+    let specs: Vec<_> = state.specs.iter().map(|spec| web_spec(&s, spec)).collect();
+    Ok(Json(json!({"specs":specs,"execution_runs":runs})))
+}
+async fn get_spec(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    let spec = crate::agent_access::visible_spec(&s.workflow, None, &id).await?;
+    Ok(Json(json!({"spec":web_spec(&s,&spec)})))
+}
+async fn tasks(State(s): State<WebState>, Query(query): Query<ResourceQuery>) -> ApiResult {
+    if let Some(id) = &query.requirement_id {
+        s.workflow.requirement(id)?;
+    }
+    let (tasks, messages, conversations) = s
+        .workflow
+        .read(|state| {
+            let matches = |req: &str, agent: &str| {
+                query.requirement_id.as_deref().is_none_or(|id| id == req)
+                    && query.agent_id.as_deref().is_none_or(|id| id == agent)
+            };
+            let messages: Vec<_> = state
+                .messages
+                .iter()
+                .filter(|m| matches(&m.requirement_id, &m.agent_id))
+                .cloned()
+                .collect();
+            let conversations: Vec<_> = state
+                .conversations
+                .iter()
+                .filter(|c| matches(&c.requirement_id, &c.agent_id))
+                .cloned()
+                .collect();
+            let worked: std::collections::HashSet<_> =
+                messages.iter().map(|m| &m.task_id).collect();
+            let tasks: Vec<_> = crate::agent_access::scoped_tasks(
+                state,
+                None,
+                query.requirement_id.as_deref(),
+                query.include_superseded,
+            )
+            .filter(|t| {
+                query.agent_id.as_ref().is_none_or(|agent| {
+                    t.agent_id.as_ref() == Some(agent) || worked.contains(&t.id)
+                })
+            })
+            .cloned()
+            .collect();
+            (tasks, messages, conversations)
+        })
+        .await;
+    Ok(Json(
+        json!({"tasks":tasks,"messages":messages,"conversations":conversations}),
+    ))
+}
+async fn get_task(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(
+        json!({"task":crate::agent_access::visible_task(&s.workflow,None,&id).await?}),
+    ))
+}
+async fn roles(State(s): State<WebState>) -> ApiResult {
+    Ok(Json(
+        json!({"settings":s.workflow.read(|state| state.settings.clone()).await}),
+    ))
+}
+
+fn session_scopes(snapshot: &crate::workflow::Snapshot) -> HashMap<&String, &String> {
+    snapshot
         .specs
         .iter()
         .map(|spec| (&spec.session_id, &spec.id))
@@ -194,7 +345,10 @@ async fn workflow_view(s: &WebState) -> Result<Value> {
                 .iter()
                 .map(|conversation| (&conversation.session_id, &conversation.requirement_id)),
         )
-        .collect();
+        .collect()
+}
+async fn execution_runs(s: &WebState, snapshot: &crate::workflow::Snapshot) -> Result<Value> {
+    let sessions = session_scopes(snapshot);
     let updates: HashMap<_, _> = snapshot
         .messages
         .iter()
@@ -206,7 +360,7 @@ async fn workflow_view(s: &WebState) -> Result<Value> {
             ))
         })
         .collect();
-    let mut states: HashMap<&String, Vec<String>> = HashMap::new();
+
     let mut executions: HashMap<&String, Vec<Value>> = HashMap::new();
     if !sessions.is_empty() || !updates.is_empty() {
         // Read only the latest runs linked to visible scopes; never send prompts or tool data.
@@ -224,58 +378,94 @@ async fn workflow_view(s: &WebState) -> Result<Value> {
             .fetch_all(&s.local.store.pool).await?;
         for (id, session, request, state, interaction_id) in runs {
             if let Some(scope) = sessions.get(&session).or_else(|| updates.get(&request)) {
-                states.entry(scope).or_default().push(state.clone());
                 executions.entry(scope).or_default().push(json!({
                     "id": id, "state": state, "interaction_id": interaction_id,
                 }));
             }
         }
     }
-    let ready_specs: Vec<_> = snapshot
-        .specs
-        .iter()
-        .filter(|spec| s.workflow.ready_for_next_phase(spec))
-        .map(|spec| &spec.id)
-        .collect();
-    let mut view = json!(snapshot);
-    view["ready_spec_ids"] = json!(ready_specs);
-    view["pending_spec_plan_ids"] = json!(
-        snapshot
+    Ok(json!(executions))
+}
+
+async fn mention_index(s: &WebState, snapshot: &crate::workflow::Snapshot) -> Result<Value> {
+    let scopes = chat_mentions(s, snapshot, &session_scopes(snapshot)).await?;
+    let mut owners = std::collections::BTreeMap::new();
+    for (scope, entries) in &scopes {
+        let requirement = snapshot
             .specs
             .iter()
-            .filter(|spec| s.workflow.has_plan_changes(spec))
-            .map(|spec| &spec.id)
-            .collect::<Vec<_>>()
-    );
-    view["execution_states"] = json!(states);
-    view["execution_runs"] = json!(executions);
-    view["chat_mentions"] = json!(chat_mentions(s, &snapshot, &sessions).await?);
+            .find(|spec| spec.id == *scope)
+            .map_or(scope, |spec| &spec.requirement_id);
+        for entry in entries {
+            owners.insert(
+                format!(
+                    "mention:{}",
+                    json!(["run", entry["run_id"], entry["item_id"]])
+                ),
+                requirement,
+            );
+        }
+    }
+    let mut notices = vec![];
+    for m in &snapshot.messages {
+        if !m.content.contains('@') {
+            continue;
+        }
+        let key = format!("mention:{}", json!(["task-message", m.id]));
+        owners.insert(key.clone(), &m.requirement_id);
+        let text = if m.kind == "completed" && m.handoff.is_some() {
+            m.content
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(180)
+                .collect::<String>()
+        } else {
+            m.content.clone()
+        };
+        notices.push(json!({"key":key,"requirement_id":m.requirement_id,"spec_id":m.spec_id,"names":crate::chat::mention_names(&text)}));
+    }
     let read_mentions: Vec<String> =
         sqlx::query_scalar("SELECT message_key FROM chat_mention_reads ORDER BY message_key")
             .fetch_all(&s.local.store.pool)
             .await?;
-    view["read_chat_mentions"] = json!(read_mentions);
-    Ok(view)
+    Ok(
+        json!({"chat_mentions":scopes,"mention_requirements":owners,"task_mentions":notices,"read_chat_mentions":read_mentions}),
+    )
 }
 
-async fn read_chat_mentions(State(s): State<WebState>, Json(keys): Json<Vec<String>>) -> ApiResult {
+async fn requirement_mentions(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    s.workflow.requirement(&id)?;
+    let state = s.workflow.snapshot().await;
+    let view = mention_index(&s, &state).await?;
+    let reads: Vec<_> = view["read_chat_mentions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|key| view["mention_requirements"][key.as_str().unwrap()] == id)
+        .collect();
+    Ok(Json(
+        json!({"read_chat_mentions":reads,"mentions":view["chat_mentions"][&id]}),
+    ))
+}
+
+async fn read_chat_mentions(
+    State(s): State<WebState>,
+    Path(id): Path<String>,
+    Json(keys): Json<Vec<String>>,
+) -> ApiResult {
+    s.workflow.requirement(&id)?;
     if keys.len() > 128 {
         return Err(anyhow::anyhow!("每次最多标记 128 条消息").into());
     }
-    let keys = keys
+    let index = mention_index(&s, &s.workflow.snapshot().await).await?;
+    if keys
         .iter()
-        .filter(|key| {
-            let Some(parts) = key
-                .strip_prefix("mention:")
-                .filter(|value| value.len() <= 4096)
-                .and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
-            else {
-                return false;
-            };
-            matches!(parts.as_slice(), [kind, run, item] if kind == "run" && !run.is_empty() && !item.is_empty())
-                || matches!(parts.as_slice(), [kind, id] if kind == "task-message" && !id.is_empty())
-        })
-        .collect::<Vec<_>>();
+        .any(|key| index["mention_requirements"][key] != id)
+    {
+        return Err(anyhow::anyhow!("mention does not belong to this requirement").into());
+    }
     sqlx::query(
         "INSERT OR IGNORE INTO chat_mention_reads (message_key) SELECT value FROM json_each(?)",
     )
@@ -389,15 +579,11 @@ async fn task_chat(
         .await?;
     Ok(Json(json!({"run":run})))
 }
-async fn workflow_settings(State(s): State<WebState>, Json(settings): Json<Value>) -> ApiResult {
-    let replace_system_agent = settings.get("system_agent").is_some();
+async fn save_roles(State(s): State<WebState>, Json(settings): Json<Value>) -> ApiResult {
     s.workflow
-        .settings(
-            serde_json::from_value(settings).map_err(anyhow::Error::from)?,
-            replace_system_agent,
-        )
+        .settings(serde_json::from_value(settings).map_err(anyhow::Error::from)?)
         .await?;
-    workflow_snapshot(State(s)).await
+    roles(State(s)).await
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -456,7 +642,7 @@ async fn apply_spec_plan_changes(
     s.workflow
         .apply_plan_changes(&id, &body.token, body.stop_running)
         .await?;
-    workflow_snapshot(State(s)).await
+    Ok(Json(json!({"ok":true})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -474,7 +660,7 @@ async fn submit_spec_task(
 }
 async fn retry_task_update(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
     s.workflow.retry_task_update(&id).await?;
-    workflow_snapshot(State(s)).await
+    Ok(Json(json!({"ok":true})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -487,7 +673,7 @@ async fn spec_action(
     Json(body): Json<SpecAction>,
 ) -> ApiResult {
     s.workflow.spec_action(&id, &body.action).await?;
-    workflow_snapshot(State(s)).await
+    Ok(Json(json!({"ok":true})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -554,7 +740,7 @@ struct TaskAction {
 }
 async fn delete_task(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
     s.workflow.delete_task(&id).await?;
-    workflow_snapshot(State(s)).await
+    Ok(Json(json!({"ok":true})))
 }
 async fn task_action(
     State(s): State<WebState>,
@@ -564,7 +750,7 @@ async fn task_action(
     s.workflow
         .task_action(&id, &body.action, body.description, body.agent_id)
         .await?;
-    workflow_snapshot(State(s)).await
+    Ok(Json(json!({"ok":true})))
 }
 async fn same_origin(State(state): State<WebState>, request: Request, next: Next) -> Response {
     let expected_host = state.origin.strip_prefix("http://").unwrap_or_default();
@@ -1065,18 +1251,140 @@ async fn reply(
             .await?,
     ))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequirementQuery {
+    project_id: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateRequirement {
+    project_id: String,
+    title: String,
+    #[serde(default)]
+    description: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateRequirement {
+    title: Option<String>,
+    description: Option<String>,
+}
+
+async fn requirements(
+    State(s): State<WebState>,
+    Query(query): Query<RequirementQuery>,
+) -> ApiResult {
+    Ok(Json(crate::agent_access::list_requirements(
+        &s.workflow,
+        None,
+        query.project_id,
+        false,
+    )?))
+}
+async fn get_requirement(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(crate::agent_access::get_requirement(
+        &s.workflow,
+        None,
+        id,
+    )?))
+}
+async fn create_requirement(
+    State(s): State<WebState>,
+    Json(body): Json<CreateRequirement>,
+) -> ApiResult {
+    Ok(Json(
+        s.local
+            .create_requirement(body.project_id, body.title, body.description)
+            .await?,
+    ))
+}
+async fn update_requirement(
+    State(s): State<WebState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateRequirement>,
+) -> ApiResult {
+    Ok(Json(
+        s.local
+            .update_requirement(&id, None, body.title, body.description)
+            .await?,
+    ))
+}
+
 async fn projects(State(s): State<WebState>) -> ApiResult {
     Ok(Json(json!({"projects":s.local.projects()?})))
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SaveProject {
-    project: Project,
-    previous: Option<Project>,
+    project: Value,
+    previous: Option<Value>,
 }
 async fn save_project(State(s): State<WebState>, Json(body): Json<SaveProject>) -> ApiResult {
-    Ok(Json(
-        json!({"project":s.local.save_project(body.project, body.previous).await?}),
-    ))
+    let fields = |value: Value| -> Result<Project> {
+        ensure!(
+            value.get("requirements").is_none(),
+            "use /api/requirements for requirements"
+        );
+        Ok(serde_json::from_value(value)?)
+    };
+    let project = s
+        .local
+        .save_project(
+            fields(body.project)?,
+            body.previous.map(fields).transpose()?,
+        )
+        .await?;
+    Ok(Json(json!({"project":project})))
+}
+// Only send navigation/status data. Revisions invalidate the open resource, including
+// edits to fields that do not appear in the sidebar (plans, handoffs and sync errors).
+fn revision(value: impl serde::Serialize) -> String {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hasher = DefaultHasher::new();
+    hasher.write(&serde_json::to_vec(&value).expect("serializable resource"));
+    format!("{:x}", hasher.finish())
+}
+async fn spec_index(s: &WebState, state: &crate::workflow::Snapshot) -> Result<Value> {
+    let specs: Vec<_> = state.specs.iter().map(|v|json!({
+        "id":v.id,"requirement_id":v.requirement_id,"project_id":v.project_id,"title":v.title,
+        "phase":v.phase,"paused":v.paused,"round":v.round,"document_run_id":v.document_run_id,
+        "error":v.error,"revision":revision(v),"ready_for_next_phase":s.workflow.ready_for_next_phase(v),
+        "pending_plan_changes":s.workflow.has_plan_changes(v)
+    })).collect();
+    Ok(json!({"spec_index":specs,"execution_runs":execution_runs(s,state).await?}))
+}
+fn task_index(state: &crate::workflow::Snapshot) -> Value {
+    let tasks: Vec<_> = crate::agent_access::scoped_tasks(state, None, None, false).map(|t|json!({
+        "id":t.id,"requirement_id":t.requirement_id,"spec_id":t.spec_id,"status":t.status,
+        "round":t.round,"paused":t.paused,"attempt":t.attempt,"error":t.error,"execution_state":t.execution_state,
+        "run_id":t.run_id,"request_id":t.request_id,"result":t.result.as_ref().filter(|r|r.outcome=="failed").map(|r|json!({"outcome":r.outcome,"summary":r.summary})),
+        "revision":revision(t)
+    })).collect();
+    let mut changes = std::collections::BTreeMap::new();
+    let mut waiting = std::collections::BTreeMap::new();
+    for m in &state.messages {
+        changes
+            .entry(&m.requirement_id)
+            .or_insert_with(Vec::new)
+            .push(revision(m));
+        if m.kind == "waiting"
+            && let Some(run) = &m.run_id
+        {
+            waiting.insert(run, &m.id);
+        }
+    }
+    for c in &state.conversations {
+        changes
+            .entry(&c.requirement_id)
+            .or_default()
+            .push(revision(c));
+    }
+    let revisions: std::collections::BTreeMap<_, _> = changes
+        .into_iter()
+        .map(|(id, values)| (id, revision(values)))
+        .collect();
+    json!({"task_index":tasks,"message_revisions":revisions,"waiting_messages":waiting})
 }
 async fn state_events(State(s): State<WebState>) -> impl IntoResponse {
     let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<Event, Infallible>>(8);
@@ -1090,18 +1398,21 @@ async fn state_events(State(s): State<WebState>) -> impl IntoResponse {
                 Ok(agents) => json!({"agents": agents}),
                 Err(error) => json!({"error": format!("{error:#}")}),
             };
-            let workflow = match workflow_view(&s).await {
-                Ok(view) => view,
-                Err(error) => json!({"error": format!("{error:#}")}),
-            };
+            let state = s.workflow.snapshot().await;
+            let event_error = |error: anyhow::Error| json!({"error":format!("{error:#}")});
+            let specs = spec_index(&s, &state).await.unwrap_or_else(event_error);
+            let mentions = mention_index(&s, &state).await.unwrap_or_else(event_error);
             let projects = match s.local.projects() {
                 Ok(projects) => json!({"projects":projects}),
                 Err(error) => json!({"error":format!("{error:#}")}),
             };
             for (name, value) in [
                 ("agents", agents),
-                ("workflow", workflow),
+                ("roles", json!({"settings":state.settings})),
                 ("projects", projects),
+                ("spec-index", specs),
+                ("task-index", task_index(&state)),
+                ("chat-mentions", mentions),
             ] {
                 let value = value.to_string();
                 if previous.get(name) == Some(&value) {

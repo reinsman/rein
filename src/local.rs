@@ -53,8 +53,7 @@ pub struct LocalRuntime {
     memory_operations: Arc<Mutex<()>>,
     memory_uploads: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
     stopping: Arc<AtomicBool>,
-    system_agent: Arc<std::sync::RwLock<Option<String>>>,
-    console_address: Arc<std::sync::OnceLock<std::net::SocketAddr>>,
+    main_agent: Arc<std::sync::RwLock<Option<String>>>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct RunRecord {
@@ -112,7 +111,6 @@ pub(crate) struct RunContext {
     pub spec_id: Option<String>,
     pub task_id: Option<String>,
     pub role: RunRole,
-    pub artifact_paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,8 +188,7 @@ impl LocalRuntime {
             memory_operations: Default::default(),
             memory_uploads: Default::default(),
             stopping: Default::default(),
-            system_agent: Default::default(),
-            console_address: Default::default(),
+            main_agent: Default::default(),
         };
         for provider in [AgentType::Codex, AgentType::Pi] {
             if let Err(error) = runtime.agents.initialize_type_config_mode(provider) {
@@ -303,11 +300,11 @@ impl LocalRuntime {
     ) -> Result<AgentConfig> {
         let _guard = self.operations.lock().await;
         if let Some(actor) = actor
-            && self.system_agent().as_deref() != Some(actor)
+            && self.main_agent().as_deref() != Some(actor)
         {
             return Err(crate::agent_access::error(
                 "ACCESS_DENIED",
-                "system Agent assignment changed",
+                "main Agent assignment changed",
             ));
         }
         if !enabled {
@@ -335,8 +332,8 @@ impl LocalRuntime {
     pub async fn remove_agent(&self, name: &str) -> Result<()> {
         let _guard = self.operations.lock().await;
         ensure!(
-            self.system_agent().as_deref() != Some(name),
-            "remove the system Agent assignment in Console first"
+            self.main_agent().as_deref() != Some(name),
+            "clear the main Agent assignment in Console first"
         );
         self.ensure_idle(name).await?;
         self.agents.remove(name)
@@ -587,30 +584,24 @@ impl LocalRuntime {
         )
         .await
     }
-    pub(crate) fn set_console_address(&self, address: std::net::SocketAddr) {
-        let _ = self.console_address.set(address);
+    pub(crate) fn set_main_agent(&self, name: Option<String>) {
+        *self.main_agent.write().unwrap() = name;
     }
-    pub(crate) fn set_system_agent(&self, name: Option<String>) {
-        *self.system_agent.write().unwrap() = name;
+    pub(crate) fn main_agent(&self) -> Option<String> {
+        self.main_agent.read().unwrap().clone()
     }
-    pub(crate) fn system_agent(&self) -> Option<String> {
-        self.system_agent.read().unwrap().clone()
-    }
-    pub(crate) async fn lock_system_agent_change<'a>(
+    pub(crate) async fn lock_main_agent_change<'a>(
         &'a self,
         current: &crate::workflow::Settings,
         next: &crate::workflow::Settings,
     ) -> Result<Option<tokio::sync::MutexGuard<'a, ()>>> {
-        if current.system_agent == next.system_agent {
+        if current.main_agent == next.main_agent {
             return Ok(None);
-        }
-        if next.system_agent.is_some() {
-            crate::agent_isolation::available()?;
         }
         let guard = self.operations.lock().await;
         ensure!(
             self.active.lock().await.is_empty(),
-            "finish active Agent turns before changing the system Agent"
+            "finish active Agent turns before changing the main Agent"
         );
         Ok(Some(guard))
     }
@@ -895,13 +886,11 @@ impl LocalRuntime {
             run_id: run.run_id.clone(),
             attempt_id: run.attempt_id.clone(),
         };
-        let system_agent = self.system_agent();
-        let is_system_agent = system_agent.as_ref() == Some(&agent_id);
-        let role = if context.user_chat && is_system_agent && !is_fork {
+        let main_agent = self.main_agent();
+        let is_main_agent = main_agent.as_ref() == Some(&agent_id);
+        let role = if context.user_chat && is_main_agent && !is_fork {
             RunRole::System
-        } else if context.group_requirement_id.is_some()
-            && is_system_agent
-            && !context.agent_message
+        } else if context.group_requirement_id.is_some() && is_main_agent && !context.agent_message
         {
             RunRole::GroupCoordinator
         } else {
@@ -1021,17 +1010,6 @@ impl LocalRuntime {
                         .clone_from(&additional_directories);
                 }
             }
-        }
-        if system_agent.is_some() {
-            crate::agent_isolation::restrict(
-                &self.directory,
-                *self
-                    .console_address
-                    .get()
-                    .context("Console address unavailable")?,
-                &context.artifact_paths,
-                &mut options,
-            )?;
         }
         let mut backend = NativeBackend::new(options);
         backend.restore_native_id(native_id);
@@ -1626,6 +1604,106 @@ impl LocalRuntime {
         projects.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(projects)
     }
+    pub(crate) fn requirement(&self, id: &str) -> Result<(Project, Requirement)> {
+        let (project, index) = self.requirement_location(id)?;
+        let requirement = project.requirements[index].clone();
+        Ok((project, requirement))
+    }
+
+    fn requirement_location(&self, id: &str) -> Result<(Project, usize)> {
+        let mut matches = self.projects()?.into_iter().filter_map(|project| {
+            let index = project.requirements.iter().position(|r| r.id == id)?;
+            Some((project, index))
+        });
+        let found = matches
+            .next()
+            .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "requirement not found"))?;
+        ensure!(
+            matches.next().is_none(),
+            "requirement id is ambiguous across projects"
+        );
+        Ok(found)
+    }
+
+    pub(crate) async fn create_requirement(
+        &self,
+        project_id: String,
+        title: String,
+        description: String,
+    ) -> Result<serde_json::Value> {
+        let _guard = self.operations.lock().await;
+        let mut project = self
+            .projects()?
+            .into_iter()
+            .find(|p| p.id == project_id)
+            .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "project not found"))?;
+        let requirement = Requirement {
+            id: Uuid::new_v4().to_string(),
+            title: title.trim().into(),
+            description,
+        };
+        let index = project.requirements.len();
+        project.requirements.push(requirement);
+        self.persist_requirement(&project, index)
+    }
+
+    pub(crate) async fn update_requirement(
+        &self,
+        id: &str,
+        bound_project: Option<&str>,
+        title: Option<String>,
+        description: Option<String>,
+    ) -> Result<serde_json::Value> {
+        ensure!(
+            title.is_some() || description.is_some(),
+            "provide title or description"
+        );
+        let _guard = self.operations.lock().await;
+        let (mut project, index) = self.requirement_location(id)?;
+        if bound_project.is_some_and(|bound| bound != project.id) {
+            return Err(crate::agent_access::error(
+                "NOT_FOUND",
+                "requirement not found",
+            ));
+        }
+        let requirement = &mut project.requirements[index];
+        if let Some(title) = title {
+            requirement.title = title.trim().into();
+        }
+        if let Some(description) = description {
+            requirement.description = description;
+        }
+        self.persist_requirement(&project, index)
+    }
+
+    fn persist_requirement(&self, project: &Project, index: usize) -> Result<serde_json::Value> {
+        let requirement = &project.requirements[index];
+        Self::validate_requirement(project, requirement)?;
+        self.write_project(project)?;
+        Ok(serde_json::json!({"project_id":project.id,"requirement":requirement}))
+    }
+
+    fn validate_requirement(project: &Project, requirement: &Requirement) -> Result<()> {
+        ensure!(
+            !requirement.title.trim().is_empty()
+                && requirement.title.len() <= 240
+                && requirement.description.len() <= 12000
+                && Uuid::parse_str(&requirement.id).is_ok(),
+            "invalid requirement"
+        );
+        if project
+            .requirements
+            .iter()
+            .any(|r| r.id != requirement.id && r.title == requirement.title)
+        {
+            return Err(crate::agent_access::error(
+                "CONFLICT",
+                "requirement title already exists in this project",
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn save_project(
         &self,
         mut project: Project,
@@ -1634,6 +1712,18 @@ impl LocalRuntime {
         let _guard = self.operations.lock().await;
         let projects = self.projects()?;
         let current = projects.iter().find(|p| p.id == project.id);
+        // A project edit compares only project fields. Restore requirements from
+        // the locked file, even when a CLI caller read an older project earlier.
+        let mut previous = previous;
+        if let (Some(current), Some(before)) = (current, previous.as_mut()) {
+            before.requirements.clone_from(&current.requirements);
+            project.requirements.clone_from(&current.requirements);
+        } else {
+            ensure!(
+                project.requirements.is_empty(),
+                "create requirements separately"
+            );
+        }
         ensure!(
             current == previous.as_ref(),
             "project changed on disk; reload before saving"
@@ -1684,47 +1774,18 @@ impl LocalRuntime {
                 .is_none_or(|directory| project.directories.contains(directory)),
             "preferred directory must be one of the project working directories"
         );
-        let mut ids = std::collections::HashSet::new();
-        for requirement in &project.requirements {
-            ensure!(
-                !requirement.title.trim().is_empty()
-                    && requirement.title.len() <= 240
-                    && requirement.description.len() <= 12000
-                    && Uuid::parse_str(&requirement.id).is_ok()
-                    && ids.insert(&requirement.id),
-                "invalid or duplicate requirement"
-            );
-            if current.is_none_or(|p| {
-                !p.requirements
-                    .iter()
-                    .any(|r| r.id == requirement.id && r.title == requirement.title)
-            }) {
-                ensure!(
-                    !project
-                        .requirements
-                        .iter()
-                        .any(|r| r.id != requirement.id && r.title == requirement.title),
-                    "requirement title already exists in this project"
-                );
-            }
-            if current.is_none_or(|p| !p.requirements.iter().any(|r| r.id == requirement.id)) {
-                ensure!(
-                    !projects
-                        .iter()
-                        .filter(|p| p.id != project.id)
-                        .any(|p| p.requirements.iter().any(|r| r.id == requirement.id)),
-                    "requirement id already belongs to another project"
-                );
-            }
-        }
+        self.write_project(&project)?;
+        Ok(project)
+    }
+
+    fn write_project(&self, project: &Project) -> Result<()> {
         crate::agents::write_json(
             &self
                 .directory
                 .join("projects")
                 .join(format!("{}.json", project.id)),
-            &project,
-        )?;
-        Ok(project)
+            project,
+        )
     }
 }
 fn stamp_finished(run: &mut LocalRun) -> Result<()> {

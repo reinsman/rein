@@ -510,8 +510,6 @@ impl Workflow {
         (format!("{stem}-handoff.md"), format!("{stem}-result.json"))
     }
     fn task_run_context(&self, task: &QueueTask) -> RunContext {
-        let (handoff, result) = Self::artifact_names(task);
-        let dir = self.task_dir(task);
         RunContext {
             role: match task.role {
                 Role::Coding => crate::agent_access::RunRole::Coding,
@@ -520,7 +518,6 @@ impl Workflow {
             requirement_id: Some(task.requirement_id.clone()),
             spec_id: task.spec_id.clone(),
             task_id: Some(task.id.clone()),
-            artifact_paths: vec![dir.join(handoff), dir.join(result)],
             ..Default::default()
         }
     }

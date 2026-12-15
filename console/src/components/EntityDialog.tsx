@@ -143,7 +143,7 @@ export function EntityDialog({
               onSaved({ kind: 'project', id: result.id, projectId: result.id, name: result.name })
             } else {
               const result = await reinService.saveRequirement(editor.projectId!, {
-                id: editor.requirement?.id,
+                original: editor.requirement,
                 name,
                 description,
               })

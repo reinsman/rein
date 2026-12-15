@@ -181,9 +181,7 @@ export function TaskRun({
     await refresh.current(run.run_id)
   }
   async function taskReady(signal: AbortSignal) {
-    const latest = (await workflowService.snapshot(signal)).tasks.find(
-      (item) => item.id === task.id,
-    )
+    const { task: latest } = await workflowService.task(task.id, signal)
     if (!latest || (latest.run_id ?? latest.last_run_id) !== id)
       throw new Error('任务会话已切换，请检查排队消息')
     return latest.status !== 'running'

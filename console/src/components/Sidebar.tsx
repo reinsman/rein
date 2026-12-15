@@ -210,8 +210,8 @@ export function Sidebar({
                                 />
                               </div>
                               <div className="spec-tree">
-                                {data.workflow?.specs
-                                  .filter((spec) => spec.requirement_id === requirement.id)
+                                {data.workflow?.spec_index
+                                  ?.filter((spec) => spec.requirement_id === requirement.id)
                                   .map((spec) => (
                                     <ListItemButton
                                       component="button"

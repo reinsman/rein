@@ -1,3 +1,4 @@
+import { createProject } from './resources'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -15,10 +16,8 @@ async function projectWithSpec(request: APIRequestContext, name: string) {
     preferred_directory: directory,
     requirements: [requirement],
   }
-  expect(
-    (await request.post('/api/projects', { data: { project, previous: null } })).ok(),
-  ).toBeTruthy()
-  await request.post('/api/workflow/settings', {
+  expect((await createProject(request, project)).ok()).toBeTruthy()
+  await request.post('/api/agents/roles', {
     data: { main_agent: 'pi', coding_agents: ['pi'], review_agents: ['codex'], automatic: false },
   })
   return { project, requirement }
@@ -97,14 +96,19 @@ test('chat previews workspace files and clears an at-mention only after it is vi
   await expect(observerUnread).toBeVisible()
   await page.bringToFront()
   const receiptSaved = page.waitForResponse(
-    (response) => response.url().endsWith('/api/workflow/chat-mentions/read') && response.ok(),
+    (response) =>
+      response.url().endsWith(`/api/requirements/${requirement.id}/chat/mentions/read`) &&
+      response.ok(),
   )
   await node.click()
   const answer = page.locator('.hub-final-answer')
   await expect(answer.locator('.chat-mention')).toHaveText(['@Haibin', '@codex'])
   const { keys } = await (await receiptSaved).json()
   expect(keys).toHaveLength(1)
-  expect((await (await request.get('/api/workflow')).json()).read_chat_mentions).toContain(keys[0])
+  expect(
+    (await (await request.get(`/api/requirements/${requirement.id}/chat/mentions`)).json())
+      .read_chat_mentions,
+  ).toContain(keys[0])
   await expect(unread).toHaveCount(0)
   await expect(observerUnread).toHaveCount(0)
   await observerContext.close()
@@ -145,7 +149,26 @@ test('chat previews workspace files and clears an at-mention only after it is vi
 })
 
 test('legacy at-mention receipts migrate when the Console opens', async ({ page, request }) => {
-  const legacyKey = 'mention:' + JSON.stringify(['task-message', randomUUID()])
+  const { requirement } = await projectWithSpec(request, '迁移已读标记')
+  const chat = `/api/requirements/${requirement.id}/chat`
+  await request.post(chat, {
+    data: {
+      parts: [
+        { type: 'mention', agent_id: 'pi' },
+        { type: 'text', text: 'fixture-chat-references' },
+      ],
+      request_id: randomUUID(),
+    },
+  })
+  let legacyKey = ''
+  await expect
+    .poll(async () => {
+      const { mentions } = await (await request.get(chat + '/mentions')).json()
+      if (mentions?.length)
+        legacyKey = 'mention:' + JSON.stringify(['run', mentions[0].run_id, mentions[0].item_id])
+      return legacyKey
+    })
+    .toBeTruthy()
   await page.goto('/')
   await page.evaluate(
     (key) => localStorage.setItem('rein.read-node-notices', JSON.stringify([key])),
@@ -153,7 +176,11 @@ test('legacy at-mention receipts migrate when the Console opens', async ({ page,
   )
   await page.reload()
   await expect
-    .poll(async () => (await (await request.get('/api/workflow')).json()).read_chat_mentions)
+    .poll(
+      async () =>
+        (await (await request.get(`/api/requirements/${requirement.id}/chat/mentions`)).json())
+          .read_chat_mentions,
+    )
     .toContain(legacyKey)
   await expect
     .poll(() => page.evaluate(() => localStorage.getItem('rein.read-node-notices')))
@@ -187,7 +214,7 @@ test('Spec build and verification use the shared queue and real handoff artifact
   await expect(specPanel.getByRole('button', { name: '知识库', exact: true })).toHaveCount(0)
   await expect(page.locator('.spec-tree .lucide-waypoints')).toHaveCount(1)
   await expect(page.getByText('Hello 1', { exact: true })).toBeVisible()
-  const snapshot = await (await request.get('/api/workflow')).json()
+  const snapshot = await (await request.get('/api/specs')).json()
   const spec = snapshot.specs.find(
     (s: { requirement_id: string }) => s.requirement_id === requirement.id,
   )
@@ -297,7 +324,7 @@ test('Spec build and verification use the shared queue and real handoff artifact
     spec.directory,
   )
   writeFileSync(join(sourceDirectory, 'require-approval'), '')
-  await request.post('/api/workflow/settings', {
+  await request.post('/api/agents/roles', {
     data: { main_agent: 'pi', coding_agents: ['pi'], review_agents: ['codex'], automatic: true },
   })
   const requirementStatus = page
@@ -344,7 +371,7 @@ test('Spec build and verification use the shared queue and real handoff artifact
   await expect
     .poll(
       async () =>
-        (await (await request.get('/api/workflow')).json()).specs.find(
+        (await (await request.get('/api/specs')).json()).specs.find(
           (s: { id: string }) => s.id === spec.id,
         ).phase,
       { timeout: 15000 },
@@ -431,7 +458,7 @@ test('Spec build and verification use the shared queue and real handoff artifact
   await expect
     .poll(
       async () => {
-        const workflow = await (await request.get('/api/workflow')).json()
+        const workflow = await (await request.get('/api/tasks')).json()
         return workflow.messages
           .filter(
             (message: { spec_id: string; kind: string }) =>
@@ -498,7 +525,7 @@ test('Spec build and verification use the shared queue and real handoff artifact
   await expect(dialog).toBeHidden()
   await expect
     .poll(async () => {
-      const { specs } = await (await request.get('/api/workflow')).json()
+      const { specs } = await (await request.get('/api/specs')).json()
       return specs.find((item: { id: string }) => item.id === spec.id).plan.tasks.at(-1).id
     })
     .toBe('T-03')
@@ -547,7 +574,7 @@ test('Spec conversations stay isolated and requirement chat creates direct tasks
   await expect(page.locator('.task-card').filter({ hasText: '补充配置文档' })).toContainText(
     '直接任务',
   )
-  const state = await (await request.get('/api/workflow')).json()
+  const state = await (await request.get('/api/tasks')).json()
   expect(
     state.tasks.find((task: { title: string }) => task.title === '补充配置文档').spec_id,
   ).toBeNull()
@@ -561,7 +588,7 @@ test('Spec conversations stay isolated and requirement chat creates direct tasks
   await expect(page.getByRole('dialog', { name: '为 codex 安装 rein-spec？' })).toHaveCount(0)
   await page.getByRole('button', { name: '保存角色配置', exact: true }).click()
   await expect
-    .poll(async () => (await (await request.get('/api/workflow')).json()).settings.main_agent)
+    .poll(async () => (await (await request.get('/api/agents/roles')).json()).settings.main_agent)
     .toBe('codex')
   await page.screenshot({
     path: 'test-results/workflow-settings-desktop.png',
@@ -736,7 +763,7 @@ test('Spec document edits share phase review and next-document choices with chat
     await choice.getByRole('button', { name: '修改后进入', exact: true }).click()
     await expect(panel.locator('.spec-phase-status')).toContainText('任务 · 处理中')
     expect(
-      (await (await request.get('/api/workflow')).json()).specs.find(
+      (await (await request.get('/api/specs')).json()).specs.find(
         (item: { id: string }) => item.id === spec.id,
       ).phase,
     ).toBe('design')
@@ -951,7 +978,7 @@ test('Spec Builder starts a typed conversation and chat approval matches the pan
   await expect(page.locator('.spec-panel')).toContainText('大文件导出不会崩溃', { timeout: 8000 })
   await expect(page.locator('.spec-panel')).toContainText('当前文档已就绪', { timeout: 8000 })
   await expect(page.locator('.hub-run-status')).toHaveCount(0)
-  const snapshot = await (await request.get('/api/workflow')).json()
+  const snapshot = await (await request.get('/api/specs')).json()
   const spec = snapshot.specs.find((s: { title: string }) => s.title === '修复导出崩溃')
   expect(spec.kind).toBe('bugfix')
   const stateFile = async () =>
@@ -992,7 +1019,7 @@ test('Spec Builder starts a typed conversation and chat approval matches the pan
   await page.getByRole('button', { name: '发送消息按钮', exact: true }).click()
   await expect(page.locator('.hub-alert')).toContainText('请先保存右侧 Spec 草稿')
   expect(
-    (await (await request.get('/api/workflow')).json()).specs.find(
+    (await (await request.get('/api/specs')).json()).specs.find(
       (s: { id: string }) => s.id === spec.id,
     ).phase,
   ).toBe('requirements')
@@ -1029,7 +1056,7 @@ test('Spec Builder starts a typed conversation and chat approval matches the pan
   await expect
     .poll(
       async () =>
-        (await (await request.get('/api/workflow')).json()).tasks.filter(
+        (await (await request.get('/api/tasks')).json()).tasks.filter(
           (t: { spec_id: string }) => t.spec_id === spec.id,
         ).length,
     )
@@ -1063,7 +1090,7 @@ test('a failed initial Spec conversation can retry after the main Agent comes on
     await retry.click()
     await expect(page.getByRole('log')).toContainText('请创建 Spec「离线后恢复」')
     await expect(page.getByRole('log')).toContainText('工作类型：构建新东西')
-    const state = await (await request.get('/api/workflow')).json()
+    const state = await (await request.get('/api/specs')).json()
     expect(
       state.specs.filter((s: { requirement_id: string }) => s.requirement_id === requirement.id),
     ).toHaveLength(1)
@@ -1085,7 +1112,7 @@ test('main Agent skill installation needs consent and supports all three roles',
     (agent: { name: string }) => agent.name === 'pi',
   )
   await request.put('/api/agents/pi', { data: { ...nativePi, skill_source: 'native' } })
-  await request.post('/api/workflow/settings', {
+  await request.post('/api/agents/roles', {
     data: { main_agent: null, coding_agents: [], review_agents: [], automatic: false },
   })
   let installs = 0
@@ -1124,7 +1151,7 @@ test('main Agent skill installation needs consent and supports all three roles',
   await page.getByRole('checkbox', { name: 'pi Review角色', exact: true }).check()
   await page.getByRole('button', { name: '保存角色配置', exact: true }).click()
   await expect
-    .poll(async () => (await (await request.get('/api/workflow')).json()).settings)
+    .poll(async () => (await (await request.get('/api/agents/roles')).json()).settings)
     .toEqual({
       main_agent: 'pi',
       coding_agents: ['pi'],
@@ -1336,7 +1363,7 @@ test('sidebar follows Spec generation, interaction and failure away from the Spe
   const interaction = record.events.findLast(
     (item: { event: { type: string } }) => item.event.type === 'interaction',
   ).event
-  const workflow = await (await request.get('/api/workflow')).json()
+  const workflow = await (await request.get('/api/specs')).json()
   expect(workflow.execution_runs[spec.id]).toContainEqual({
     id: run.run_id,
     state: 'waiting_input',
@@ -1392,7 +1419,7 @@ test('sidebar follows Spec generation, interaction and failure away from the Spe
   await page.reload()
   await expect(specWorkspace).toBeVisible()
   await expect(specWorkspace.getByText(/主 Agent 执行失败/)).toHaveCount(0)
-  const reloaded = await (await request.get('/api/workflow')).json()
+  const reloaded = await (await request.get('/api/specs')).json()
   expect(reloaded.specs.find((item: { id: string }) => item.id === spec.id).error).toBeNull()
   const previous = await (
     await request.get(`/api/specs/${spec.id}/sessions?session_id=${before.session_id}`)
@@ -1452,7 +1479,7 @@ test('a failed Spec task in Todo warns both nodes and clears after retry', async
     await expect
       .poll(
         async () =>
-          (await (await request.get('/api/workflow')).json()).specs.find(
+          (await (await request.get('/api/specs')).json()).specs.find(
             (item: { id: string }) => item.id === spec.id,
           ).phase,
       )
@@ -1566,7 +1593,7 @@ test('requirement group dispatches selected mentions and records one public Open
   }
   expect(
     (
-      await request.post('/api/workflow/settings', {
+      await request.post('/api/agents/roles', {
         data: {
           main_agent: null,
           coding_agents: ['pi'],
@@ -1737,12 +1764,12 @@ test('a new Spec conversation starts empty after task activity', async ({ page, 
     await expect.poll(async () => (await history()).runs[0]?.run.state).toBe('completed')
     await expect
       .poll(async () => {
-        const workflow = await (await request.get('/api/workflow')).json()
+        const workflow = await (await request.get('/api/specs')).json()
         return workflow.specs.find((item: { id: string }) => item.id === spec.id)?.phase
       })
       .toBe(phase)
   }
-  const { tasks } = await (await request.get('/api/workflow')).json()
+  const { tasks } = await (await request.get('/api/tasks')).json()
   const task = tasks.find((item: { spec_id: string }) => item.spec_id === spec.id)
   await expect(
     await request.post(`/api/tasks/${task.id}/action`, { data: { action: 'start' } }),
@@ -1800,7 +1827,7 @@ test('Chinese Spec titles use ASCII OpenViking sessions for new and historical c
   ).toBe(true)
   expect(
     (
-      await request.post('/api/workflow/settings', {
+      await request.post('/api/agents/roles', {
         data: {
           main_agent: name,
           coding_agents: ['pi'],
@@ -1884,26 +1911,68 @@ test('Chinese Spec titles use ASCII OpenViking sessions for new and historical c
   expect(await ovSession(newRun)).toMatch(pattern)
 })
 
-test('system Agent is configured independently from the Spec main Agent', async ({
-  page,
-  request,
-}) => {
-  test.skip(process.platform !== 'darwin', 'Rein Agent process isolation currently requires macOS')
-  const before = (await (await request.get('/api/workflow')).json()).settings
+test('one main Agent handles planning and system management', async ({ page, request }) => {
+  const before = (await (await request.get('/api/agents/roles')).json()).settings
   try {
     await page.goto('/')
     await page.getByRole('button', { name: '个人菜单', exact: true }).click()
     await page.getByRole('menuitem', { name: '设置', exact: true }).click()
     await page.getByRole('button', { name: 'Agent 角色', exact: true }).click()
-    await page.getByLabel('系统主 Agent', { exact: true }).selectOption('codex')
+    await expect(page.getByLabel('系统主 Agent', { exact: true })).toHaveCount(0)
+    await page.getByLabel('主 Agent', { exact: true }).selectOption('codex')
+    await expect(page.getByLabel('允许主 Agent 管理系统')).toHaveCount(0)
+    await expect(page.getByText(/主 Agent 在私聊中管理项目/)).toBeVisible()
     await page.getByRole('button', { name: '保存角色配置', exact: true }).click()
     await expect
-      .poll(async () => (await (await request.get('/api/workflow')).json()).settings.system_agent)
+      .poll(async () => (await (await request.get('/api/agents/roles')).json()).settings.main_agent)
       .toBe('codex')
-    await expect(page.getByLabel('主 Agent', { exact: true })).toHaveValue(before.main_agent ?? '')
   } finally {
-    await request.post('/api/workflow/settings', {
-      data: { ...before, system_agent: before.system_agent ?? null },
+    await request.post('/api/agents/roles', {
+      data: before,
     })
   }
+})
+
+test('sidebar uses summaries and reloads only the changed resource in the open requirement', async ({
+  page,
+  request,
+}) => {
+  const { project, requirement } = await projectWithSpec(request, '按需加载')
+  const { requirement: other } = await (
+    await request.post('/api/requirements', {
+      data: { project_id: project.id, title: '另一条需求' },
+    })
+  ).json()
+  const createSpec = (id: string, title: string) =>
+    request.post('/api/specs', { data: { requirement_id: id, title, description: '' } })
+  expect((await createSpec(other.id, '其他需求规划')).ok()).toBeTruthy()
+  const reads: string[] = []
+  const legacy: string[] = []
+  page.on('request', (req) => {
+    const url = new URL(req.url())
+    if (url.pathname.startsWith('/api/workflow')) legacy.push(url.pathname)
+    if (req.method() === 'GET' && ['/api/specs', '/api/tasks'].includes(url.pathname))
+      reads.push(url.pathname + url.search)
+  })
+  await page.goto('/')
+  await page.getByRole('textbox', { name: '搜索项目和需求', exact: true }).fill(project.name)
+  await expect(page.getByRole('button', { name: '打开 Spec 其他需求规划' })).toBeVisible()
+  expect(reads).toEqual([])
+  await page.getByRole('button', { name: requirement.title, exact: true }).click()
+  const specs = '/api/specs?requirement_id=' + requirement.id
+  const tasks = '/api/tasks?requirement_id=' + requirement.id
+  await expect.poll(() => reads.slice().sort()).toEqual([specs, tasks])
+  expect((await createSpec(other.id, '其他需求新规划')).ok()).toBeTruthy()
+  await expect(page.getByRole('button', { name: '打开 Spec 其他需求新规划' })).toBeVisible()
+  expect(reads).toHaveLength(2)
+  expect(
+    (
+      await request.post('/api/tasks', {
+        data: { requirement_id: requirement.id, title: '新增任务', role: 'coding' },
+      })
+    ).ok(),
+  ).toBeTruthy()
+  await expect(page.getByRole('button', { name: '打开任务 新增任务', exact: true })).toBeVisible()
+  expect(reads.slice(2)).toEqual([tasks])
+  expect(legacy).toEqual([])
 })

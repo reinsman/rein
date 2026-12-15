@@ -82,8 +82,35 @@ test('original shell, project tree and task board persist without workspace or p
   expect(stored.preferred_directory).toBe(firstDirectory)
   await page.getByRole('button', { name: '在本地重构中新建需求', exact: true }).click()
   await page.getByRole('textbox', { name: '需求名称', exact: true }).fill('单机控制台')
+  const createRequest = page.waitForRequest(
+    (r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/requirements',
+  )
   await page.getByRole('button', { name: '创建', exact: true }).click()
   await expect(page.getByRole('heading', { name: '单机控制台', exact: true })).toBeVisible()
+  expect((await createRequest).postDataJSON()).toEqual({
+    project_id: stored.id,
+    title: '单机控制台',
+    description: '',
+  })
+  const [item] = (await (await request.get(`/api/requirements?project_id=${stored.id}`)).json())
+    .requirements
+  await page.getByRole('button', { name: '编辑需求 单机控制台', exact: true }).click()
+  const resource = `/api/requirements/${item.id}`
+  expect((await request.patch(resource, { data: { title: '并发更新' } })).ok()).toBeTruthy()
+  await page.getByRole('textbox', { name: '描述', exact: true }).fill('只改描述')
+  const editRequest = page.waitForRequest(
+    (r) => r.method() === 'PATCH' && new URL(r.url()).pathname === resource,
+  )
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  expect((await editRequest).postDataJSON()).toEqual({ description: '只改描述' })
+  await expect(page.getByRole('heading', { name: '并发更新', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '编辑需求 并发更新', exact: true }).click()
+  await page.getByRole('textbox', { name: '需求名称', exact: true }).fill('单机控制台')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '单机控制台', exact: true })).toBeVisible()
+  const projectRequest = page.waitForRequest(
+    (r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/projects',
+  )
   await page.getByRole('button', { name: '编辑项目 本地重构', exact: true }).click()
   await page.getByRole('textbox', { name: '描述', exact: true }).fill('编辑项目后仍停留当前需求')
   await page.getByRole('button', { name: '工作目录', exact: true }).click()
@@ -107,6 +134,9 @@ test('original shell, project tree and task board persist without workspace or p
   })
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await expect(page.getByRole('heading', { name: '单机控制台', exact: true })).toBeVisible()
+  const projectBody = (await projectRequest).postDataJSON()
+  expect(projectBody.project).not.toHaveProperty('requirements')
+  expect(projectBody.previous).not.toHaveProperty('requirements')
   expect(projectReads).toBe(3)
   stored = (await (await request.get('/api/projects')).json()).projects.find(
     (p: { name: string }) => p.name === '本地重构',

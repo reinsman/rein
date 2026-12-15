@@ -1,7 +1,7 @@
 //! Rein permissions for a single active native turn.
 use crate::{
     CommandError, Request, Response,
-    local::{Project, Requirement},
+    local::Project,
     workflow::{Spec, Workflow},
 };
 use anyhow::{Context, Result, ensure};
@@ -131,12 +131,12 @@ impl AgentContext {
         actions
     }
 
-    pub fn authorize(&self, request: &Request, system_agent: Option<&str>) -> Result<()> {
+    pub fn authorize(&self, request: &Request, main_agent: Option<&str>) -> Result<()> {
         use Request::*;
         if matches!(self.role, RunRole::System | RunRole::GroupCoordinator)
-            && system_agent != Some(self.agent_id.as_str())
+            && main_agent != Some(self.agent_id.as_str())
         {
-            return Err(error("ACCESS_DENIED", "system Agent assignment changed"));
+            return Err(error("ACCESS_DENIED", "main Agent assignment changed"));
         }
         let action = match request {
             Platform { operation } => operation
@@ -285,11 +285,14 @@ pub(crate) async fn visible_spec(
     id: &str,
 ) -> Result<Spec> {
     workflow
-        .snapshot()
+        .read(|state| {
+            state
+                .specs
+                .iter()
+                .find(|spec| spec.id == id && agent.is_none_or(|agent| agent.sees_spec(spec)))
+                .cloned()
+        })
         .await
-        .specs
-        .into_iter()
-        .find(|spec| spec.id == id && agent.is_none_or(|agent| agent.sees_spec(spec)))
         .ok_or_else(|| error("NOT_FOUND", "Spec is unavailable in this execution"))
 }
 
@@ -299,15 +302,44 @@ pub(crate) async fn visible_task(
     id: &str,
 ) -> Result<crate::workflow::QueueTask> {
     workflow
-        .snapshot()
+        .read(|state| {
+            state
+                .tasks
+                .iter()
+                .find(|task| task.id == id && agent.is_none_or(|agent| agent.sees_task(task)))
+                .cloned()
+        })
         .await
-        .tasks
-        .into_iter()
-        .find(|task| task.id == id && agent.is_none_or(|agent| agent.sees_task(task)))
         .ok_or_else(|| error("NOT_FOUND", "task is unavailable in this execution"))
 }
 
-fn spec_detail(workflow: &Workflow, spec: &Spec) -> Value {
+pub(crate) fn scoped_specs<'a>(
+    state: &'a crate::workflow::Snapshot,
+    agent: Option<&AgentContext>,
+    requirement: Option<&str>,
+) -> impl Iterator<Item = &'a Spec> {
+    state.specs.iter().filter(move |spec| {
+        requirement.is_none_or(|id| id == spec.requirement_id)
+            && agent.is_none_or(|a| a.sees_spec(spec))
+    })
+}
+
+pub(crate) fn scoped_tasks<'a>(
+    state: &'a crate::workflow::Snapshot,
+    agent: Option<&AgentContext>,
+    requirement: Option<&str>,
+    include_superseded: bool,
+) -> impl Iterator<Item = &'a crate::workflow::QueueTask> {
+    state.tasks.iter().filter(move |task| {
+        requirement.is_none_or(|id| id == task.requirement_id)
+            && (include_superseded
+                || !task.superseded
+                || task.status == crate::local::TaskStatus::Running)
+            && agent.is_none_or(|a| a.sees_task(task))
+    })
+}
+
+pub(crate) fn spec_detail(workflow: &Workflow, spec: &Spec) -> Value {
     json!({
         "id":spec.id,"project_id":spec.project_id,"requirement_id":spec.requirement_id,
         "title":spec.title,"description":spec.description,"kind":spec.kind,
@@ -315,6 +347,67 @@ fn spec_detail(workflow: &Workflow, spec: &Spec) -> Value {
         "ready_for_next_phase":workflow.ready_for_next_phase(spec),
         "pending_plan_changes":workflow.has_plan_changes(spec),"plan":spec.plan,"approvals":spec.approvals,
     })
+}
+
+pub(crate) fn list_requirements(
+    workflow: &Workflow,
+    agent: Option<&AgentContext>,
+    project_id: Option<String>,
+    brief: bool,
+) -> Result<Value> {
+    let mut projects = visible_projects(workflow, agent)?;
+    if let Some(id) = project_id {
+        projects.retain(|project| project.id == id);
+        if projects.is_empty() {
+            return Err(error(
+                "NOT_FOUND",
+                "project is unavailable in this execution",
+            ));
+        }
+    }
+    let requirements: Vec<_> = projects
+        .iter()
+        .flat_map(|project| {
+            project.requirements.iter().map(|requirement| {
+                let mut row = json!({
+                    "id":requirement.id,"title":requirement.title,
+                    "project_id":project.id,"project_name":project.name,
+                });
+                if !brief {
+                    row["description"] = json!(requirement.description);
+                }
+                row
+            })
+        })
+        .collect();
+    Ok(json!({"requirements":requirements}))
+}
+
+pub(crate) fn get_requirement(
+    workflow: &Workflow,
+    agent: Option<&AgentContext>,
+    id: String,
+) -> Result<Value> {
+    if agent
+        .and_then(|agent| agent.requirement_id.as_ref())
+        .is_some_and(|bound| bound != &id)
+    {
+        return Err(error(
+            "NOT_FOUND",
+            "requirement is unavailable in this execution",
+        ));
+    }
+    let (project, requirement) = workflow.requirement(&id)?;
+    if agent
+        .and_then(|agent| agent.project_id.as_ref())
+        .is_some_and(|bound| bound != &project.id)
+    {
+        return Err(error(
+            "NOT_FOUND",
+            "requirement is unavailable in this execution",
+        ));
+    }
+    Ok(json!({"requirement":requirement,"project":{"id":project.id,"name":project.name}}))
 }
 
 pub(crate) async fn workflow_command(
@@ -382,47 +475,25 @@ pub(crate) async fn workflow_command(
             title,
             description,
         } => {
-            let previous = workflow
+            workflow
                 .local
-                .projects()?
-                .into_iter()
-                .find(|p| p.id == project_id)
-                .context("project not found")?;
-            let mut project = previous.clone();
-            let requirement = Requirement {
-                id: Uuid::new_v4().to_string(),
-                title: title.trim().into(),
-                description,
-            };
-            project.requirements.push(requirement.clone());
-            workflow.local.save_project(project, Some(previous)).await?;
-            json!({"project_id":project_id,"requirement":requirement})
+                .create_requirement(project_id, title, description)
+                .await?
         }
         Request::RequirementUpdate {
             id,
             title,
             description,
         } => {
-            ensure!(
-                title.is_some() || description.is_some(),
-                "provide --title or --description"
-            );
-            let (previous, mut requirement) =
-                workflow.requirement(requirement_id(agent, Some(&id))?)?;
-            let mut project = previous.clone();
-            if let Some(title) = title {
-                requirement.title = title.trim().into();
-            }
-            if let Some(text) = description {
-                requirement.description = text;
-            }
-            *project
-                .requirements
-                .iter_mut()
-                .find(|r| r.id == id)
-                .context("requirement not found")? = requirement.clone();
-            let saved = workflow.local.save_project(project, Some(previous)).await?;
-            json!({"project_id":saved.id,"requirement":requirement})
+            workflow
+                .local
+                .update_requirement(
+                    requirement_id(agent, Some(&id))?,
+                    agent.and_then(|a| a.project_id.as_deref()),
+                    title,
+                    description,
+                )
+                .await?
         }
         Request::SpecCreate {
             requirement_id: explicit,
@@ -458,55 +529,9 @@ pub(crate) async fn workflow_command(
             json!({"project":project})
         }
         Request::RequirementList { project_id } => {
-            let mut projects = visible_projects(workflow, agent)?;
-            if let Some(id) = project_id {
-                projects.retain(|project| project.id == id);
-                if projects.is_empty() {
-                    return Err(error(
-                        "NOT_FOUND",
-                        "project is unavailable in this execution",
-                    ));
-                }
-            }
-            let requirements: Vec<_> = projects
-                .iter()
-                .flat_map(|project| {
-                    project.requirements.iter().map(|requirement| {
-                        let mut row = json!({
-                            "id":requirement.id,"title":requirement.title,
-                            "project_id":project.id,"project_name":project.name,
-                        });
-                        if !view.brief {
-                            row["description"] = json!(requirement.description);
-                        }
-                        row
-                    })
-                })
-                .collect();
-            json!({"requirements":requirements})
+            list_requirements(workflow, agent, project_id, view.brief)?
         }
-        Request::RequirementGet { id } => {
-            if agent
-                .and_then(|agent| agent.requirement_id.as_ref())
-                .is_some_and(|bound| bound != &id)
-            {
-                return Err(error(
-                    "NOT_FOUND",
-                    "requirement is unavailable in this execution",
-                ));
-            }
-            let (project, requirement) = workflow.requirement(&id)?;
-            if agent
-                .and_then(|agent| agent.project_id.as_ref())
-                .is_some_and(|bound| bound != &project.id)
-            {
-                return Err(error(
-                    "NOT_FOUND",
-                    "requirement is unavailable in this execution",
-                ));
-            }
-            json!({"requirement":requirement,"project":{"id":project.id,"name":project.name}})
-        }
+        Request::RequirementGet { id } => get_requirement(workflow, agent, id)?,
         Request::SpecList {
             requirement_id: explicit,
         } => {
@@ -514,10 +539,7 @@ pub(crate) async fn workflow_command(
                 workflow.requirement(requirement_id(agent, Some(id))?)?;
             }
             let snapshot = workflow.snapshot().await;
-            let specs: Vec<_> = snapshot.specs.iter().filter(|spec| {
-                explicit.as_ref().is_none_or(|id| id == &spec.requirement_id)
-                    && agent.is_none_or(|agent| agent.sees_spec(spec))
-            }).map(|spec| if !view.brief && !view.counting(){spec_detail(workflow,spec)}else{json!({
+            let specs: Vec<_> = scoped_specs(&snapshot, agent, explicit.as_deref()).map(|spec| if !view.brief && !view.counting(){spec_detail(workflow,spec)}else{json!({
                 "id":spec.id,"project_id":spec.project_id,"requirement_id":spec.requirement_id,
                 "title":spec.title,"kind":spec.kind,"phase":spec.phase,"paused":spec.paused
             })}).collect();
@@ -555,14 +577,7 @@ pub(crate) async fn workflow_command(
             let requirement = requirement_id(agent, explicit.as_deref())?;
             workflow.requirement(requirement)?;
             let state = workflow.snapshot().await;
-            let tasks: Vec<_> = view.task_window(state
-                .tasks
-                .iter()
-                .filter(|task| {
-                    task.requirement_id == requirement
-                        && (!task.superseded || task.status == crate::local::TaskStatus::Running)
-                        && agent.is_none_or(|agent| agent.sees_task(task))
-                })).into_iter()
+            let tasks: Vec<_> = view.task_window(scoped_tasks(&state, agent, Some(requirement), false)).into_iter()
                 .map(|t|if view.brief || view.counting() { json!({
                     "id":t.id,"requirement_id":t.requirement_id,"spec_id":t.spec_id,"title":t.title,
                     "agent_id":t.agent_id,"role":t.role,"status":t.status,"paused":t.paused,
@@ -665,7 +680,7 @@ pub(crate) async fn workflow_command(
                 .await?;
             json!({"task":task})
         }
-        Request::WorkflowSettings => json!(workflow.snapshot().await.settings),
+        Request::WorkflowSettings => json!(workflow.read(|state| state.settings.clone()).await),
         Request::SetWorkflowSettings { changes } => {
             json!(
                 workflow

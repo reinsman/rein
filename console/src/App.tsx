@@ -164,7 +164,7 @@ export default function App() {
       setNavigationReady(true)
       pendingNavigation.current = null
     }
-    void reinService.getData().then((value) => {
+    void reinService.getData(initialNavigation?.scope ?? defaultScope).then((value) => {
       projectsReady.current = true
       receive(value)
     })
@@ -173,7 +173,10 @@ export default function App() {
       disposed = true
       unsubscribe()
     }
-  }, [])
+  }, [initialNavigation])
+  useEffect(() => {
+    if (navigationReady) void reinService.openScope(scope)
+  }, [navigationReady, scope])
   useEffect(() => {
     if (navigationReady)
       preferencesService.setNavigation({

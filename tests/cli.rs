@@ -37,7 +37,36 @@ impl Harness {
         std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
     }
     fn workflow(&self) -> Value {
-        self.api("GET", "/api/workflow", Value::Null)
+        let mut view = self.api("GET", "/api/specs", Value::Null);
+        let tasks = self.api("GET", "/api/tasks?include_superseded=true", Value::Null);
+        for (key, field) in [
+            ("ready_spec_ids", "ready_for_next_phase"),
+            ("pending_spec_plan_ids", "pending_plan_changes"),
+        ] {
+            view[key] = view["specs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|v| v[field] == true)
+                .map(|v| v["id"].clone())
+                .collect();
+        }
+        view.as_object_mut()
+            .unwrap()
+            .extend(tasks.as_object().unwrap().clone());
+        view
+    }
+    fn requirement(&self, project: Uuid, title: &str) -> Uuid {
+        let saved = self.api(
+            "POST",
+            "/api/requirements",
+            json!({"project_id":project,"title":title}),
+        );
+        saved["requirement"]["id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
     }
     fn group_post(&self, requirement: Uuid, text: &str, agent: Option<&str>) -> Value {
         let mut parts = vec![json!({"type":"text","text":text})];
@@ -272,10 +301,15 @@ impl Drop for Harness {
     }
 }
 
+fn project_fields(mut project: Value) -> Value {
+    project.as_object_mut().unwrap().remove("requirements");
+    project
+}
+
 fn planned_spec(h: &Harness) -> (String, std::path::PathBuf) {
-    let project = Uuid::new_v4().to_string();
-    let requirement = Uuid::new_v4().to_string();
-    h.api("POST","/api/projects",json!({"previous":null,"project":{"id":project,"name":"Runtime project","description":"","directories":[h.0.path()],"preferred_directory":h.0.path(),"requirements":[{"id":requirement,"title":"Runtime requirement","description":""}]}}));
+    let project = Uuid::new_v4();
+    h.api("POST","/api/projects",json!({"previous":null,"project":{"id":project,"name":"Runtime project","description":"","directories":[h.0.path()],"preferred_directory":h.0.path()}}));
+    let requirement = h.requirement(project, "Runtime requirement");
     let spec=h.api("POST","/api/specs",json!({"requirement_id":requirement,"title":"Spec runtime","description":"Sequential implementation and acceptance"}))["spec"].clone();
     let id = spec["id"].as_str().unwrap().to_string();
     let directory =
@@ -374,17 +408,22 @@ fn native_workspace_defaults_to_type_directory_and_projects_use_their_preferred_
         .to_string(),
     )
     .unwrap();
-    let requirement = Uuid::new_v4();
-    h.api("POST", "/api/projects", json!({"previous":null,"project":{
-        "id":Uuid::new_v4(),"name":"Two workspaces","directories":[first,preferred],
-        "preferred_directory":preferred,"requirements":[{"id":requirement,"title":"Workspace test"}],
-        "custom_instructions":"Use the project glossary.\nReport test results."
-    }}));
+    let project = Uuid::new_v4();
     h.api(
         "POST",
-        "/api/workflow/settings",
+        "/api/projects",
+        json!({"previous":null,"project":{
+            "id":project,"name":"Two workspaces","directories":[first,preferred],
+            "preferred_directory":preferred,
+            "custom_instructions":"Use the project glossary.\nReport test results."
+        }}),
+    );
+    h.api(
+        "POST",
+        "/api/agents/roles",
         json!({"main_agent":"codex","coding_agents":["pi"],"automatic":false}),
     );
+    let requirement = h.requirement(project, "Workspace test");
     h.group_post(requirement, "添加任务：验证工作目录", None);
     let post = h.group_post(requirement, "讨论工作目录。", Some("codex"));
     let chat = h.group_reply(requirement, &post);
@@ -573,18 +612,25 @@ fn project_and_agent_instructions_are_frozen_for_native_session_resume() {
         agent["personalization"] = json!("Agent preference A.");
         h.api("PUT", &format!("/api/agents/{provider}"), agent.clone());
 
-        let requirement = Uuid::new_v4();
-        let other_requirement = Uuid::new_v4();
-        let mut project = h.api("POST", "/api/projects", json!({"project":{
-            "id":Uuid::new_v4(),"name":"Session instructions","directories":[h.0.path()],
-            "custom_instructions":"Project rules A.",
-            "requirements":[{"id":requirement,"title":"First session"},{"id":other_requirement,"title":"Second session"}]
-        }}))["project"].clone();
+        let pid = Uuid::new_v4();
+        let mut project = h.api(
+            "POST",
+            "/api/projects",
+            json!({"project":{
+                "id":pid,"name":"Session instructions","directories":[h.0.path()],
+                "custom_instructions":"Project rules A.",
+
+            }}),
+        )["project"]
+            .clone();
         h.api(
             "POST",
-            "/api/workflow/settings",
+            "/api/agents/roles",
             json!({"main_agent":provider,"automatic":false}),
         );
+        project = project_fields(project);
+        let requirement = h.requirement(pid, "First session");
+        let other_requirement = h.requirement(pid, "Second session");
         let chat = |requirement: Uuid| {
             let message = h.group_post(requirement, "Continue the discussion.", Some(provider));
             let run = h.group_reply(requirement, &message);
@@ -655,18 +701,12 @@ fn a_task_waits_when_its_extra_directory_overlaps_an_active_workspace() {
     h.api("PUT", "/api/agents/holder", holder);
     h.api(
         "POST",
-        "/api/workflow/settings",
+        "/api/agents/roles",
         json!({"main_agent":"coder","coding_agents":["coder"],"automatic":false}),
     );
-    let requirement = Uuid::new_v4();
-    h.api(
-        "POST",
-        "/api/projects",
-        json!({"project":{
-            "id":Uuid::new_v4(),"name":"Overlapping workspaces","directories":[main,shared],
-            "requirements":[{"id":requirement,"title":"Workspace test"}]
-        }}),
-    );
+    let project = Uuid::new_v4();
+    h.api("POST","/api/projects",json!({"project":{"id":project,"name":"Overlapping workspaces","directories":[main,shared]}}));
+    let requirement = h.requirement(project, "Workspace test");
     let active = h.start("holder", "slow", None);
     h.wait(&active, &["running"]);
     let group = h.group_post(requirement, "Discuss this project.", Some("coder"));
@@ -1332,7 +1372,7 @@ fn single_agent_can_plan_code_and_review_sequentially() {
     h.ok(&["daemon", "start"]);
     h.workflow_agent("pi", "solo");
     let settings = json!({"main_agent":"solo","coding_agents":["solo"],"review_agents":["solo"],"automatic":true});
-    h.api("POST", "/api/workflow/settings", settings.clone());
+    h.api("POST", "/api/agents/roles", settings.clone());
     let (id, _) = planned_spec(&h);
     h.set_spec_phase(&id, "building");
     h.wait_workflow(|s| s["specs"][0]["phase"] == "ready_verification");
@@ -1342,7 +1382,10 @@ fn single_agent_can_plan_code_and_review_sequentially() {
         json!({"action":"submit_verification"}),
     );
     let checked = h.wait_workflow(|s| s["specs"][0]["phase"] == "ready_complete");
-    assert_eq!(checked["settings"], settings);
+    assert_eq!(
+        h.api("GET", "/api/agents/roles", Value::Null)["settings"],
+        settings
+    );
     let tasks = checked["tasks"].as_array().unwrap();
     assert_eq!(tasks.len(), 4);
     assert!(
@@ -1357,18 +1400,18 @@ fn spec_state_from_agent_controls_phases_without_matching_confirmation_words() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
     h.workflow_agent("pi", "planner");
-    h.api("POST", "/api/workflow/settings", json!({"main_agent":"planner","coding_agents":["planner"],"review_agents":["planner"],"automatic":false}));
+    h.api("POST", "/api/agents/roles", json!({"main_agent":"planner","coding_agents":["planner"],"review_agents":["planner"],"automatic":false}));
     let project = Uuid::new_v4();
-    let requirement = Uuid::new_v4();
     h.api(
         "POST",
         "/api/projects",
         json!({"previous":null,"project":{
             "id":project,"name":"Spec Builder","description":"","directories":[h.0.path()],
-            "requirements":[{"id":requirement,"title":"Export","description":""}],
+
             "custom_instructions":"Use the product's public terms."
         }}),
     );
+    let requirement = h.requirement(project, "Export");
     h.ok(&["agent", "down", "planner"]);
     let spec = h.api("POST", "/api/specs", json!({"requirement_id":requirement,"title":"Export repair","description":"大文件导出崩溃","kind":"bugfix","start":true}))["spec"].clone();
     let id = spec["id"].as_str().unwrap();
@@ -1574,7 +1617,7 @@ fn markdown_tasks_submit_idempotently_and_sync_without_agent_runs() {
     for (provider, name) in [("pi", "planner"), ("codex", "coder"), ("pi", "reviewer")] {
         h.workflow_agent(provider, name);
     }
-    h.api("POST", "/api/workflow/settings", json!({"main_agent":"planner","coding_agents":["coder"],"review_agents":["reviewer"],"automatic":false}));
+    h.api("POST", "/api/agents/roles", json!({"main_agent":"planner","coding_agents":["coder"],"review_agents":["reviewer"],"automatic":false}));
     let (id, directory) = planned_spec(&h);
     assert!(!directory.join("plan.json").exists());
     let submit = format!("/api/specs/{id}/tasks");
@@ -1680,7 +1723,7 @@ fn markdown_tasks_submit_idempotently_and_sync_without_agent_runs() {
         &format!("/api/specs/{id}/action"),
         json!({"action":"submit_verification"}),
     );
-    h.api("POST", "/api/workflow/settings", json!({"main_agent":"planner","coding_agents":["coder"],"review_agents":["reviewer"],"automatic":true}));
+    h.api("POST", "/api/agents/roles", json!({"main_agent":"planner","coding_agents":["coder"],"review_agents":["reviewer"],"automatic":true}));
     let complete = h.wait_workflow(|state| {
         state["specs"][0]["phase"] == "ready_complete"
             && state["messages"]
@@ -1722,7 +1765,7 @@ fn spec_chat_revisions_rewind_and_require_a_choice_for_existing_next_documents()
     h.workflow_agent("pi", "planner");
     h.api(
         "POST",
-        "/api/workflow/settings",
+        "/api/agents/roles",
         json!({"main_agent":"planner","coding_agents":[],"review_agents":[],"automatic":false}),
     );
     let (id, directory) = planned_spec(&h);
@@ -1787,7 +1830,7 @@ fn spec_edits_preserve_execution_standards_and_document_confirmation_versions() 
     h.workflow_agent("pi", "coder");
     h.workflow_agent("codex", "reviewer");
     let settings = json!({"main_agent":"coder","coding_agents":["coder"],"review_agents":["reviewer"],"automatic":false});
-    h.api("POST", "/api/workflow/settings", settings.clone());
+    h.api("POST", "/api/agents/roles", settings.clone());
     let (id, directory) = planned_spec(&h);
     let artifact = |name: &str| format!("/api/artifacts/{id}/{name}");
     assert_eq!(
@@ -1830,7 +1873,7 @@ fn spec_edits_preserve_execution_standards_and_document_confirmation_versions() 
     );
     let mut automatic = settings.clone();
     automatic["automatic"] = true.into();
-    h.api("POST", "/api/workflow/settings", automatic);
+    h.api("POST", "/api/agents/roles", automatic);
     h.wait_workflow(|state| state["specs"][0]["phase"] == "ready_verification");
     h.api(
         "POST",
@@ -1943,7 +1986,7 @@ fn applying_a_spec_revision_preserves_runs_and_reconciles_pending_tasks() {
     h.workflow_agent("codex", "coder");
     h.api(
         "POST",
-        "/api/workflow/settings",
+        "/api/agents/roles",
         json!({"main_agent":"coder","coding_agents":["coder"],"automatic":false}),
     );
     let (id, dir) = planned_spec(&h);
@@ -2108,11 +2151,12 @@ fn applying_a_spec_revision_preserves_runs_and_reconciles_pending_tasks() {
         json!({"previous":previous,"content":previous.replace("Updated first","Final first")}),
     );
     let preview = h.api("GET", &changes, Value::Null);
-    let stopped = h.api(
+    h.api(
         "POST",
         &changes,
         json!({"token":preview["token"],"stop_running":true}),
     );
+    let stopped = h.workflow();
     assert!(stopped["tasks"].as_array().unwrap().iter().any(|task| {
         task["id"] == replacement && task["superseded"] == true && task["paused"] == true
     }));
@@ -2140,11 +2184,11 @@ fn workflow_roles_sequence_handoffs_and_responsible_task_repair() {
     h.workflow_agent("codex", "reviewer");
     let (id, directory) = planned_spec(&h);
     let settings = json!({"main_agent":"coder","coding_agents":["coder"],"review_agents":["reviewer"],"automatic":false});
-    h.api("POST", "/api/workflow/settings", settings.clone());
+    h.api("POST", "/api/agents/roles", settings.clone());
     assert_eq!(
         h.http(
             "POST",
-            "/api/workflow/settings",
+            "/api/agents/roles",
             json!({"coding_agents":["coder","coder"],"review_agents":["coder"],"automatic":true})
         )
         .0,
@@ -2165,7 +2209,7 @@ fn workflow_roles_sequence_handoffs_and_responsible_task_repair() {
     );
     let mut enabled = settings;
     enabled["automatic"] = json!(true);
-    h.api("POST", "/api/workflow/settings", enabled);
+    h.api("POST", "/api/agents/roles", enabled);
     let built = h.wait_workflow(|s| s["specs"][0]["phase"] == "ready_verification");
     assert_eq!(built["tasks"].as_array().unwrap().len(), 2);
     assert!(
@@ -2231,7 +2275,7 @@ fn workflow_unlinked_acceptance_failure_creates_one_repair_task() {
     std::fs::write(tasks_path, tasks).unwrap();
     h.api(
         "POST",
-        "/api/workflow/settings",
+        "/api/agents/roles",
         json!({"coding_agents":["coder"],"review_agents":["reviewer"],"automatic":true}),
     );
     h.set_spec_phase(&id, "building");
@@ -2319,7 +2363,7 @@ fn workflow_artifact_conflicts_and_requirement_chat_creation_are_safe() {
     );
     h.api(
         "POST",
-        "/api/workflow/settings",
+        "/api/agents/roles",
         json!({"main_agent":"coder","coding_agents":["coder"],"automatic":false}),
     );
     let requirement = h.workflow()["specs"][0]["requirement_id"]
@@ -2372,7 +2416,7 @@ fn workflow_missing_handoff_manual_retry_pause_and_restart_do_not_skip_work() {
     std::fs::write(directory.join("missing-handoff-once"), "").unwrap();
     h.api(
         "POST",
-        "/api/workflow/settings",
+        "/api/agents/roles",
         json!({"coding_agents":["coder"],"automatic":true}),
     );
     h.set_spec_phase(&id, "building");
@@ -2418,7 +2462,7 @@ fn workflow_dispatch_artifact_error_returns_to_pending_instead_of_leaving_a_fals
     let (id, directory) = planned_spec(&h);
     h.api(
         "POST",
-        "/api/workflow/settings",
+        "/api/agents/roles",
         json!({"coding_agents":["coder"],"automatic":false}),
     );
     h.set_spec_phase(&id, "building");
@@ -2427,7 +2471,7 @@ fn workflow_dispatch_artifact_error_returns_to_pending_instead_of_leaving_a_fals
     std::fs::rename(&directory, &moved).unwrap();
     h.api(
         "POST",
-        "/api/workflow/settings",
+        "/api/agents/roles",
         json!({"coding_agents":["coder"],"automatic":true}),
     );
     let state = h.wait_workflow(|s| s["tasks"][0]["error"].is_string());
@@ -2453,7 +2497,7 @@ fn workflow_stop_finds_execution_even_when_persisting_the_run_link_failed() {
     std::fs::write(directory.join("hold-running"), "").unwrap();
     h.api(
         "POST",
-        "/api/workflow/settings",
+        "/api/agents/roles",
         json!({"coding_agents":["coder"],"automatic":false}),
     );
     h.set_spec_phase(&id, "building");
@@ -2461,7 +2505,7 @@ fn workflow_stop_finds_execution_even_when_persisting_the_run_link_failed() {
     h.sql("CREATE TRIGGER fail_task_link BEFORE UPDATE ON workflow_state WHEN json_type(new.snapshot,'$.tasks[0].run_id')='text' BEGIN SELECT RAISE(ABORT,'injected run-link failure'); END");
     h.api(
         "POST",
-        "/api/workflow/settings",
+        "/api/agents/roles",
         json!({"coding_agents":["coder"],"automatic":true}),
     );
     let state = h.wait_workflow(|s| {
@@ -2831,11 +2875,18 @@ fn projects_are_files_conflicting_edits_are_rejected_and_origins_are_checked() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
     let id = Uuid::new_v4();
-    let project = json!({"id":id,"name":"本机项目","description":"persisted","directories":[],"preferred_directory":null,"requirements":[{"id":Uuid::new_v4(),"title":"需求","description":""}]});
+    let project = json!({"id":id,"name":"本机项目","description":"persisted","directories":[],"preferred_directory":null});
     assert_eq!(
-        h.api("POST", "/api/projects", json!({"project":project}))["project"],
-        project
+        h.http(
+            "POST",
+            "/api/projects",
+            json!({"project":{"id":id,"name":"Bad","requirements":[]}})
+        )
+        .0,
+        400
     );
+    h.api("POST", "/api/projects", json!({"project":project}));
+    let rid = h.requirement(id, "需求");
     let mut changed = project.clone();
     changed["name"] = json!("changed");
     changed["custom_instructions"] = json!("回复使用中文。\n验证后记录结果。");
@@ -2853,6 +2904,7 @@ fn projects_are_files_conflicting_edits_are_rejected_and_origins_are_checked() {
         .0,
         400
     );
+    changed["requirements"] = json!([{"id":rid,"title":"需求","description":""}]);
     let disk: Value = serde_json::from_slice(
         &std::fs::read(h.0.path().join(format!("projects/{id}.json"))).unwrap(),
     )
@@ -2968,11 +3020,16 @@ fn console_state_sse_sends_snapshots_changes_and_recovers_agent_file_errors() {
         assert_eq!(name, "agents");
         assert_eq!(agents["agents"][0]["name"], "helper");
         let (name, workflow) = next_event(&mut response, &mut buffer).await;
-        assert_eq!(name, "workflow");
-        assert!(workflow["tasks"].as_array().unwrap().is_empty());
+        assert_eq!(name, "roles");
+        assert!(workflow["settings"]["main_agent"].is_null());
         let (name, projects) = next_event(&mut response, &mut buffer).await;
         assert_eq!(name,"projects");
         assert_eq!(projects["projects"],json!([]));
+        for event in ["spec-index","task-index","chat-mentions"] {
+            let (name,body)=next_event(&mut response,&mut buffer).await;
+            assert_eq!(name,event);
+            assert!(body.get("tasks").is_none() && body.get("specs").is_none());
+        }
         assert!(tokio::time::timeout(
             Duration::from_millis(1200),
             next_event(&mut response, &mut buffer),
@@ -2999,11 +3056,11 @@ fn console_state_sse_sends_snapshots_changes_and_recovers_agent_file_errors() {
         assert_eq!(name, "agents");
         assert_eq!(recovered, agents);
 
-        client.post(format!("{url}/api/workflow/settings"))
+        client.post(format!("{url}/api/agents/roles"))
             .json(&json!({"main_agent": "helper", "coding_agents": ["helper"], "review_agents": [], "automatic": false}))
             .send().await.unwrap().error_for_status().unwrap();
         let (name, workflow) = next_event(&mut response, &mut buffer).await;
-        assert_eq!(name, "workflow");
+        assert_eq!(name, "roles");
         assert_eq!(workflow["settings"]["main_agent"], "helper");
         assert_eq!(workflow["settings"]["automatic"], false);
 
@@ -3011,7 +3068,7 @@ fn console_state_sse_sends_snapshots_changes_and_recovers_agent_file_errors() {
         let mut response = client.get(format!("{url}/api/events")).send().await.unwrap();
         buffer.clear();
         assert_eq!(next_event(&mut response, &mut buffer).await, ("agents".into(), agents));
-        assert_eq!(next_event(&mut response, &mut buffer).await, ("workflow".into(), workflow));
+        assert_eq!(next_event(&mut response, &mut buffer).await, ("roles".into(), workflow));
     });
 }
 
@@ -3134,7 +3191,7 @@ fn project_directories_default_to_first_validate_and_survive_restart() {
     let second = h.0.path().join("repo-b");
     std::fs::create_dir_all(&first).unwrap();
     std::fs::create_dir_all(&second).unwrap();
-    let input = json!({"id":Uuid::new_v4(),"name":"multiple directories","description":"","requirements":[],"directories":[first,second]});
+    let input = json!({"id":Uuid::new_v4(),"name":"multiple directories","description":"","directories":[first,second]});
     let saved = h.api("POST", "/api/projects", json!({"project":input}))["project"].clone();
     assert_eq!(saved["preferred_directory"], json!(first));
     assert_eq!(saved["directories"], json!([first, second]));
@@ -3143,7 +3200,7 @@ fn project_directories_default_to_first_validate_and_survive_restart() {
     let edited = h.api(
         "POST",
         "/api/projects",
-        json!({"project":changed,"previous":saved}),
+        json!({"project":project_fields(changed),"previous":project_fields(saved)}),
     )["project"]
         .clone();
     assert_eq!(edited["preferred_directory"], json!(second));
@@ -3159,7 +3216,7 @@ fn project_directories_default_to_first_validate_and_survive_restart() {
             h.http(
                 "POST",
                 "/api/projects",
-                json!({"project":invalid,"previous":edited})
+                json!({"project":project_fields(invalid),"previous":project_fields(edited.clone())})
             )
             .0,
             400
@@ -3171,7 +3228,7 @@ fn project_directories_default_to_first_validate_and_survive_restart() {
         h.http(
             "POST",
             "/api/projects",
-            json!({"project":invalid,"previous":edited})
+            json!({"project":project_fields(invalid),"previous":project_fields(edited.clone())})
         )
         .0,
         400
@@ -3207,7 +3264,7 @@ fn project_directories_default_to_first_validate_and_survive_restart() {
         h.api(
             "POST",
             "/api/projects",
-            json!({"project":updated,"previous":legacy})
+            json!({"project":project_fields(updated),"previous":project_fields(legacy)})
         )["project"]["description"],
         "still editable"
     );
@@ -3235,12 +3292,25 @@ fn project_config_has_no_tasks_and_cannot_overwrite_sqlite_tasks() {
     );
     let mut edited = project.clone();
     edited["requirements"][0]["description"] = json!("updated requirement");
-    let saved = h.api(
-        "POST",
-        "/api/projects",
-        json!({"project":edited,"previous":project}),
-    )["project"]
-        .clone();
+    assert_eq!(
+        h.http(
+            "POST",
+            "/api/projects",
+            json!({"project":edited,"previous":project})
+        )
+        .0,
+        400
+    );
+    h.api(
+        "PATCH",
+        &format!(
+            "/api/requirements/{}",
+            project["requirements"][0]["id"].as_str().unwrap()
+        ),
+        json!({"description":"updated requirement"}),
+    );
+    let saved = h.api("GET", "/api/projects", Value::Null)["projects"][0].clone();
+    assert_eq!(saved, edited);
     assert!(saved["requirements"][0].get("tasks").is_none());
     let disk: Value = serde_json::from_slice(
         &std::fs::read(
@@ -3471,7 +3541,6 @@ fn json_agent_reply(record: &Value) -> Value {
         .unwrap_or_else(|| panic!("missing platform receipt: {record}"))
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn platform_commands_follow_the_turn_and_restrict_worker_access() {
     for provider in ["pi", "codex"] {
@@ -3483,33 +3552,16 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
         let work = tempfile::tempdir().unwrap();
         let project = Uuid::new_v4();
         let other_project = Uuid::new_v4();
-        let requirement = Uuid::new_v4();
-        let other = Uuid::new_v4();
-        let sibling = Uuid::new_v4();
-        for (name, id, requirements) in [
-            (
-                "Refunds",
-                project,
-                vec![
-                    json!({"id":requirement,"title":"Refunds"}),
-                    json!({"id":sibling,"title":"Refund history"}),
-                ],
-            ),
-            (
-                "Admin",
-                other_project,
-                vec![json!({"id":other,"title":"Admin"})],
-            ),
-        ] {
+        for (name, id) in [("Refunds", project), ("Admin", other_project)] {
             h.api(
                 "POST",
                 "/api/projects",
-                json!({"previous":null,"project":{
-                    "id":id,"name":name,"directories":[work.path()],
-                    "requirements":requirements
-                }}),
+                json!({"project":{"id":id,"name":name,"directories":[work.path()]}}),
             );
         }
+        let requirement = h.requirement(project, "Refunds");
+        let sibling = h.requirement(project, "Refund history");
+        let other = h.requirement(other_project, "Admin");
         let own_spec = h.api(
             "POST",
             "/api/specs",
@@ -3530,14 +3582,13 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
         let mut config: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         let work_arg = work.path().to_str().unwrap().replace('\'', "'\\''");
         config["prepare"] = json!(format!(
-            "unset A2ALINKER_TEST_TRACE; export PI_CODING_AGENT_DIR='{work_arg}' CODEX_HOME='{work_arg}' REIN_TEST_OTHER_REQUIREMENT={other} REIN_TEST_OTHER_PROJECT={other_project} REIN_TEST_SIBLING_REQUIREMENT={sibling} REIN_TEST_OWN_SPEC={own_spec} REIN_TEST_OTHER_SPEC={other_spec} REIN_TEST_CONSOLE={}",
-            h.url()
+            "unset A2ALINKER_TEST_TRACE; export PI_CODING_AGENT_DIR='{work_arg}' CODEX_HOME='{work_arg}' REIN_TEST_OTHER_REQUIREMENT={other} REIN_TEST_OTHER_PROJECT={other_project} REIN_TEST_SIBLING_REQUIREMENT={sibling} REIN_TEST_OWN_SPEC={own_spec} REIN_TEST_OTHER_SPEC={other_spec}"
         ));
         std::fs::write(&file, serde_json::to_vec(&config).unwrap()).unwrap();
         h.api(
             "POST",
-            "/api/workflow/settings",
-            json!({"system_agent":"coordinator","automatic":false}),
+            "/api/agents/roles",
+            json!({"main_agent":"coordinator","automatic":false}),
         );
         let chat = h.start("coordinator", "fixture-platform-system", None);
         let system = json_agent_reply(&h.wait(&chat, &["completed", "failed"]));
@@ -3655,10 +3706,6 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
         assert_eq!(worker["new_task"]["error"]["code"], "ACCESS_DENIED");
         assert_eq!(worker["edit"]["error"]["code"], "ACCESS_DENIED");
         assert_eq!(worker["project_write"]["error"]["code"], "ACCESS_DENIED");
-        assert_eq!(worker["owner_socket"]["error"]["code"], "COMMAND_FAILED");
-        assert_eq!(worker["http_denied"], true);
-        assert_eq!(worker["config_denied"], true);
-        assert_eq!(worker["database_denied"], true);
         let target: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "target"])).unwrap();
         assert_eq!(target["enabled"], true);
         let actual: Value = serde_json::from_str(&h.ok(&["todo", "get", task, "--json"])).unwrap();
@@ -3668,6 +3715,208 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
             serde_json::from_str(&h.ok(&["todo", "handoff", task, file, "--json"])).unwrap();
         assert!(!handoff["content"].as_str().unwrap().is_empty());
     }
+}
+
+#[test]
+fn resource_routes_scope_lists_and_preserve_cli_views() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    for (method, path) in [
+        ("GET", "/api/workflow"),
+        ("POST", "/api/workflow/settings"),
+        ("POST", "/api/workflow/chat-mentions/read"),
+    ] {
+        assert_eq!(h.http(method, path, Value::Null).0, 404);
+    }
+    let project = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":project,"name":"Resources","directories":[h.0.path()]}}),
+    );
+    let cli = |args: &[&str]| -> Value { serde_json::from_str(&h.ok(args)).unwrap() };
+    let first = h.requirement(project, "First").to_string();
+    let second = h.requirement(project, "Second").to_string();
+    for rid in [&first, &second] {
+        h.api(
+            "POST",
+            "/api/specs",
+            json!({"requirement_id":rid,"title":"Scoped","description":"details"}),
+        );
+        h.api(
+            "POST",
+            "/api/tasks",
+            json!({"requirement_id":rid,"title":"Scoped","description":"task","role":"coding"}),
+        );
+    }
+    for (resource, singular, command) in [("specs", "spec", "spec"), ("tasks", "task", "todo")] {
+        let path = format!("/api/{resource}");
+        let listing = h.api(
+            "GET",
+            &format!("{path}?requirement_id={first}"),
+            Value::Null,
+        );
+        let rows = listing[resource].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["requirement_id"], first);
+        assert!(listing.get("settings").is_none());
+        assert!(
+            listing
+                .get(if resource == "tasks" {
+                    "specs"
+                } else {
+                    "tasks"
+                })
+                .is_none()
+        );
+        let id = rows[0]["id"].as_str().unwrap();
+        let detail = h.api("GET", &format!("{path}/{id}"), Value::Null);
+        assert_eq!(rows[0], detail[singular]);
+        let cli_detail = cli(&[command, "get", id, "--full", "--json"]);
+        for (field, value) in cli_detail[singular].as_object().unwrap() {
+            assert_eq!(&detail[singular][field], value, "{resource} {field}");
+        }
+        assert_eq!(
+            h.http("GET", &format!("{path}/missing"), Value::Null).0,
+            404
+        );
+        assert_eq!(
+            h.http(
+                "GET",
+                &format!("{path}?requirement_id=missing"),
+                Value::Null
+            )
+            .0,
+            404
+        );
+    }
+    assert_eq!(
+        h.http(
+            "POST",
+            &format!("/api/requirements/{first}/chat/mentions/read"),
+            json!(["mention:[\"task-message\",\"unknown\"]"])
+        )
+        .0,
+        400
+    );
+}
+
+#[test]
+fn requirement_http_and_cli_share_atomic_project_edits() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let cli = |args: &[&str]| -> Value { serde_json::from_str(&h.ok(args)).unwrap() };
+    let project = cli(&["project", "create", "--name", "Shop", "--full"])["project"].clone();
+    let pid = project["id"].as_str().unwrap();
+    let created = h.api(
+        "POST",
+        "/api/requirements",
+        json!({"project_id":pid,"title":"  Refund  "}),
+    );
+    let rid = created["requirement"]["id"].as_str().unwrap();
+    let path = format!("/api/requirements/{rid}");
+    assert_eq!(created["project_id"], pid);
+    assert_eq!(created["requirement"]["title"], "Refund");
+    assert_eq!(created["requirement"]["description"], "");
+    assert_eq!(
+        cli(&["requirement", "get", rid, "--full"])["requirement"],
+        created["requirement"]
+    );
+    let stale = h.api("GET", "/api/projects", Value::Null)["projects"][0].clone();
+    cli(&["requirement", "update", rid, "--description", "from CLI"]);
+    let patch = h.api("PATCH", &path, json!({"title":"Revised"}));
+    assert_eq!(patch["requirement"]["description"], "from CLI");
+    let mut renamed = stale.clone();
+    renamed["name"] = json!("New Shop");
+    let saved = h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":project_fields(renamed),"previous":project_fields(stale)}),
+    );
+    assert_eq!(saved["project"]["requirements"][0], patch["requirement"]);
+    let detail = h.api("GET", &path, Value::Null);
+    assert_eq!(detail["requirement"], patch["requirement"]);
+    assert_eq!(detail["project"]["id"], pid);
+    let other = cli(&["project", "create", "--name", "Other"])["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    h.api(
+        "POST",
+        "/api/requirements",
+        json!({"project_id":other,"title":"Revised"}),
+    );
+    let list = h.api(
+        "GET",
+        &format!("/api/requirements?project_id={pid}"),
+        Value::Null,
+    );
+    assert_eq!(
+        list["requirements"],
+        cli(&["requirement", "list", "--project", pid, "--full"])["requirements"]
+    );
+    assert_eq!(list["requirements"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        h.http(
+            "POST",
+            "/api/requirements",
+            json!({"project_id":pid,"title":" Revised "})
+        )
+        .0,
+        409
+    );
+    assert_eq!(
+        h.http("GET", "/api/requirements/missing", Value::Null).0,
+        404
+    );
+    assert_eq!(
+        h.http(
+            "POST",
+            "/api/requirements",
+            json!({"project_id":"unknown","title":"x"})
+        )
+        .0,
+        404
+    );
+    for bad in [
+        json!({}),
+        json!({"project_id":other}),
+        json!({"title":" "}),
+        json!({"description":"x".repeat(12001)}),
+    ] {
+        assert!(h.http("PATCH", &path, bad).0 >= 400);
+    }
+    assert_eq!(h.api("GET", &path, Value::Null), detail);
+    let before = project_fields(saved["project"].clone());
+    let mut edit = before.clone();
+    edit["description"] = json!("Concurrent project");
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            h.api(
+                "POST",
+                "/api/projects",
+                json!({"project":edit,"previous":before}),
+            )
+        });
+        scope.spawn(|| h.api("PATCH", &path, json!({"title":"Concurrent"})));
+        cli(&[
+            "requirement",
+            "update",
+            rid,
+            "--description",
+            "Concurrent description",
+        ]);
+    });
+    assert_eq!(
+        cli(&["project", "get", pid])["project"]["description"],
+        "Concurrent project"
+    );
+    let final_value = h.api("GET", &path, Value::Null);
+    assert_eq!(final_value["requirement"]["title"], "Concurrent");
+    assert_eq!(
+        final_value["requirement"]["description"],
+        "Concurrent description"
+    );
 }
 
 #[test]
@@ -3768,7 +4017,7 @@ fn cli_project_requirement_spec_and_todo_share_console_state() {
     h.workflow_agent("codex", "planner");
     h.api(
         "POST",
-        "/api/workflow/settings",
+        "/api/agents/roles",
         json!({"main_agent":"planner","automatic":false}),
     );
     let run = cli(&["spec", "start", sid]);
@@ -3936,7 +4185,7 @@ fn platform_cli_bound_reports_and_verification() {
     h.set_spec_phase(&id, "tasks");
     h.api(
         "POST",
-        "/api/workflow/settings",
+        "/api/agents/roles",
         json!({"coding_agents":["coder"],"review_agents":["coder"],"automatic":true}),
     );
     h.set_spec_phase(&id, "building");

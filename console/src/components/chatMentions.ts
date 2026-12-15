@@ -16,7 +16,7 @@ export function mentionsUser(name: string, userName: string) {
   return name === '用户' || name === userName
 }
 
-export function useMentionReads(readKeys?: string[]) {
+export function useMentionReads(readKeys?: string[], owners?: Record<string, string>) {
   const [pending, setPending] = useState(
     () =>
       new Set(
@@ -26,19 +26,22 @@ export function useMentionReads(readKeys?: string[]) {
   const [saved, setSaved] = useState<Set<string>>(() => new Set())
   const seen = useMemo(() => new Set([...(readKeys ?? []), ...saved]), [readKeys, saved])
   const observed = useMemo(() => new Set([...seen, ...pending]), [seen, pending])
-  const canSave = readKeys !== undefined
+  const owner = owners && [...pending].map((key) => owners[key]).find(Boolean)
+  const batchKey = JSON.stringify(
+    [...pending].filter((key) => owners?.[key] === owner).slice(0, 128),
+  )
 
   const markRead = useCallback((key: string) => {
     setPending((previous) => (previous.has(key) ? previous : new Set(previous).add(key)))
   }, [])
   useEffect(() => {
-    if (!canSave || !pending.size) return
-    const batch = [...pending].slice(0, 128)
+    if (!owner) return
+    const batch: string[] = JSON.parse(batchKey)
     let active = true
     let retry: ReturnType<typeof setTimeout> | undefined
     async function save() {
       try {
-        const { keys } = await workflowService.readChatMentions(batch)
+        const { keys } = await workflowService.readChatMentions(owner!, batch)
         preferencesService.clearMigratedMentionReads(batch)
         if (!active) return
         setSaved((previous) => new Set([...previous, ...keys]))
@@ -56,7 +59,7 @@ export function useMentionReads(readKeys?: string[]) {
       active = false
       clearTimeout(retry)
     }
-  }, [canSave, pending])
+  }, [owner, batchKey])
   return { seen, observed, markRead }
 }
 

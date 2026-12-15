@@ -18,7 +18,7 @@ flowchart LR
 | 模块 | 职责 |
 | --- | --- |
 | [`src/bin/rein.rs`](../src/bin/rein.rs) 和 [`src/daemon.rs`](../src/daemon.rs) | CLI 参数、Unix socket 协议和服务生命周期 |
-| [`src/agent_access.rs`](../src/agent_access.rs) 和 [`src/agent_isolation.rs`](../src/agent_isolation.rs) | 按轮识别角色和资源范围，限制受管原生进程的本机管理入口 |
+| [`src/agent_access.rs`](../src/agent_access.rs) | 按轮识别角色和资源范围，校验 Agent Socket 请求 |
 | [`src/web.rs`](../src/web.rs) 和 [`console/src`](../console/src) | 同源 HTTP、SSE、内嵌 Console 和浏览器交互 |
 | [`src/local.rs`](../src/local.rs)、[`src/agents`](../src/agents) 和 [`src/execution`](../src/execution) | Agent 配置、会话与续接、Pi / Codex 原生执行、审批及事件 |
 | [`src/workflow`](../src/workflow) | Spec 阶段、计划修订、需求群聊、Todo 调度、验收和返修 |

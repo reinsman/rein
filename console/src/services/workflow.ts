@@ -4,7 +4,6 @@ import type { ChatContext, RunUpdate } from './localService'
 export type QueueRole = 'coding' | 'review'
 export type SpecKind = 'feature' | 'bugfix'
 export interface WorkflowSettings {
-  system_agent?: string | null
   main_agent: string | null
   coding_agents: string[]
   review_agents: string[]
@@ -42,6 +41,8 @@ export interface Spec {
   round: number
   session_id: string
   document_run_id?: string | null
+  pending_plan_changes?: boolean
+  ready_for_next_phase?: boolean
   agent_id: string | null
   plan: { criteria: PlanCriterion[]; tasks: PlanTask[] }
   error: string | null
@@ -82,13 +83,64 @@ export interface QueueTask {
   handoffs: Handoff[]
   directory: string
 }
-export interface WorkflowSnapshot {
+export type SpecNode = Pick<
+  Spec,
+  | 'id'
+  | 'requirement_id'
+  | 'project_id'
+  | 'title'
+  | 'phase'
+  | 'round'
+  | 'paused'
+  | 'document_run_id'
+  | 'error'
+> & { ready_for_next_phase: boolean; pending_plan_changes: boolean; revision: string }
+export type TaskNode = Pick<
+  QueueTask,
+  | 'id'
+  | 'requirement_id'
+  | 'spec_id'
+  | 'status'
+  | 'paused'
+  | 'round'
+  | 'attempt'
+  | 'error'
+  | 'execution_state'
+  | 'run_id'
+  | 'request_id'
+> & {
+  revision: string
+  result: Pick<NonNullable<QueueTask['result']>, 'outcome' | 'summary'> | null
+}
+export function taskExecution(
+  queue: Pick<
+    QueueTask,
+    'status' | 'run_id' | 'request_id' | 'paused' | 'error' | 'execution_state'
+  >,
+) {
+  if (
+    queue.status === 'running' &&
+    !['completed', 'failed', 'cancelled'].includes(queue.execution_state ?? '') &&
+    (queue.run_id || queue.request_id || (!queue.paused && !queue.error))
+  ) {
+    return ['waiting_input', 'waiting_approval'].includes(queue.execution_state ?? '')
+      ? 'waiting'
+      : 'executing'
+  }
+  return queue.status === 'done' ? 'completed' : 'queued'
+}
+
+export interface WorkflowState {
+  spec_index?: SpecNode[]
+  task_index?: TaskNode[]
+  message_revisions?: Record<string, string>
+  waiting_messages?: Record<string, string>
+  mention_requirements?: Record<string, string>
+  task_mentions?: { key: string; requirement_id: string; spec_id?: string; names: string[] }[]
+
   chat_mentions?: Record<string, { run_id: string; item_id: string; names: string[] }[]>
   read_chat_mentions?: string[]
-  execution_states?: Record<string, string[]>
   execution_runs?: Record<string, { id: string; state: string; interaction_id?: string | null }[]>
-  ready_spec_ids?: string[]
-  pending_spec_plan_ids?: string[]
   settings: WorkflowSettings
   specs: Spec[]
   tasks: QueueTask[]
@@ -126,7 +178,7 @@ export interface TaskMessage {
   update_error: string | null
 }
 
-export function taskMessagePreview(message: TaskMessage, workflow?: WorkflowSnapshot) {
+export function taskMessagePreview(message: TaskMessage, workflow?: WorkflowState) {
   const task =
     message.kind === 'completed' && message.handoff
       ? workflow?.tasks.find((task) => task.id === message.task_id)
@@ -207,14 +259,19 @@ export const workflowService = {
       method: 'POST',
       body: JSON.stringify({ parts, request_id }),
     }),
-  snapshot: (signal?: AbortSignal) => request<WorkflowSnapshot>('/api/workflow', { signal }),
-  readChatMentions: (keys: string[]) =>
-    request<{ keys: string[] }>('/api/workflow/chat-mentions/read', {
+  specs: (query: string) => request<{ specs: Spec[] }>(`/api/specs?${query}`),
+  tasks: (query: string) =>
+    request<Pick<WorkflowState, 'tasks' | 'messages' | 'conversations'>>(`/api/tasks?${query}`),
+  task: (id: string, signal?: AbortSignal) =>
+    request<{ task: QueueTask }>(`/api/tasks/${encodeURIComponent(id)}`, { signal }),
+  readChatMentions: (id: string, keys: string[]) =>
+    request<{ keys: string[] }>(`/api/requirements/${encodeURIComponent(id)}/chat/mentions/read`, {
       method: 'POST',
       body: JSON.stringify(keys),
     }),
+  roles: () => request<{ settings: WorkflowSettings }>('/api/agents/roles'),
   settings: (settings: WorkflowSettings) =>
-    request<WorkflowSnapshot>('/api/workflow/settings', {
+    request<{ settings: WorkflowSettings }>('/api/agents/roles', {
       method: 'POST',
       body: JSON.stringify(settings),
     }),
@@ -225,14 +282,14 @@ export const workflowService = {
     }),
   beginSpec: (id: string) => request(`/api/specs/${id}/start`, { method: 'POST' }),
   specAction: (id: string, action: string) =>
-    request<WorkflowSnapshot>(`/api/specs/${id}/action`, {
+    request<{ ok: boolean }>(`/api/specs/${id}/action`, {
       method: 'POST',
       body: JSON.stringify({ action }),
     }),
   plan: (id: string) => request<Spec['plan']>(`/api/specs/${id}/plan`),
   planChanges: (id: string) => request<SpecPlanChange | null>(`/api/specs/${id}/plan-changes`),
   applyPlanChanges: (id: string, token: string, stop_running: boolean) =>
-    request<WorkflowSnapshot>(`/api/specs/${id}/plan-changes`, {
+    request<{ ok: boolean }>(`/api/specs/${id}/plan-changes`, {
       method: 'POST',
       body: JSON.stringify({ token, stop_running }),
     }),
@@ -258,13 +315,13 @@ export const workflowService = {
       method: 'POST',
       body: JSON.stringify({ requirement_id, title, description, role }),
     }),
-  deleteTask: (id: string) => request<WorkflowSnapshot>(`/api/tasks/${id}`, { method: 'DELETE' }),
+  deleteTask: (id: string) => request<{ ok: boolean }>(`/api/tasks/${id}`, { method: 'DELETE' }),
   taskAction: (
     id: string,
     action: string,
     patch: { description?: string; agent_id?: string } = {},
   ) =>
-    request<WorkflowSnapshot>(`/api/tasks/${id}/action`, {
+    request<{ ok: boolean }>(`/api/tasks/${id}/action`, {
       method: 'POST',
       body: JSON.stringify({ action, ...patch }),
     }),

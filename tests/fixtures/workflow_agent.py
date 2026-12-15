@@ -8,9 +8,9 @@ from pathlib import Path
 
 
 def platform_receipt(prompt):
-    def call(*args, env=None):
+    def call(*args):
         result = subprocess.run(
-            ["rein", *args, "--json"], env=env, capture_output=True, text=True, timeout=10
+            ["rein", *args, "--json"], capture_output=True, text=True, timeout=10
         )
         return json.loads(result.stdout if result.returncode == 0 else result.stderr)
 
@@ -69,26 +69,6 @@ def platform_receipt(prompt):
             "approval": call("spec", "approve", os.environ["REIN_TEST_OWN_SPEC"], "--revision", "invalid"),
         }
     if prompt.startswith("REIN TASK RUNTIME") and "fixture-platform-work" in prompt:
-        from urllib.error import URLError
-        from urllib.request import Request, urlopen
-
-        ambient = {k: v for k, v in os.environ.items() if k != "REIN_RUN_ACCESS"}
-        state = Path(os.environ["REIND_HOME"])
-
-        def denied_file(relative):
-            try:
-                with (state / relative).open("r+b"):
-                    return False
-            except PermissionError:
-                return True
-
-        try:
-            urlopen(Request(os.environ["REIN_TEST_CONSOLE"] + "/api/agents/target/availability",
-                            data=b'{"enabled":false}', headers={"Content-Type": "application/json"}),
-                    timeout=3).close()
-            http_denied = False
-        except URLError:
-            http_denied = True
         return {
             "context": call("context"),
             "requirements": call("requirement", "list"),
@@ -99,10 +79,6 @@ def platform_receipt(prompt):
             "edit": call("requirement", "update", os.environ["REIN_TEST_SIBLING_REQUIREMENT"], "--title", "Unexpected"),
             "project_write": call("project", "create", "--name", "Unexpected"),
             "new_task": call("todo", "create", "--title", "Unexpected", "--request-id", "task-3"),
-            "owner_socket": call("agent", "down", "target", env=ambient),
-            "http_denied": http_denied,
-            "config_denied": denied_file("agents/target.json"),
-            "database_denied": denied_file("reind.sqlite"),
         }
 
 

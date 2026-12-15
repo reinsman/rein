@@ -9,3 +9,32 @@
 - 原生 Pi/Codex 由 reind 内嵌的 a2alinker 库启动。
 
 `cargo test` 验证完整 daemon 和原生执行闭环；`console` 中的 Playwright 测试验证真实 reind 页面及桌面/移动端布局。原 Hub 集成留在 main 分支。
+
+## 需求 API
+
+Console 通过同源检查，Agent CLI 通过 `agent.sock` 的逐轮授权。两者共用 reind 的需求查询、校验和写入逻辑。侧栏仍通过 `GET /api/projects` 和 SSE 读取项目树。
+
+| HTTP | CLI | 参数 |
+| --- | --- | --- |
+| `GET /api/requirements` | `rein requirement list` | 可用 `?project_id=ID` 限定项目 |
+| `GET /api/requirements/{id}` | `rein requirement get ID` | 返回需求和所属项目摘要 |
+| `POST /api/requirements` | `rein requirement create` | 提交 `project_id`、`title`，可选 `description`。服务端生成 ID |
+| `PATCH /api/requirements/{id}` | `rein requirement update ID` | 只提交改动的 `title` 或 `description`，可用空字符串清空描述 |
+
+新增和更新返回 `project_id` 与 `requirement`。找不到项目或需求返回 404，同一项目内标题重复返回 409。需求保存在项目 JSON 中。reind 在锁内读取最新内容并应用变更，不同字段的修改会合并，同一字段以最后一次写入为准。
+
+项目创建和更新的 `project` 以及更新时的 `previous` 只接受项目自身字段。携带 `requirements` 会被拒绝。保存项目时，reind 在同一把写锁下比较项目字段并保留最新需求列表。
+
+## Spec、Todo、角色和提醒
+
+| HTTP | 用途 |
+| --- | --- |
+| `GET /api/specs?requirement_id=ID`、`GET /api/specs/{id}` | 查询 Spec 列表或单项详情，包含阶段、计划、可否进入下一阶段和计划变更标志 |
+| `GET /api/tasks?requirement_id=ID`、`GET /api/tasks/{id}` | 查询 Todo 列表或单项详情。列表附带对应的任务消息、文档同步结果和会话关联 |
+| `GET /api/agents/roles`、`POST /api/agents/roles` | 读取或保存角色配置。单一主 Agent 兼任系统管理和 Spec 规划 |
+| `GET /api/requirements/{id}/chat/mentions` | 查询该需求的群聊提及和已读标记 |
+| `POST /api/requirements/{id}/chat/mentions/read` | 每次提交最多 128 个属于该需求的提及键 |
+
+打开需求时，Console 按需求加载 Spec 和 Todo。Agent 记忆页通过 `agent_id` 限定关联记录。Todo 默认隐藏已被替代且不再运行的任务，可用 `include_superseded=true` 查询历史。任务续聊通过单项详情确认当前执行。
+
+`GET /api/events` 在同一条 SSE 连接上分别推送 `agents`、`projects`、`roles`、`spec-index`、`task-index` 和 `chat-mentions`。侧栏使用状态摘要展示执行、等待审批、失败和未读提示。只有当前范围的资源版本变化时才重新加载相应列表。计划正文、交接内容和任务消息不随侧栏事件发送。

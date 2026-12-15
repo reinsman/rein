@@ -30,7 +30,7 @@ impl State {
         let result: Result<Response> = async {
             let crate::WireRequest{request,output}=wire;
             if let Some(agent) = agent {
-                agent.authorize(&request, self.local.system_agent().as_deref())?;
+                agent.authorize(&request, self.local.main_agent().as_deref())?;
             }
             let view=crate::output::View::new(output,&request,agent)?;
             let agent_view = |agent: crate::agents::AgentConfig| {
@@ -124,7 +124,6 @@ async fn serve(path: PathBuf, lock: std::fs::File) -> Result<()> {
     let workflow = crate::workflow::Workflow::new(local.clone()).await?;
     let http = tokio::net::TcpListener::bind(crate::web::listen_address()?).await?;
     let address = http.local_addr()?;
-    local.set_console_address(address);
     let console_url = format!("http://{address}");
     let state = Arc::new(State {
         local,

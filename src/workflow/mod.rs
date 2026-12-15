@@ -26,13 +26,44 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub system_agent: Option<String>,
     pub main_agent: Option<String>,
     pub coding_agents: Vec<String>,
     pub review_agents: Vec<String>,
     pub automatic: bool,
 }
+// Only persisted snapshots may contain the former independent assignment.
+fn restore_settings<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Settings, D::Error> {
+    let mut fields = serde_json::Map::deserialize(deserializer)?;
+    fields.remove("manage_system");
+    let legacy = fields.remove("system_agent");
+    let mut settings: Settings =
+        serde_json::from_value(fields.into()).map_err(serde::de::Error::custom)?;
+    if let Some(serde_json::Value::String(manager)) = legacy {
+        settings.main_agent.get_or_insert(manager);
+    }
+    Ok(settings)
+}
+
+#[test]
+fn migrate_main_agent() {
+    for (planner, manager, expected) in [
+        (Some("a"), None, "a"),
+        (None, Some("b"), "b"),
+        (Some("a"), Some("a"), "a"),
+        (Some("a"), Some("b"), "a"),
+    ] {
+        let mut snapshot = serde_json::to_value(Snapshot::default()).unwrap();
+        snapshot["settings"] = serde_json::json!({"main_agent": planner, "system_agent": manager, "manage_system": false});
+        let restored: Snapshot = serde_json::from_value(snapshot).unwrap();
+        assert_eq!(restored.settings.main_agent.as_deref(), Some(expected));
+        let saved = serde_json::to_value(restored).unwrap();
+        assert!(saved["settings"].get("system_agent").is_none());
+        assert!(saved["settings"].get("manage_system").is_none());
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SettingsPatch {
@@ -217,6 +248,7 @@ impl QueueTask {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(deserialize_with = "restore_settings")]
     pub settings: Settings,
     pub specs: Vec<Spec>,
     pub tasks: Vec<QueueTask>,
@@ -324,13 +356,11 @@ impl Workflow {
             fs::create_dir_all(&dir)?;
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
         }
+        local.set_main_agent(state.settings.main_agent.clone());
         let workflow = Self {
             local,
             state: Arc::new(Mutex::new(state)),
         };
-        workflow
-            .local
-            .set_system_agent(workflow.state.lock().await.settings.system_agent.clone());
         workflow.backfill_chat_contexts().await?;
         workflow.migrate_group_history().await?;
         workflow.backfill_task_message_sessions().await?;
@@ -394,24 +424,25 @@ impl Workflow {
                 .any(|chat| chat.session_id == session)
     }
 
+    pub(crate) async fn read<T>(&self, select: impl FnOnce(&Snapshot) -> T) -> T {
+        let state = self.state.lock().await;
+        select(&state)
+    }
+
     pub async fn snapshot(&self) -> Snapshot {
         self.state.lock().await.clone()
     }
-    pub async fn settings(&self, mut settings: Settings, replace_system_agent: bool) -> Result<()> {
+    pub async fn settings(&self, settings: Settings) -> Result<()> {
         let mut state = self.state.lock().await;
-        if !replace_system_agent {
-            settings.system_agent = state.settings.system_agent.clone();
-        }
         let _run_guard = self
             .local
-            .lock_system_agent_change(&state.settings, &settings)
+            .lock_main_agent_change(&state.settings, &settings)
             .await?;
         self.validate_settings(&settings)?;
         let mut next = state.clone();
         next.settings = settings;
         self.commit(&next).await?;
-        self.local
-            .set_system_agent(next.settings.system_agent.clone());
+        self.local.set_main_agent(next.settings.main_agent.clone());
         *state = next;
         Ok(())
     }
@@ -438,7 +469,7 @@ impl Workflow {
                 .is_none_or(|name| names.contains(name.as_str())),
             "unknown main agent"
         );
-        if let Some(name) = &settings.system_agent {
+        if let Some(name) = &settings.main_agent {
             self.local.agents.get(name)?.ensure_native()?;
         }
         Ok(())
@@ -446,15 +477,15 @@ impl Workflow {
     pub async fn update_settings(
         &self,
         changes: SettingsPatch,
-        system_agent: Option<&str>,
+        main_agent: Option<&str>,
     ) -> Result<Settings> {
         self.edit(|state| {
-            if let Some(name) = system_agent
-                && state.settings.system_agent.as_deref() != Some(name)
+            if let Some(name) = main_agent
+                && state.settings.main_agent.as_deref() != Some(name)
             {
                 return Err(crate::agent_access::error(
                     "ACCESS_DENIED",
-                    "system Agent assignment changed",
+                    "main Agent assignment changed",
                 ));
             }
             if let Some(agents) = changes.coding_agents {
@@ -475,22 +506,7 @@ impl Workflow {
         &self,
         id: &str,
     ) -> Result<(crate::local::Project, crate::local::Requirement)> {
-        let projects = self.local.projects()?;
-        let mut matches = projects.iter().filter_map(|project| {
-            project
-                .requirements
-                .iter()
-                .find(|r| r.id == id)
-                .map(|r| (project, r))
-        });
-        let (project, requirement) = matches
-            .next()
-            .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "requirement not found"))?;
-        ensure!(
-            matches.next().is_none(),
-            "requirement id is ambiguous across projects"
-        );
-        Ok((project.clone(), requirement.clone()))
+        self.local.requirement(id)
     }
     pub async fn create_spec(
         &self,

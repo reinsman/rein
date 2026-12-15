@@ -141,7 +141,7 @@ export function SpecPanel({
   const editable = tab < 3 && (!planning || tab <= phaseTab(phase))
   const queue =
     data.workflow?.tasks.filter((task) => task.spec_id === spec.id && !task.superseded) ?? []
-  const pendingPlan = data.workflow?.pending_spec_plan_ids?.includes(spec.id)
+  const pendingPlan = spec.pending_plan_changes
   const coding = queue.filter((task) => task.role === 'coding')
   const reviews = queue.filter((task) => task.role === 'review' && task.round === spec.round)
   useEffect(() => {

@@ -7,7 +7,7 @@ import {
   workflowService,
   type Handoff,
   type QueueTask,
-  type WorkflowSnapshot,
+  type WorkflowState,
 } from '../services/workflow'
 
 type TaskHandoff = Handoff & { title: string }
@@ -16,7 +16,7 @@ function ownHandoffs(task: QueueTask): TaskHandoff[] {
   return task.handoffs.map((handoff) => ({ ...handoff, title: task.title }))
 }
 
-function taskHandoffs(task: QueueTask, workflow?: WorkflowSnapshot, file?: string): TaskHandoff[] {
+function taskHandoffs(task: QueueTask, workflow?: WorkflowState, file?: string): TaskHandoff[] {
   if (file) return ownHandoffs(task).filter((handoff) => handoff.file === file)
   if (task.role !== 'coding' || !task.spec_id) return ownHandoffs(task)
   const spec = workflow?.specs.find((s) => s.id === task.spec_id)
@@ -41,7 +41,7 @@ export function HandoffLinks({
   inline = false,
 }: {
   task: QueueTask
-  workflow?: WorkflowSnapshot
+  workflow?: WorkflowState
   empty?: string
   file?: string
   report?: string

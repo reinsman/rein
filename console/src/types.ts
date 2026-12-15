@@ -72,7 +72,7 @@ export interface ChatScope {
   status?: TaskStatus
 }
 export interface AppData {
-  workflow?: import('./services/workflow').WorkflowSnapshot
+  workflow?: import('./services/workflow').WorkflowState
   workflowError?: string
   projectError?: string
   agentLoading?: boolean

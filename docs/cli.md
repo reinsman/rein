@@ -55,14 +55,14 @@ rein run list --state failed --limit 5 --json
 
 ## 业务对象与角色权限
 
-在 Console 的「系统设置 → Agent 角色」指定系统主 Agent 和 Spec 主 Agent。两者可以由同一个 Agent 担任。每轮的权限取决于会话和任务身份，可用 `rein context --json` 查看 `allowed_actions` 和绑定的 ID。
+在 Console 的「系统设置 → Agent 角色」选择主 Agent。主 Agent 默认可在私聊中管理项目和系统配置，在需求群中被 @ 时安排和跟踪任务，在 Spec 会话中负责规划。升级时优先保留原 Spec 主责人，未设置时沿用原系统负责人。每轮的权限取决于会话和任务身份，可用 `rein context --json` 查看 `allowed_actions` 和绑定的 ID。
 
 | 场景 | 可执行的业务操作 |
 | --- | --- |
-| 系统主 Agent 独立私聊 | 跨项目查询，创建和更新项目与需求，创建和启动 Spec，管理 Todo，调整角色池、自动领取和 Agent 上下线 |
-| 需求群内的系统主 Agent | 更新当前需求，创建和启动该需求的 Spec，管理当前需求的 Todo |
+| 主 Agent 独立私聊 | 跨项目查询，创建和更新项目与需求，创建和启动 Spec，管理 Todo，调整角色池、自动领取和 Agent 上下线 |
+| 需求群内的主 Agent | 更新当前需求，创建和启动该需求的 Spec，管理当前需求的 Todo |
 | 需求群内的普通 Agent | 查询当前需求的项目、需求、Spec、Todo |
-| Spec 主 Agent | 查询当前 Spec 及其关联的任务，更新当前 Spec 文档 |
+| 主 Agent 在 Spec 会话中 | 查询当前 Spec 及其关联的任务，更新当前 Spec 文档 |
 | Coding、Review | 查询本轮任务、交接文件和关联的 Spec，提交各自的执行或验收证据 |
 
 ## 项目与需求
@@ -80,7 +80,7 @@ rein requirement get "$REQUIREMENT_ID" --json
 rein requirement update "$REQUIREMENT_ID" --title 退款进度 --description '展示最新退款状态' --json
 ```
 
-项目可更新 `--name` 和 `--description`，需求可更新 `--title` 和 `--description`。同一项目内需求标题唯一。项目工作目录由用户在 Console 中配置，或在本机创建项目时重复传入 `--directory` 指定绝对路径，第一个目录为默认目录。系统主 Agent 可以创建空目录列表的项目。
+项目可更新 `--name` 和 `--description`，需求可更新 `--title` 和 `--description`。同一项目内需求标题唯一。项目工作目录由用户在 Console 中配置，或在本机创建项目时重复传入 `--directory` 指定绝对路径，第一个目录为默认目录。主 Agent 可以创建空目录列表的项目。
 
 ## Spec 规划与文档
 
@@ -141,7 +141,7 @@ rein spec complete "$SPEC_ID"
 
 - 未构建时，`rein spec reopen "$SPEC_ID"` 回到需求审阅，清除当前确认，保留历史。
 - 构建后，先用 `rein spec plan diff "$SPEC_ID" --json` 审阅草稿，确认后用 `rein spec plan apply "$SPEC_ID" --token "$TOKEN"` 提交 `changes.token`。可加 `--stop-running` 请求停止受影响的运行。草稿变更后必须重新预览。未应用的草稿不改变当前验收依据。
-- CLI 的 approve、build、complete、reopen 和 plan apply 仅限本机用户。Spec Agent 可更新当前文档。系统主 Agent 和群协调者可在授权范围内暂停、恢复、提交计划项和发起验收。
+- CLI 的 approve、build、complete、reopen 和 plan apply 仅限本机用户。Spec Agent 可更新当前文档。主 Agent 和群协调者可在授权范围内暂停、恢复、提交计划项和发起验收。
 
 ## Agent 配置与记忆
 
@@ -200,7 +200,7 @@ rein todo review submit --outcome passed --summary TEXT --evidence TEXT --handof
 
 ## 运行环境
 
-系统主 Agent 目前通过 macOS 的进程隔离启用。启用后，Rein 启动的原生进程使用按轮授权的 Agent socket，进程隔离限制其直连 Console 端口、控制 socket 和修改 Rein 状态，任务和 Spec 仍能写入该轮允许的产物。切换系统主 Agent 前需结束活动会话。Codex 的原生权限模式仍然生效。配置的本地代理或开发服务若占用 Console 端口，请为 Console 选择不同端口。
+本机 CLI 使用控制 Socket（`reind.sock`），Rein 启动的 Agent 通过 `agent.sock` 按轮授权。切换主 Agent 前需结束正在执行的轮次。Rein 不再为原生进程添加 macOS 沙箱。进程对本机 Console、控制 Socket 和状态文件的直接访问取决于操作系统和 Agent 自身的权限设置。Codex 原生权限模式仍然生效。
 
 
 Agent 注册、上线和本机配置示例见 [Agent 配置](agents.md)。

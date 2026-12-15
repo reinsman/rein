@@ -1,7 +1,6 @@
 //! Shared local protocol for `rein` and `reind` (Unix only).
 
 mod agent_access;
-mod agent_isolation;
 pub mod agents;
 mod chat;
 pub mod daemon;

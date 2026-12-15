@@ -1,3 +1,4 @@
+import { createProject } from './resources'
 import { randomUUID } from 'node:crypto'
 import { readFile, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -1011,11 +1012,11 @@ test('Agent Memory shows the local graph, scoped records and activity on desktop
     requirements: [requirement],
   }
   expect(
-    (await request.post('/api/projects', { data: { project, previous: null } })).ok(),
+    (await createProject(request,project)).ok(),
   ).toBeTruthy()
   expect(
     (
-      await request.post('/api/workflow/settings', {
+      await request.post('/api/agents/roles', {
         data: { main_agent: 'pi', coding_agents: ['pi'], automatic: false },
       })
     ).ok(),
@@ -1043,7 +1044,7 @@ test('Agent Memory shows the local graph, scoped records and activity on desktop
   ).toBeTruthy()
   await expect
     .poll(async () => {
-      const { tasks } = await (await request.get('/api/workflow')).json()
+      const { tasks } = await (await request.get('/api/tasks')).json()
       return tasks.find((entry: { id: string }) => entry.id === task.id)?.status
     })
     .toBe('done')

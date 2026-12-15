@@ -1,3 +1,4 @@
+import { createProject } from './resources'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -21,8 +22,8 @@ for (const provider of ['pi', 'codex']) {
       preferred_directory: directory,
       requirements: [requirement],
     }
-    await request.post('/api/projects', { data: { project, previous: null } })
-    await request.post('/api/workflow/settings', {
+    await createProject(request, project)
+    await request.post('/api/agents/roles', {
       data: { coding_agents: [provider], automatic: false },
     })
     const { task } = await (
@@ -75,7 +76,7 @@ for (const provider of ['pi', 'codex']) {
     await detail.getByRole('button', { name: '开始任务', exact: true }).click()
     await expect(input).toBeEnabled()
     await expect(detail.getByLabel('负责人', { exact: true })).toHaveValue(provider)
-    const state = await (await request.get('/api/workflow')).json()
+    const state = await (await request.get('/api/tasks')).json()
     const running = state.tasks.find((item: { id: string }) => item.id === task.id)
     const original = await (await request.get(`/api/runs/${running.run_id}`)).json()
     await input.fill('先补齐空目录的测试，再修改回退逻辑。')
@@ -211,7 +212,7 @@ for (const provider of ['pi', 'codex']) {
     await expect(detail.getByText('Hello 2', { exact: true })).toBeVisible()
     expect(await checkHistory()).toHaveLength(2)
     await expect(detail).toContainText('Agent 已接收')
-    const stopped = (await (await request.get('/api/workflow')).json()).tasks.find(
+    const stopped = (await (await request.get('/api/tasks')).json()).tasks.find(
       (item: { id: string }) => item.id === task.id,
     )
     expect(stopped).toMatchObject({ status: 'todo', paused: true, last_run_id: running.run_id })
@@ -240,10 +241,8 @@ for (const terminal of ['completed', 'failed']) {
       preferred_directory: directory,
       requirements: [requirement],
     }
-    expect(
-      (await request.post('/api/projects', { data: { project, previous: null } })).ok(),
-    ).toBeTruthy()
-    await request.post('/api/workflow/settings', {
+    expect((await createProject(request, project)).ok()).toBeTruthy()
+    await request.post('/api/agents/roles', {
       data: { coding_agents: [provider], automatic: false },
     })
     const title = '检查保存配置'
@@ -267,7 +266,7 @@ for (const terminal of ['completed', 'failed']) {
     await detail.getByRole('tab', { name: 'Agent 会话', exact: true }).click()
     await detail.getByRole('button', { name: '开始任务', exact: true }).click()
     async function taskState() {
-      return (await (await request.get('/api/workflow')).json()).tasks.find(
+      return (await (await request.get('/api/tasks')).json()).tasks.find(
         (item: { id: string }) => item.id === task.id,
       )
     }
@@ -281,7 +280,14 @@ for (const terminal of ['completed', 'failed']) {
     const original = (await (await request.get(`/api/runs/${before.last_run_id}`)).json()).run
     const changed = { ...project, preferred_directory: agentDirectory }
     expect(
-      (await request.post('/api/projects', { data: { project: changed, previous: project } })).ok(),
+      (
+        await request.post('/api/projects', {
+          data: {
+            project: { ...changed, requirements: undefined },
+            previous: { ...project, requirements: undefined },
+          },
+        })
+      ).ok(),
     ).toBeTruthy()
     const input = detail.getByRole('textbox', { name: '给任务 Agent 发消息', exact: true })
     await input.fill('请说明刚才发生了什么。')

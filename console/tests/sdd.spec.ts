@@ -1,3 +1,4 @@
+import { createProject } from './resources'
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 
@@ -14,8 +15,8 @@ async function projectWithTask(request: APIRequestContext, name: string) {
     preferred_directory: null,
     requirements: [{ id: randomUUID(), title: `${name}需求`, description: '' }],
   }
-  expect((await request.post('/api/projects', { data: { project } })).ok()).toBeTruthy()
-  await request.post('/api/workflow/settings', {
+  expect((await createProject(request, project)).ok()).toBeTruthy()
+  await request.post('/api/agents/roles', {
     data: { coding_agents: ['pi'], automatic: false },
   })
   expect(

@@ -1,3 +1,4 @@
+import { createProject } from './resources'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 
@@ -12,7 +13,7 @@ test('Todo settles after resizing across stacked layout breakpoints', async ({ p
     preferred_directory: null,
     requirements: [{ id: randomUUID(), title: '窄栏布局需求', description: '' }],
   }
-  expect((await request.post('/api/projects', { data: { project } })).ok()).toBeTruthy()
+  expect((await createProject(request, project)).ok()).toBeTruthy()
   for (let i = 0; i < 6; i++)
     expect(
       (
@@ -53,7 +54,10 @@ test('Todo settles after resizing across stacked layout breakpoints', async ({ p
     expect(last[2]).toBe(last[0])
     expect(last[3]).toBe(last[1])
     if (width === 1200 || width === 390)
-      await page.screenshot({ path: `test-results/todo-layout-${width}.png`, animations: 'disabled' })
+      await page.screenshot({
+        path: `test-results/todo-layout-${width}.png`,
+        animations: 'disabled',
+      })
   }
   expect(errors).toEqual([])
 })

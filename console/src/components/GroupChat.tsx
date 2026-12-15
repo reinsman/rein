@@ -6,7 +6,7 @@ import {
   type GroupExecution,
   type GroupMessage,
   type GroupPart,
-  type WorkflowSnapshot,
+  type WorkflowState,
 } from '../services/workflow'
 import { localService, terminalRun, type ChatContext } from '../services/localService'
 import type { Agent } from '../types'
@@ -31,7 +31,7 @@ export function GroupChat({
   requirementId: string
   title: string
   agents: Agent[]
-  workflow?: WorkflowSnapshot
+  workflow?: WorkflowState
   onTask: (id: string) => void
   notify: (message: string) => void
   sendMode: string

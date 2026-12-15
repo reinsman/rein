@@ -19,16 +19,9 @@ import {
   MessageCircleQuestion,
 } from 'lucide-react'
 import { preferencesService } from '../services/preferences'
+import { taskExecution } from '../services/workflow'
 import type { AppData } from '../types'
-import { taskMessagePreview } from '../services/workflow'
-import {
-  ChatMentionContext,
-  mentionsIn,
-  mentionsUser,
-  runMentionKey,
-  taskMentionKey,
-  useMentionReads,
-} from './chatMentions'
+import { ChatMentionContext, mentionsUser, runMentionKey, useMentionReads } from './chatMentions'
 
 const priority = [
   'waiting',
@@ -57,7 +50,7 @@ function requiresDismissal(status: Status) {
   return status === 'waiting' || status === 'paused' || status === 'failed'
 }
 
-function collectNotices({ tasks, workflow }: AppData) {
+function collectNotices({ workflow }: AppData) {
   const byScope = new Map<Scope, Notice[]>()
   const keys = new Set<string>()
   function add(
@@ -78,43 +71,37 @@ function collectNotices({ tasks, workflow }: AppData) {
     }
   }
 
-  const specs = new Map(workflow?.specs.map((spec) => [spec.id, spec]))
-  const ready = new Set(workflow?.ready_spec_ids)
-  const interactions = new Map<string, string>()
-  for (const message of workflow?.messages ?? []) {
-    if (message.kind === 'waiting' && message.run_id) interactions.set(message.run_id, message.id)
-  }
-  for (const task of tasks) {
-    const queue = task.queue
-    if (queue?.superseded && queue.status !== 'running') continue
-    const spec = queue?.spec_id ? specs.get(queue.spec_id) : undefined
+  const specs = new Map(workflow?.spec_index?.map((spec) => [spec.id, spec]))
+  for (const queue of workflow?.task_index ?? []) {
+    const spec = queue.spec_id ? specs.get(queue.spec_id) : undefined
+    const execution = taskExecution(queue)
     const failure =
-      queue?.error ||
-      (queue?.result?.outcome === 'failed' && (!queue.spec_id || spec?.round === queue.round)
+      queue.error ||
+      (queue.result?.outcome === 'failed' && (!queue.spec_id || spec?.round === queue.round)
         ? queue.result.summary || '验收未通过'
         : null)
     const status =
-      task.execution === 'waiting'
+      execution === 'waiting'
         ? 'waiting'
-        : task.execution === 'executing'
+        : execution === 'executing'
           ? 'running'
           : failure
             ? 'failed'
-            : queue?.paused && !spec?.paused
+            : queue.paused && !spec?.paused
               ? 'paused'
-              : queue?.spec_id && task.status === 'todo' && !queue.paused
+              : queue.spec_id && queue.status === 'todo' && !queue.paused
                 ? 'pending'
                 : null
     if (!status) continue
     const scopes: Scope[] = []
-    if (queue?.spec_id) scopes.push(`spec:${queue.spec_id}`)
+    if (queue.spec_id) scopes.push(`spec:${queue.spec_id}`)
     if (status === 'running' || status === 'waiting' || status === 'failed')
-      scopes.push(`requirement:${task.requirementId}`)
-    const interaction = queue?.run_id && interactions.get(queue.run_id)
+      scopes.push(`requirement:${queue.requirement_id}`)
+    const interaction = queue.run_id && workflow?.waiting_messages?.[queue.run_id]
     add(
-      `task:${task.id}`,
+      `task:${queue.id}`,
       status,
-      status === 'waiting' ? [queue?.attempt, queue?.execution_state, interaction] : queue?.attempt,
+      status === 'waiting' ? [queue.attempt, queue.execution_state, interaction] : queue.attempt,
       scopes,
       status === 'failed' ? failure : undefined,
     )
@@ -122,13 +109,7 @@ function collectNotices({ tasks, workflow }: AppData) {
 
   for (const spec of specs.values()) {
     const scope: Scope = `spec:${spec.id}`
-    const runs =
-      workflow?.execution_runs?.[spec.id] ??
-      (workflow?.execution_states?.[spec.id] ?? []).map((state) => ({
-        id: spec.document_run_id ?? spec.session_id,
-        state,
-        interaction_id: null,
-      }))
+    const runs = workflow?.execution_runs?.[spec.id] ?? []
     const revision = [spec.phase, spec.round, spec.document_run_id]
     for (const run of runs) {
       if (run.state === 'waiting_input' || run.state === 'waiting_approval')
@@ -142,7 +123,7 @@ function collectNotices({ tasks, workflow }: AppData) {
     const failed = runs.some((run) => run.state === 'failed')
     if (spec.error && !failed) add(scope, 'failed', [revision, spec.error], [], spec.error)
     if (spec.paused && !spec.error && !failed) add(scope, 'paused', null)
-    if (ready.has(spec.id)) add(scope, 'ready', revision)
+    if (spec.ready_for_next_phase) add(scope, 'ready', revision)
     if (spec.phase === 'complete') add(scope, 'completed', spec.round)
   }
   for (const group of byScope.values())
@@ -183,14 +164,15 @@ export function NodeStatusProvider({
     seen: readMentions,
     observed,
     markRead,
-  } = useMentionReads(data.workflow?.read_chat_mentions)
+  } = useMentionReads(data.workflow?.read_chat_mentions, data.workflow?.mention_requirements)
   const agents = useMemo(() => new Set(data.agents.map((agent) => agent.name)), [data.agents])
   const unreadScopes = useMemo(() => {
     const unread = new Set<string>()
-    for (const message of data.workflow?.messages ?? []) {
-      if (!message.content.includes('@') || readMentions.has(taskMentionKey(message.id))) continue
-      const { content } = taskMessagePreview(message, data.workflow)
-      if ([...mentionsIn(content)].some((match) => mentionsUser(match[1], userName))) {
+    for (const message of data.workflow?.task_mentions ?? []) {
+      if (
+        !readMentions.has(message.key) &&
+        message.names.some((name) => mentionsUser(name, userName))
+      ) {
         unread.add(message.requirement_id)
         if (message.spec_id) unread.add(message.spec_id)
       }
@@ -208,7 +190,8 @@ export function NodeStatusProvider({
     return unread
   }, [data.workflow, readMentions, userName])
   useEffect(() => {
-    if (!data.workflow) return
+    // Both status indexes must arrive before pruning persisted dismissals.
+    if (!data.workflow?.spec_index || !data.workflow.task_index) return
     function syncSeen() {
       const viewed: Scope[] = []
       if (!document.hidden) {

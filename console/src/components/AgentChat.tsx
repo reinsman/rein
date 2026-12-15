@@ -54,7 +54,7 @@ import {
   workflowService,
   type Spec,
   type TaskMessage,
-  type WorkflowSnapshot,
+  type WorkflowState,
 } from '../services/workflow'
 import { reinService } from '../services/reinService'
 import { RunChanges } from './RunChanges'
@@ -137,7 +137,7 @@ export function AgentChat({
   onActiveChange?: (active: boolean) => void
   messages?: TaskMessage[]
   members?: Agent[]
-  workflow?: WorkflowSnapshot
+  workflow?: WorkflowState
   onTask?: (id: string) => void
   canSplitChat?: boolean
   hidden?: boolean

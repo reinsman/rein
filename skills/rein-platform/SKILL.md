@@ -26,7 +26,7 @@ rein memory search --agent "$REIN_AGENT_NAME" --query '代码审查输出偏好'
 
 The response contains `hits` with `path`, `text`, and `score`. Use relevant excerpts as historical context. If there is no usable result, continue with the current conversation. If the shell sandbox blocks the local socket, use the Agent's normal approval flow when available.
 
-## Configure Rein from the system Agent private chat
+## Configure Rein in private chat with the main Agent
 
 - Use `rein agent ls --json` to resolve Agent names and check availability, then use `rein agent up NAME --json` or `rein agent down NAME --json` if requested.
 - Read `rein agent role get --json` before changing an assignment. `rein agent role set --coding-agent NAME --json` replaces the Coding pool. Repeat `--coding-agent` to set multiple entries. Use `--review-agent` for the Review pool, `--clear-coding-agents` or `--clear-review-agents` to empty one, and `--automatic true|false` to update automatic pickup. Supply only requested fields. Keep existing pool members when the user asks to add someone to a role.
@@ -45,7 +45,7 @@ Check allowed_actions and resolve IDs before writing. Use only the current user'
 
 - Use `rein project list --json` to find project IDs and `rein requirement list --project PROJECT_ID --json` to match requirement titles to IDs. Use `rein project get PROJECT_ID --json` and `rein requirement get REQUIREMENT_ID --json` for details. If multiple results fit the user's request, ask which one they mean.
 - Use `rein spec list --requirement REQUIREMENT_ID --json` to find Specs for a requirement and `rein spec get SPEC_ID --json` to inspect the phase and recorded plan. In a requirement conversation, `rein spec list --json` uses the current scope.
-- Use `rein todo list --json` in a requirement conversation. In a system Agent private chat, supply the matching `--requirement ID`.
+- Use `rein todo list --json` in a requirement conversation. In private chat with the main Agent, supply the matching `--requirement ID`.
 - Reuse an existing task that already covers the request. Create tasks only when the current user asks to add or arrange work. Include the implementation objective and expected result. Pass a stable request ID for each intended task, for example `task-1` and `task-2` for distinct tasks from the same group message. Keep the original ID and payload on uncertain delivery. A conflict means the ID already identifies a different payload. Check the existing task before deciding what to do.
 - Create with a bounded stdin description. Pass the title as a single argument and use role `review` only for a review task.
 

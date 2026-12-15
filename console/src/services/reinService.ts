@@ -15,7 +15,7 @@ import type {
   Task as StoredTask,
 } from '../localTypes'
 import { localService, request, toAgent } from './localService'
-import { workflowService, type QueueRole, type WorkflowSnapshot } from './workflow'
+import { workflowService, taskExecution, type QueueRole, type WorkflowState } from './workflow'
 
 let data: AppData = {
   projects: [],
@@ -53,16 +53,30 @@ function subscribeEvents() {
     if (update.projects) applyProjects(update.projects)
     publish()
   })
-  source.addEventListener('workflow', (event) => {
-    const update = JSON.parse(event.data) as WorkflowSnapshot & { error?: string }
-    data.workflowError = update.error
-    if (!update.error) data.workflow = update
-    applyProjects(projects)
-    publish()
-  })
+  for (const name of ['roles', 'spec-index', 'task-index', 'chat-mentions']) {
+    source.addEventListener(name, (event) => {
+      const update = JSON.parse(event.data) as Partial<WorkflowState> & { error?: string }
+      if (update.error) {
+        reportError(name, update.error)
+        publish()
+        return
+      }
+      reportError(name)
+      const kind = name === 'spec-index' ? 'specs' : name === 'task-index' ? 'tasks' : undefined
+      const previous = kind && resourceVersion(kind)
+      Object.assign(state, update)
+      data.workflow = state
+      if (kind && query && previous !== resourceVersion(kind)) void loadResource(kind)
+      if (name === 'roles') {
+        reportError('connection')
+        applyProjects(projects)
+      }
+      publish()
+    })
+  }
   source.onerror = () => {
     data.agentError = '实时连接已断开，正在重连…'
-    data.workflowError = data.agentError
+    reportError('connection', data.agentError)
     data.agentLoading = false
     data.agents = data.agents.map((agent) => ({ ...agent, online: false }))
     applyProjects(projects)
@@ -112,16 +126,7 @@ function applyProjects(values: StoredProject[]) {
       requirementId: queue.requirement_id,
       dependsOn: [],
       displayId: `T-${queue.id.slice(0, 6)}`,
-      execution:
-        queue.status === 'running' &&
-        !['completed', 'failed', 'cancelled'].includes(queue.execution_state ?? '') &&
-        (!!queue.run_id || !!queue.request_id || (!queue.paused && !queue.error))
-          ? ['waiting_input', 'waiting_approval'].includes(queue.execution_state ?? '')
-            ? 'waiting'
-            : 'executing'
-          : queue.status === 'done'
-            ? 'completed'
-            : 'queued',
+      execution: taskExecution(queue),
       statusText: queue.error
         ? '执行需处理'
         : queue.paused || ['failed', 'cancelled'].includes(queue.execution_state ?? '')
@@ -141,13 +146,94 @@ function applyProjects(values: StoredProject[]) {
     })
   }
 }
-async function refreshWorkflow() {
+// The sidebar consumes summaries. Only the open scope owns detailed records.
+const state: WorkflowState = {
+  settings: { main_agent: null, coding_agents: [], review_agents: [], automatic: false },
+  specs: [],
+  tasks: [],
+  conversations: [],
+}
+let query = ''
+let requirementId: string | undefined
+type Resource = 'specs' | 'tasks'
+const sequence = { specs: 0, tasks: 0 }
+const pending: Partial<Record<Resource, Promise<void>>> = {}
+const errors = new Map<string, string>()
+function reportError(source: string, message?: string) {
+  if (message) errors.set(source, message)
+  else errors.delete(source)
+  data.workflowError = errors.values().next().value
+}
+function resourceVersion(kind: Resource) {
+  const rows = kind === 'specs' ? state.spec_index : state.task_index
+  if (!rows) return undefined
+  const relevant = rows.filter((row) => !requirementId || row.requirement_id === requirementId)
+  return JSON.stringify([
+    relevant,
+    kind === 'tasks'
+      ? requirementId
+        ? state.message_revisions?.[requirementId]
+        : state.message_revisions
+      : null,
+  ])
+}
+function loadResource(kind: Resource): Promise<void> {
+  const current = fetchResource(kind)
+  pending[kind] = current
+  return current
+}
+async function fetchResource(kind: Resource): Promise<void> {
+  const token = ++sequence[kind]
+  if (!query) return
   try {
-    data.workflow = await workflowService.snapshot()
-    data.workflowError = undefined
+    if (kind === 'specs') {
+      const { specs } = await workflowService.specs(query)
+      if (token !== sequence[kind]) return pending[kind]
+      state.specs = specs
+    } else {
+      const result = await workflowService.tasks(query)
+      if (token !== sequence[kind]) return pending[kind]
+      Object.assign(state, result)
+    }
+    data.workflow = state
+    reportError(kind)
     applyProjects(projects)
   } catch (error) {
-    data.workflowError = error instanceof Error ? error.message : '无法读取 Spec 和 Todo'
+    if (token !== sequence[kind]) return pending[kind]
+    reportError(kind, error instanceof Error ? error.message : '无法读取 Spec 和 Todo')
+  }
+  publish()
+}
+async function openScope(scope: ChatScope) {
+  const next = scope.agentId
+    ? 'agent_id=' + encodeURIComponent(scope.agentId)
+    : scope.requirementId
+      ? 'requirement_id=' + encodeURIComponent(scope.requirementId)
+      : ''
+  if (query === next) {
+    await Promise.all(Object.values(pending))
+    return
+  }
+  query = next
+  reportError('specs')
+  reportError('tasks')
+  requirementId = scope.agentId ? undefined : scope.requirementId
+  Object.assign(state, { tasks: [], specs: [], messages: [], conversations: [] })
+  applyProjects(projects)
+  publish()
+  await refreshWorkflow()
+}
+async function refreshWorkflow() {
+  await Promise.all([loadResource('specs'), loadResource('tasks')])
+}
+async function refreshRoles() {
+  try {
+    Object.assign(state, await workflowService.roles())
+    data.workflow = state
+    reportError('roles')
+    applyProjects(projects)
+  } catch (error) {
+    reportError('roles', error instanceof Error ? error.message : '无法读取 Agent 角色')
   }
   publish()
 }
@@ -201,10 +287,14 @@ export function taskHasActiveAgent(task: Task) {
 }
 export const reinService = {
   refreshWorkflow,
+  openScope,
+  refreshRoles,
   refreshAgents,
   refreshProjects,
-  async getData() {
-    await refreshProjects()
+  async getData(scope: ChatScope) {
+    await Promise.all([refreshProjects(), refreshRoles()])
+    if (scope.agentId || data.requirements.some((r) => r.id === scope.requirementId))
+      await openScope(scope)
     return clone()
   },
   subscribe(fn: (value: AppData) => void) {
@@ -230,7 +320,7 @@ export const reinService = {
     const task = content.match(/^(?:请)?(?:添加|新建)(?:一个)?任务[：:\s]*([\s\S]+)/)
     if (task) {
       await workflowService.createTask(scopeId, task[1].trim().slice(0, 80), content)
-      await refreshWorkflow()
+      await loadResource('tasks')
     } else if (!data.workflow?.settings.main_agent)
       throw new Error('请在系统配置中设置主 Agent，或使用“添加任务：任务内容”。')
     else throw new Error('需求页可用“添加任务：任务内容”创建任务；Spec 技术讨论请进入对应 Spec。')
@@ -258,16 +348,15 @@ export const reinService = {
       patch.status === 'running' ? 'start' : patch.status === 'todo' ? 'stop' : 'save',
       { description: patch.description, agent_id: patch.agent_id },
     )
-    await refreshWorkflow()
+    await loadResource('tasks')
     return structuredClone(data.tasks.find((task) => task.id === id)!)
   },
   async deleteTask(id: string) {
     const task = data.tasks.find((task) => task.id === id)
     if (!task?.queue) throw new Error('仅支持删除 Todo 队列任务。')
     if (taskHasActiveAgent(task)) throw new Error('请先停止任务，等待执行结束后再删除。')
-    data.workflow = await workflowService.deleteTask(id)
-    applyProjects(projects)
-    publish()
+    await workflowService.deleteTask(id)
+    await loadResource('tasks')
   },
   async moveTask(id: string, status: TaskStatus, beforeId?: string) {
     if (id === beforeId) return
@@ -285,7 +374,7 @@ export const reinService = {
     if (!previous) throw new Error('请先选择或创建需求。')
     if (!title.trim()) throw new Error('请输入任务名称。')
     await workflowService.createTask(requirementId, title, '', role)
-    await refreshWorkflow()
+    await loadResource('tasks')
   },
   async saveProject(input: {
     id?: string
@@ -314,26 +403,35 @@ export const reinService = {
   },
   async saveRequirement(
     projectId: string,
-    input: { id?: string; name: string; description: string },
+    input: { original?: Requirement; name: string; description: string },
   ): Promise<Requirement> {
-    const previous = projects.find((p) => p.id === projectId)
-    if (!previous) throw new Error('请选择所属项目。')
-    if (!input.name.trim()) throw new Error('请输入需求名称。')
-    if (previous.requirements.some((r) => r.id !== input.id && r.title === input.name.trim()))
-      throw new Error('此项目已有同名需求。')
-    const next = structuredClone(previous)
-    const existing = input.id ? next.requirements.find((r) => r.id === input.id) : undefined
-    if (input.id && !existing) throw new Error('需求不存在，请重新选择。')
-    const id = input.id ?? crypto.randomUUID()
-    const value = {
-      id,
-      title: input.name.trim(),
-      description: input.description.trim(),
+    const project = projects.find((p) => p.id === projectId)
+    if (!project) throw new Error('请选择所属项目。')
+    const { original } = input
+    const title = input.name.trim()
+    if (!title) throw new Error('请输入需求名称。')
+    const existing = project.requirements.find((r) => r.id === original?.id)
+    if (original && !existing) throw new Error('需求不存在，请重新选择。')
+    const changes = {
+      ...(input.name !== original?.title && { title }),
+      ...(input.description !== original?.description && { description: input.description.trim() }),
     }
-    if (existing) next.requirements = next.requirements.map((r) => (r.id === id ? value : r))
-    else next.requirements.push(value)
-    await saveProjectFile(next, previous)
-    return structuredClone(data.requirements.find((r) => r.id === id)!)
+    if (existing && !Object.keys(changes).length) return { ...existing, projectId }
+    const { requirement } = original
+      ? await localService.updateRequirement(original.id, changes)
+      : await localService.createRequirement(projectId, title, input.description.trim())
+    // Merge into the latest tree, including any SSE updates received while saving.
+    applyProjects(
+      projects.map((p) => {
+        if (p.id !== projectId) return p
+        const requirements = p.requirements.some((r) => r.id === requirement.id)
+          ? p.requirements.map((r) => (r.id === requirement.id ? requirement : r))
+          : [...p.requirements, requirement]
+        return { ...p, requirements }
+      }),
+    )
+    publish()
+    return { ...requirement, projectId }
   },
   async saveAgent(value: AgentConfiguration, id?: string): Promise<Agent> {
     const { agent } = await request<{ agent: AgentConfig }>(

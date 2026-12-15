@@ -1,5 +1,5 @@
 import type { Agent } from '../types'
-import type { AgentConfig, AgentSkills, Project } from '../localTypes'
+import type { AgentConfig, AgentSkills, Project, Requirement } from '../localTypes'
 export type { Agent } from '../types'
 
 export type ProjectMemory = {
@@ -355,11 +355,27 @@ export const localService = {
   async projects() {
     return (await request<{ projects: Project[] }>('/api/projects')).projects
   },
+  createRequirement: (project_id: string, title: string, description: string) =>
+    request<{ project_id: string; requirement: Requirement }>('/api/requirements', {
+      method: 'POST',
+      body: JSON.stringify({ project_id, title, description }),
+    }),
+  updateRequirement: (id: string, changes: Partial<Pick<Requirement, 'title' | 'description'>>) =>
+    request<{ project_id: string; requirement: Requirement }>(
+      `/api/requirements/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(changes),
+      },
+    ),
   async saveProject(project: Project, previous: Project | null) {
     return (
       await request<{ project: Project }>('/api/projects', {
         method: 'POST',
-        body: JSON.stringify({ project, previous }),
+        body: JSON.stringify({
+          project: { ...project, requirements: undefined },
+          previous: previous && { ...previous, requirements: undefined },
+        }),
       })
     ).project
   },
