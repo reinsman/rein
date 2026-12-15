@@ -231,7 +231,7 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
             Agent，全局最多 4 个执行。
           </p>
           <Button variant="contained" disabled={busy} onClick={() => void save()}>
-            保存编排配置
+            保存角色配置
           </Button>
         </>
       ) : (

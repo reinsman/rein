@@ -81,10 +81,11 @@ pub(super) fn revision(requirements: &str, tasks: &str) -> String {
     let mut definitions = Vec::new();
     for line in tasks.lines() {
         let outside = outside_fence(line, &mut fence);
-        if outside && let Some((level, title)) = heading(line) {
-            if level <= 2 {
-                verification = level == 2 && title == "Verification Results";
-            }
+        if outside
+            && let Some((level, title)) = heading(line)
+            && level <= 2
+        {
+            verification = level == 2 && title == "Verification Results";
         }
         let checkbox = outside && checklist(line).is_some();
         // Checklists remain task definitions even inside the verification display section.
@@ -182,6 +183,30 @@ pub(super) fn project_plan_progress(
     result
 }
 
+pub(super) fn insert_verification(text: &mut String, rows: &str) {
+    let mut offset = 0;
+    let mut fence = None;
+    for line in text.split_inclusive('\n') {
+        offset += line.len();
+        if outside_fence(line, &mut fence)
+            && heading(line.trim_end()) == Some((2, "Verification Results"))
+        {
+            if line.ends_with('\n') {
+                text.insert_str(offset, rows);
+            } else {
+                text.push('\n');
+                text.push_str(rows);
+            }
+            return;
+        }
+    }
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str("## Verification Results\n");
+    text.push_str(rows);
+}
+
 pub(super) fn requirements(text: &str) -> Result<Vec<Criterion>> {
     let mut criteria: Vec<Criterion> = vec![];
     let mut section = None;
@@ -265,20 +290,6 @@ pub(super) fn plan(requirements: &str, tasks: &str) -> Result<Plan> {
     };
     plan.validate()?;
     Ok(plan)
-}
-
-pub(super) fn completed(text: &str, id: &str) -> Option<bool> {
-    lines_outside_fences(text)
-        .into_iter()
-        .filter_map(|line| checklist(line).map(|item| (line, item)))
-        .enumerate()
-        .find_map(|(index, (line, item))| {
-            let (key, _) = label(item, "T-", format!("T-{:02}", index + 1));
-            (key == id).then(|| {
-                list_item(line)
-                    .is_some_and(|item| item.starts_with("[x]") || item.starts_with("[X]"))
-            })
-        })
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use async_trait::async_trait;
 use rein_proto::hub::v1::{self as pb, execution_event};
 use serde::{Deserialize, Serialize};
@@ -72,17 +72,34 @@ impl Drop for ExecutionPermit {
     }
 }
 impl ExecutionManager {
+    fn blocker(
+        active: &HashMap<String, Vec<PathBuf>>,
+        directories: &[PathBuf],
+    ) -> Option<&'static str> {
+        if active.len() >= 4 {
+            return Some("CAPACITY_REACHED");
+        }
+        if active.values().flatten().any(|locked| {
+            directories
+                .iter()
+                .any(|path| path.starts_with(locked) || locked.starts_with(path))
+        }) {
+            return Some("DIRECTORY_BUSY");
+        }
+        None
+    }
+
+    pub(crate) fn pickup_blocker(&self, directories: &[PathBuf]) -> Option<&'static str> {
+        Self::blocker(&self.0.lock().unwrap(), directories)
+    }
+
     pub fn reserve(&self, directories: Vec<PathBuf>) -> Result<ExecutionPermit> {
         let mut active = self.0.lock().unwrap();
-        ensure!(active.len() < 4, "execution capacity reached");
-        ensure!(
-            !active.values().flatten().any(|locked| {
-                directories
-                    .iter()
-                    .any(|path| path.starts_with(locked) || locked.starts_with(path))
-            }),
-            "directory already has an active execution"
-        );
+        match Self::blocker(&active, &directories) {
+            Some("CAPACITY_REACHED") => anyhow::bail!("execution capacity reached"),
+            Some(_) => anyhow::bail!("directory already has an active execution"),
+            None => {}
+        }
         let id = Uuid::new_v4().to_string();
         active.insert(id.clone(), directories);
         Ok(ExecutionPermit {

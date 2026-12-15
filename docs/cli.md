@@ -12,30 +12,193 @@ rein daemon restart
 `run.sh` / `stop.sh` 等价于 daemon start / stop。start 提供并打印地址，不自动启动浏览器。队列任务默认要求 Agent 无窗口运行浏览器测试和截图，不连接用户正在使用的浏览器；只有用户明确要求时才打开窗口。这个约束写在任务指令中，不改变原生 Agent 的权限或工具配置。
 
 
-## 系统主 Agent 与业务命令
+## 输出、分页和统计
 
-在 Console 的「系统设置 → Agents 编排」指定系统主 Agent。系统主 Agent 和 Spec 主 Agent 可以由同一个 Agent 担任。系统主 Agent 在独立私聊中可以按用户指令查询 Agent、上线或下线、调整 Coding 和 Review 的角色池、开关自动领取。在需求群 @ 系统主 Agent 可以安排 Todo 和查看进度。执行 Agent 在任务内可以查看自己负责的任务和提交任务产物。
+`--brief` 和 `--full` 是互斥的全局选项，在子命令前后都可使用。只影响这次调用。列表和常用写入回执默认精简，`get`、`inspect`、文档读取和计划差异默认详细。两种模式均受当前角色及对象范围约束。加 `--json` 输出紧凑的 JSON。服务管理命令保留原有人类可读输出。
 
 ```sh
-rein context --json
-rein project list --json
-rein project get <项目ID> --json
-rein requirement list --project <项目ID> --json
-rein requirement get <需求ID> --json
-rein spec list --requirement <需求ID> --json
-rein spec get <SpecID> --json
-rein task list --requirement <需求ID> --json
-rein task create --requirement <需求ID> --title '修复退款状态' --json
-rein task get <任务ID> --json
-rein workflow settings get --json
-rein workflow settings set --coding-agent coder --review-agent reviewer --automatic true --json
+rein --brief todo list --requirement "$REQ" --role coding --limit 5 --json
+rein todo list --requirement "$REQ" --role coding --cursor "$CURSOR" --limit 5 --json
+rein todo list --requirement "$REQ" --count --group-by status --json
+rein todo get "$TASK" --brief --json
+rein todo get "$TASK" --json
+rein spec list --phase building --count --group-by requirement --json
+rein agent ls --enabled true --json
+rein run list --state failed --limit 5 --json
 ```
 
-从终端可以用 `project list` 找项目 ID，再用 `requirement list --project` 查该项目的需求。省略 `--project` 时返回所有可见需求。系统主 Agent 在私聊里可以按相同方式查找。需求群、Spec 和任务会话中的 Agent 只可查询本轮绑定的项目和需求。
+分页默认每页 20 条，`--limit` 范围为 1 至 100。读取 `pagination.has_more`，为真时原样传递 `pagination.next_cursor`。可以更改页大小和详细程度，保持命令、身份范围、筛选条件以及显式指定的 `--before` 一致。末页 `next_cursor` 为 null。切换条件或收到 `INVALID_CURSOR` 时从第一页重新查询。即使指定 `--full` 也只返回一页。
 
-`spec list` 返回可见 Spec，可用 `--requirement` 按需求筛选。`spec get` 返回阶段、暂停状态、是否可进入下一阶段，以及运行时已记录的计划。需求群可以查看该需求的 Spec。Spec 会话和关联任务只可查看各自绑定的 Spec。
+`--count` 统计符合筛选条件的所有可见记录，返回 `{"total":3}`。追加 `--group-by status` 后还会返回类似 `"groups":{"todo":2,"running":1}` 的分组。空关联用 `(none)` 表示。统计不与 `--limit`、`--cursor` 同用。
 
-需求群中的 Agent 通过本轮绑定使用默认需求。它创建任务时传 `--request-id`，同一条群消息或私聊输入中的同一个操作在重试时复用该 ID。重复请求返回原建单回执，内容发生变化时返回冲突。建单回执记录需求和任务 ID。长描述可通过 `--description-stdin` 传入。角色池设置中的 `--coding-agent` 和 `--review-agent` 可重复传入，用于替换对应角色池。自动未开启时可从 Console 手动开始任务。
+| 命令 | 游标 | 范围与筛选 | 可分组字段 |
+|---|---|---|---|
+| `project list` | 否 | 当前可见项目 | 仅计数 |
+| `requirement list` | 是 | `--project` | project |
+| `spec list` | 是 | `--requirement`、`--phase`、`--kind` | phase、kind、requirement |
+| `todo list`、`todo status`、`doctor todo` | 是 | `--requirement`、`--status todo\|running\|done`、`--role coding\|review`、`--agent`、`--spec` | status、role、agent、spec、requirement |
+| `agent ls` | 否 | `--enabled true\|false` | enabled、provider |
+| `agent skill list NAME` | 是 | `--enabled true\|false` | enabled |
+| `agent model list [NAME]` | 否 | Agent 名称 | provider、model |
+| `memory list` | 是 | `--agent` | 仅计数 |
+| `chat list` | 是 | `--agent` | 仅计数 |
+| `chat history` | 是 | `--requirement`、`--before` | kind、agent |
+| `run list` | 是 | `--agent`、`--state` | state、agent、provider |
+
+需求、Spec 和 Todo 按不可变 ID 升序，记忆与 Skill 按路径升序。会话按首次运行、运行按写入顺序从新到旧。群聊从最新一页向前查询，页内按时间正序。游标记录排序位置，每次读取最新状态，翻页期间新增或改变筛选归属的对象可能需要刷新首屏才能看到。
+
+- `memory list` 默认只给路径，`memory search` 按相关度返回摘要，可传 `--limit 1` 到 `10`，默认 3，无游标。需要原文时用 `memory read`。
+- `chat list` 精简为会话摘要，`chat history` 精简为消息预览，正文预览最多 120 个字符。查看完整内容时指定 `--full`。
+- `spec plan get --brief` 保留任务编号、标题与验收关联。`spec plan diff --brief` 展示变更计数及影响范围。应用前读取完整差异取得 token。文档摘要不能替代审阅全文。
+- `doctor` 默认聚焦异常项，`doctor --full` 查看完整诊断。任务详情用 `todo get`，交接索引用 `todo artifacts ID --brief`。
+
+
+## 业务对象与角色权限
+
+在 Console 的「系统设置 → Agent 角色」指定系统主 Agent 和 Spec 主 Agent。两者可以由同一个 Agent 担任。每轮的权限取决于会话和任务身份，可用 `rein context --json` 查看 `allowed_actions` 和绑定的 ID。
+
+| 场景 | 可执行的业务操作 |
+| --- | --- |
+| 系统主 Agent 独立私聊 | 跨项目查询，创建和更新项目与需求，创建和启动 Spec，管理 Todo，调整角色池、自动领取和 Agent 上下线 |
+| 需求群内的系统主 Agent | 更新当前需求，创建和启动该需求的 Spec，管理当前需求的 Todo |
+| 需求群内的普通 Agent | 查询当前需求的项目、需求、Spec、Todo |
+| Spec 主 Agent | 查询当前 Spec 及其关联的任务，更新当前 Spec 文档 |
+| Coding、Review | 查询本轮任务、交接文件和关联的 Spec，提交各自的执行或验收证据 |
+
+## 项目与需求
+
+在终端中，将下列示例的环境变量替换为上一步返回的 ID。独立私聊中同样需要明确目标。需求群可以省略当前需求的 `--requirement`。
+
+```sh
+rein project list --json
+rein project create --name 商城 --directory "$PWD" --json
+rein project get "$PROJECT_ID" --json
+rein project update "$PROJECT_ID" --description '管理订单和退款' --json
+rein requirement list --project "$PROJECT_ID" --json
+rein requirement create --project "$PROJECT_ID" --title 退款 --json
+rein requirement get "$REQUIREMENT_ID" --json
+rein requirement update "$REQUIREMENT_ID" --title 退款进度 --description '展示最新退款状态' --json
+```
+
+项目可更新 `--name` 和 `--description`，需求可更新 `--title` 和 `--description`。同一项目内需求标题唯一。项目工作目录由用户在 Console 中配置，或在本机创建项目时重复传入 `--directory` 指定绝对路径，第一个目录为默认目录。系统主 Agent 可以创建空目录列表的项目。
+
+## Spec 规划与文档
+
+```sh
+rein spec list --requirement "$REQUIREMENT_ID" --json
+rein spec create --requirement "$REQUIREMENT_ID" --title 刷新退款进度 --description '修复详情页状态滞后' --kind bugfix --json
+rein spec start "$SPEC_ID" --json
+rein spec get "$SPEC_ID" --json
+rein spec document get "$SPEC_ID" requirements.md --json
+rein spec plan get "$SPEC_ID" --json
+rein spec plan diff "$SPEC_ID" --json
+```
+
+`create` 创建 Spec，默认类型为 `feature`。`start` 发起首次规划对话，启动失败时复用原 Spec ID 重试。主 Agent 忙碌时需等该轮结束。文档可选 `requirements.md`、`design.md`、`tasks.md`。`plan get` 在规划期读取草稿，构建后返回当前执行计划。`plan diff` 预览待应用变更，确认和应用见 [Spec 工作流](spec-workflow.md)。
+
+## Todo 与执行角色
+
+```sh
+rein agent role get --json
+rein agent role set --coding-agent coder --review-agent reviewer --automatic true --json
+rein todo status --json
+rein todo list --requirement "$REQUIREMENT_ID" --json
+rein todo create --requirement "$REQUIREMENT_ID" --title 检查退款缓存 --json
+rein todo get "$TASK_ID" --json
+rein todo update "$TASK_ID" --description '核对退款成功后的缓存失效时间' --json
+rein todo explain "$TASK_ID" --json
+rein todo start "$TASK_ID" --json
+rein todo stop "$TASK_ID" --json
+rein todo retry "$TASK_ID" --json
+rein todo handoff "$TASK_ID" "$FILE" --json
+```
+
+角色池按提供的参数整体替换，同一参数可以重复指定。自动领取开启后任务可能立即开始。手动 `start` 可跳过自动领取开关、Spec 暂停和计划顺序，仍受角色可用性及目录占用限制。`stop` 暂停领取并请求取消运行，`retry` 用于失败或中断的任务。执行状态以 `get` 返回值为准。
+
+`todo create` 在需求下创建独立任务，支持 `--role coding|review`、`--description` 或 `--description-stdin`。Agent 建单必须传 `--request-id`，同一条消息的同一操作重试时复用该 ID 和参数。内容冲突会报错。`update` 只编辑待开始的独立任务说明。修改 Spec 计划项时，在 Spec 中预览和应用变更。
+
+`todo status` 汇总可见范围内运行中和待开始的任务，可传 `--requirement` 限定需求。每项与 `todo explain` 返回相同的字段。
+
+`explain` 返回当前首个领取阻塞原因 `blocked_reason`，例如自动领取关闭、前置任务未完成、角色池为空、Agent 忙碌、目录冲突或执行容量已满。值为空时结合 `status`、`execution_state` 判断是否在等待输入或审批。`handoff` 的文件名来自 `get` 返回的 `task.handoffs[].file`。
+
+## Spec 确认与执行
+
+先读 `spec document get` 的正文和 `revision`。下面各个版本值分别取自对应文档的最新审阅结果。更新后需要重新阅读，版本冲突时保留本地草稿，核对差异。
+
+```sh
+rein spec document update "$SPEC_ID" requirements.md --file ./requirements.md --revision "$REV" --json
+rein spec approve "$SPEC_ID" --revision "$REQUIREMENTS_REV"
+rein spec approve "$SPEC_ID" --revision "$DESIGN_REV"
+rein spec build "$SPEC_ID" --revision "$TASKS_REV"
+rein spec task submit "$SPEC_ID" --item T-01
+rein spec pause "$SPEC_ID"
+rein spec resume "$SPEC_ID"
+rein spec verify "$SPEC_ID"
+rein spec complete "$SPEC_ID"
+```
+
+`approve` 依据当前阶段确认需求或设计，下一份文档可由主 Agent 或用户撰写。`build` 确认任务文档，冻结执行计划。程序校验上游版本和任务关联，重复提交同一计划项返回原 Todo。暂停控制自动领取。所有开发任务通过后才能提交验收，验收通过后才能完成。用 `spec get` 查看阶段、审批记录 `approvals` 和待应用变更。
+
+- 未构建时，`rein spec reopen "$SPEC_ID"` 回到需求审阅，清除当前确认，保留历史。
+- 构建后，先用 `rein spec plan diff "$SPEC_ID" --json` 审阅草稿，确认后用 `rein spec plan apply "$SPEC_ID" --token "$TOKEN"` 提交 `changes.token`。可加 `--stop-running` 请求停止受影响的运行。草稿变更后必须重新预览。未应用的草稿不改变当前验收依据。
+- CLI 的 approve、build、complete、reopen 和 plan apply 仅限本机用户。Spec Agent 可更新当前文档。系统主 Agent 和群协调者可在授权范围内暂停、恢复、提交计划项和发起验收。
+
+## Agent 配置与记忆
+
+```sh
+rein agent update NAME --model MODEL --effort high
+rein agent model list [NAME]
+rein agent model set NAME MODEL
+rein agent skill list NAME
+rein agent skill enable NAME SKILL
+rein agent skill disable NAME SKILL
+rein memory status
+rein memory sync --agent NAME
+rein memory list --agent NAME
+rein memory search --agent NAME --query '代码审查'
+rein memory save --agent NAME --path preferences/review.md --content '按严重程度排序'
+rein memory read --agent NAME --path preferences/review.md --json
+rein memory update --agent NAME --path preferences/review.md --revision "$REV" --content '先列高风险问题'
+rein memory delete --agent NAME --path preferences/review.md
+```
+
+配置变更要求目标 Agent 空闲。`model list` 展示本机配置和提供方默认选择，填 `default` 清除覆盖。Skill 可用唯一名称或清单路径指定。Agent 只能操作本人已启用的记忆，路径相对其记忆目录。写入仅支持普通 Markdown 文件，`save` 防止覆盖已有内容，`update` 使用 `read` 返回的版本。删除仅限本机用户。
+
+## 会话、运行与诊断
+
+```sh
+rein chat list --agent NAME
+rein chat get SESSION_ID --agent NAME [--before CURSOR]
+rein chat send --agent NAME [--session SESSION_ID] --text TEXT --request-id UUID
+rein chat fork RUN_ID --text TEXT --request-id UUID
+rein chat history --requirement ID [--before SEQUENCE]
+rein chat send --requirement ID --text TEXT --request-id UUID
+rein chat mention --requirement ID --agent NAME [--agent OTHER] --text TEXT --request-id UUID
+rein run list [--agent NAME]
+rein run get RUN_ID
+rein run instruct RUN_ID --text TEXT --command-id UUID
+rein run stop RUN_ID --command-id UUID
+rein todo instruct TASK_ID --text TEXT --command-id UUID
+rein todo artifacts TASK_ID
+rein todo delete TASK_ID
+rein doctor
+rein doctor agent NAME
+rein doctor memory
+rein doctor todo [--requirement ID]
+```
+
+方括号表示可选参数。新操作使用新 UUID，同一次重试复用 ID 和内容。私聊、分叉、直接控制运行和删除 Todo 仅限本机用户。群内协调者可以发消息、@ 其他 Agent、指导当前任务。Agent 发言保留身份，不能以用户名义派单。运行指令发给当前尝试，停止请求的最终结果用 `run get` 查看。
+
+Coding 和 Review 在各自的任务进程内提交证据，任务与运行 ID 由 Rein 绑定。以下两种命令按角色选用。失败时用 `failed`，验收失败且有依据时可追加 `--responsible-task TASK_ID`。
+
+```sh
+rein todo result submit --outcome passed --summary TEXT --evidence TEXT --handoff ./handoff.md
+rein todo review submit --outcome passed --summary TEXT --evidence TEXT --handoff ./handoff.md
+```
+
+程序校验运行结果与交接物后更新 Todo 和任务文档。`doctor` 汇总本机服务、项目、角色池、Agent 和记忆连接的诊断。`doctor todo` 返回当前可见的运行和排队阻塞情况。
+
+## 运行环境
 
 系统主 Agent 目前通过 macOS 的进程隔离启用。启用后，Rein 启动的原生进程使用按轮授权的 Agent socket，进程隔离限制其直连 Console 端口、控制 socket 和修改 Rein 状态，任务和 Spec 仍能写入该轮允许的产物。切换系统主 Agent 前需结束活动会话。Codex 的原生权限模式仍然生效。配置的本地代理或开发服务若占用 Console 端口，请为 Console 选择不同端口。
 

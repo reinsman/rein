@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
+use rein::platform::*;
 use rein::{
     Request, Response,
     agents::{AgentConfig, AgentType},
@@ -18,11 +19,28 @@ use std::time::{Duration, Instant};
 struct Cli {
     #[arg(long, global = true)]
     json: bool,
+    /// Return compact records (default for lists and mutation receipts)
+    #[arg(long, global = true, conflicts_with = "full")]
+    brief: bool,
+    /// Include all permitted details (default for get)
+    #[arg(long, global = true)]
+    full: bool,
     #[command(subcommand)]
     command: Commands,
 }
 #[derive(Subcommand)]
 enum Commands {
+    /// Inspect the local platform or diagnose a subsystem
+    Doctor {
+        #[command(subcommand)]
+        target: Option<Diagnostic>,
+    },
+    /// Inspect conversations, post messages or fork a conversation
+    #[command(subcommand)]
+    Chat(ChatOps),
+    /// Inspect and control individual runs
+    #[command(subcommand)]
+    Run(RunOps),
     /// Manage named local agents
     Agent {
         #[command(subcommand)]
@@ -33,41 +51,53 @@ enum Commands {
         #[command(subcommand)]
         command: DaemonCommand,
     },
-    /// Search an Agent's OpenViking memory
+    /// Manage an Agent's OpenViking memory
     Memory {
         #[command(subcommand)]
         command: MemoryCommand,
     },
     /// Show the active Rein execution and its permitted actions
     Context,
-    /// Find or inspect Rein projects
+    /// Manage Rein projects
     Project {
         #[command(subcommand)]
         command: ProjectCommand,
     },
-    /// Find or inspect requirements within projects
+    /// Manage requirements within projects
     Requirement {
         #[command(subcommand)]
         command: RequirementCommand,
     },
-    /// List and inspect Specs
+    /// Manage Spec documents, approvals, plans and execution
     Spec {
         #[command(subcommand)]
         command: SpecCommand,
     },
-    /// List, create, or inspect tasks
-    Task {
+    /// Manage Todo tasks within a requirement
+    Todo {
         #[command(subcommand)]
-        command: TaskCommand,
-    },
-    /// Read or update workflow settings
-    Workflow {
-        #[command(subcommand)]
-        command: WorkflowCommand,
+        command: TodoCommand,
     },
 }
 #[derive(Subcommand)]
 enum ProjectCommand {
+    /// Create a project. Only local users may assign working directories
+    Create {
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long)]
+        directory: Vec<PathBuf>,
+    },
+    /// Change the project name or description
+    Update {
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+    },
     /// List visible projects
     List,
     /// Show project details and visible requirements
@@ -75,6 +105,23 @@ enum ProjectCommand {
 }
 #[derive(Subcommand)]
 enum RequirementCommand {
+    /// Add a requirement to a project
+    Create {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long, default_value = "")]
+        description: String,
+    },
+    /// Change the requirement title or description
+    Update {
+        id: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+    },
     /// List visible requirements, optionally by project
     List {
         /// Filter by project ID
@@ -85,7 +132,57 @@ enum RequirementCommand {
     Get { id: String },
 }
 #[derive(Subcommand)]
+enum SpecDocumentCommand {
+    /// Save a draft from a local Markdown file using the revision returned by get
+    Update {
+        id: String,
+        name: String,
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        revision: String,
+    },
+    /// Read the current requirements.md, design.md or tasks.md
+    Get { id: String, name: String },
+}
+#[derive(Subcommand)]
+enum SpecPlanCommand {
+    /// Apply a reviewed diff using the token returned by plan diff
+    Apply {
+        id: String,
+        #[arg(long)]
+        token: String,
+        #[arg(long)]
+        stop_running: bool,
+    },
+    /// Read the draft before build or the active plan after build
+    Get { id: String },
+    /// Preview pending changes against the committed plan
+    Diff { id: String },
+}
+#[derive(Subcommand)]
 enum SpecCommand {
+    #[command(flatten)]
+    Operations(SpecOps),
+    /// Create a Spec without starting a conversation
+    Create {
+        #[arg(long)]
+        requirement: Option<String>,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        description: String,
+        #[arg(long, value_enum, default_value = "feature")]
+        kind: rein::workflow::SpecKind,
+    },
+    /// Start or retry the initial planning conversation
+    Start { id: String },
+    /// Read or update a versioned planning document
+    #[command(subcommand)]
+    Document(SpecDocumentCommand),
+    /// Inspect the plan, preview changes or apply a reviewed diff
+    #[command(subcommand)]
+    Plan(SpecPlanCommand),
     /// List visible Specs, optionally by requirement
     List {
         /// Filter by requirement ID
@@ -96,14 +193,38 @@ enum SpecCommand {
     Get { id: String },
 }
 #[derive(Subcommand)]
-enum TaskCommand {
+enum TodoCommand {
+    #[command(flatten)]
+    Operations(TodoOps),
+    /// Summarize running and pending tasks across the visible scope
+    Status {
+        #[arg(long)]
+        requirement: Option<String>,
+    },
+    /// Edit a pending standalone task
+    Update {
+        id: String,
+        #[arg(long)]
+        description: String,
+    },
+    /// Request manual pickup
+    Start { id: String },
+    /// Pause pickup and cancel active execution
+    Stop { id: String },
+    /// Request another attempt after failure or interruption
+    Retry { id: String },
+    /// Show current pickup blockers
+    Explain { id: String },
+    /// Read a handoff file listed by todo get
+    Handoff { id: String, file: String },
+    /// List tasks in the specified or current requirement
     List {
         #[arg(long)]
         requirement: Option<String>,
     },
-    Get {
-        id: String,
-    },
+    /// Show a Todo task and its execution result
+    Get { id: String },
+    /// Add a standalone task to a requirement's Todo
     Create {
         #[arg(long)]
         requirement: Option<String>,
@@ -120,15 +241,10 @@ enum TaskCommand {
     },
 }
 #[derive(Subcommand)]
-enum WorkflowCommand {
-    Settings {
-        #[command(subcommand)]
-        command: SettingsCommand,
-    },
-}
-#[derive(Subcommand)]
-enum SettingsCommand {
+enum AgentRoleCommand {
+    /// Show role assignments and automatic Todo pickup
     Get,
+    /// Replace the specified role pools or change automatic Todo pickup
     Set {
         #[arg(long, conflicts_with = "clear_coding_agents")]
         coding_agent: Vec<String>,
@@ -144,6 +260,8 @@ enum SettingsCommand {
 }
 #[derive(Subcommand)]
 enum MemoryCommand {
+    #[command(flatten)]
+    Operations(MemoryOps),
     /// Find relevant memory summaries
     Search {
         #[arg(long)]
@@ -154,6 +272,13 @@ enum MemoryCommand {
 }
 #[derive(Subcommand)]
 enum AgentCommand {
+    #[command(flatten)]
+    Operations(AgentOps),
+    /// Manage Coding and Review role pools and automatic Todo pickup
+    Role {
+        #[command(subcommand)]
+        command: AgentRoleCommand,
+    },
     /// Save an agent configuration without bringing it online
     Add(AddAgent),
     /// Bring a saved agent online to accept tasks; processes start on demand
@@ -193,10 +318,140 @@ enum DaemonCommand {
     Stop,
     Restart,
 }
+fn list_kind(path: &str) -> Option<rein::output::List> {
+    use rein::output::List::*;
+    Some(match path.trim() {
+        "project list" => Projects,
+        "requirement list" => Requirements,
+        "spec list" => Specs,
+        "todo list" => Tasks,
+        "todo status" | "doctor todo" => Status,
+        "agent ls" => Agents,
+        "agent model list" => Models,
+        "agent skill list" => Skills,
+        "memory list" => Memories,
+        "memory search" => Search,
+        "chat list" => Sessions,
+        "chat history" => Messages,
+        "run list" => Runs,
+        _ => return None,
+    })
+}
+
+// List controls are local to the command. Output mode is inherited at every level.
+fn with_list_options(cmd: clap::Command, parent: String) -> clap::Command {
+    use clap::{Arg, ArgAction};
+    use rein::output::List::Search;
+    let path = format!("{parent} {}", cmd.get_name());
+    let Some(kind) = list_kind(&path) else {
+        return cmd.mut_subcommands(|sub| with_list_options(sub, path.clone()));
+    };
+    let mut cmd = cmd;
+    if kind.paged() || kind == Search {
+        let (maximum, help) = if kind == Search {
+            (10, "Maximum hits (1–10, default 3)")
+        } else {
+            (100, "Page size (1–100, default 20)")
+        };
+        cmd = cmd.arg(
+            Arg::new("limit")
+                .long("limit")
+                .value_parser(clap::value_parser!(u32).range(1..=maximum))
+                .help(help),
+        );
+    }
+    if kind.paged() {
+        cmd = cmd.arg(
+            Arg::new("cursor")
+                .long("cursor")
+                .help("Continue with pagination.next_cursor from the same query"),
+        );
+    }
+    if kind != Search {
+        let mut count = Arg::new("count")
+            .long("count")
+            .action(ArgAction::SetTrue)
+            .help("Count all matching records instead of listing them");
+        if kind.paged() {
+            count = count.conflicts_with_all(["limit", "cursor"]);
+        }
+        cmd = cmd.arg(count);
+        if !kind.groups().is_empty() {
+            cmd = cmd.arg(
+                Arg::new("group-by")
+                    .long("group-by")
+                    .requires("count")
+                    .value_parser(clap::builder::PossibleValuesParser::new(
+                        kind.groups().iter().copied(),
+                    )),
+            );
+        }
+    }
+    for &name in kind.filters() {
+        cmd = cmd.arg(Arg::new(name).long(name).help("Filter by exact value"));
+    }
+    cmd
+}
+
+fn parse_cli() -> (Cli, rein::output::Options) {
+    use clap::{CommandFactory, FromArgMatches};
+    let matches = Cli::command()
+        .mut_subcommands(|sub| with_list_options(sub, String::new()))
+        .get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
+    if cli.brief && cli.full {
+        Cli::command()
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--brief and --full are mutually exclusive",
+            )
+            .exit();
+    }
+    let mut leaf = &matches;
+    let mut path = String::new();
+    while let Some((name, sub)) = leaf.subcommand() {
+        path.push(' ');
+        path.push_str(name);
+        leaf = sub;
+    }
+    let value = |id: &str| leaf.try_get_one::<String>(id).ok().flatten().cloned();
+    let mut options = rein::output::Options {
+        brief: if cli.brief {
+            Some(true)
+        } else if cli.full {
+            Some(false)
+        } else {
+            None
+        },
+        limit: leaf
+            .try_get_one::<u32>("limit")
+            .ok()
+            .flatten()
+            .map(|n| *n as usize),
+        cursor: value("cursor"),
+        count: leaf
+            .try_get_one::<bool>("count")
+            .ok()
+            .flatten()
+            .copied()
+            .unwrap_or(false),
+        group_by: value("group-by"),
+        ..Default::default()
+    };
+    if let Some(kind) = list_kind(&path) {
+        for &key in kind.filters() {
+            if let Some(v) = value(key) {
+                options.filters.insert(key.into(), v);
+            }
+        }
+    }
+    (cli, options)
+}
+
 fn main() -> std::process::ExitCode {
-    let cli = Cli::parse();
+    let (cli, output) = parse_cli();
     let json = cli.json;
-    if let Err(error) = execute(cli) {
+    if let Err(error) = execute(cli, output) {
         if json {
             let code = error
                 .downcast_ref::<rein::CommandError>()
@@ -213,32 +468,146 @@ fn main() -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
-fn execute(cli: Cli) -> Result<()> {
+fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
     let json = cli.json;
+    let platform = |operation| Request::Platform { operation };
     let request = match cli.command {
+        Commands::Chat(op) => platform(Operation::Chat(op)),
+        Commands::Run(op) => platform(Operation::Run(op)),
+        Commands::Doctor { target } => platform(Operation::Doctor(target)),
+        Commands::Memory {
+            command: MemoryCommand::Operations(op),
+        } => platform(Operation::Memory(op)),
         Commands::Context => Request::Context,
         Commands::Project { command } => match command {
+            ProjectCommand::Create {
+                name,
+                description,
+                directory,
+            } => Request::ProjectCreate {
+                name,
+                description,
+                directories: directory,
+            },
+            ProjectCommand::Update {
+                id,
+                name,
+                description,
+            } => Request::ProjectUpdate {
+                id,
+                name,
+                description,
+            },
             ProjectCommand::List => Request::ProjectList,
             ProjectCommand::Get { id } => Request::ProjectGet { id },
         },
         Commands::Requirement { command } => match command {
+            RequirementCommand::Create {
+                project,
+                title,
+                description,
+            } => Request::RequirementCreate {
+                project_id: project,
+                title,
+                description,
+            },
+            RequirementCommand::Update {
+                id,
+                title,
+                description,
+            } => Request::RequirementUpdate {
+                id,
+                title,
+                description,
+            },
             RequirementCommand::List { project } => Request::RequirementList {
                 project_id: project,
             },
             RequirementCommand::Get { id } => Request::RequirementGet { id },
         },
         Commands::Spec { command } => match command {
+            SpecCommand::Operations(op) => platform(Operation::Spec(op)),
+            SpecCommand::Plan(SpecPlanCommand::Apply {
+                id,
+                token,
+                stop_running,
+            }) => platform(Operation::Apply {
+                id,
+                token,
+                stop_running,
+            }),
+            SpecCommand::Document(SpecDocumentCommand::Update {
+                id,
+                name,
+                file,
+                revision,
+            }) => {
+                let content = std::fs::read_to_string(&file).context("read Markdown draft")?;
+                platform(Operation::UpdateDocument {
+                    id,
+                    name,
+                    content,
+                    revision,
+                })
+            }
+            SpecCommand::Create {
+                requirement,
+                title,
+                description,
+                kind,
+            } => Request::SpecCreate {
+                requirement_id: requirement,
+                title,
+                description,
+                kind,
+            },
+            SpecCommand::Start { id } => Request::SpecStart { id },
+            SpecCommand::Document(SpecDocumentCommand::Get { id, name }) => {
+                Request::SpecDocument { id, name }
+            }
+            SpecCommand::Plan(SpecPlanCommand::Get { id }) => Request::SpecPlan { id },
+            SpecCommand::Plan(SpecPlanCommand::Diff { id }) => Request::SpecPlanDiff { id },
             SpecCommand::List { requirement } => Request::SpecList {
                 requirement_id: requirement,
             },
             SpecCommand::Get { id } => Request::SpecGet { id },
         },
-        Commands::Task { command } => match command {
-            TaskCommand::List { requirement } => Request::TaskList {
+        Commands::Todo { command } => match command {
+            TodoCommand::Update { id, description } => Request::TaskAction {
+                id,
+                action: rein::TodoAction::Update { description },
+            },
+            TodoCommand::Start { id } => Request::TaskAction {
+                id,
+                action: rein::TodoAction::Start,
+            },
+            TodoCommand::Stop { id } => Request::TaskAction {
+                id,
+                action: rein::TodoAction::Stop,
+            },
+            TodoCommand::Retry { id } => Request::TaskAction {
+                id,
+                action: rein::TodoAction::Retry,
+            },
+            TodoCommand::Operations(mut op) => {
+                if let TodoOps::Result(Submission::Submit(report))
+                | TodoOps::Review(Submission::Submit(report)) = &mut op
+                {
+                    report.handoff =
+                        std::fs::read_to_string(&report.handoff).context("read handoff")?;
+                }
+                platform(Operation::Todo(op))
+            }
+            TodoCommand::Status { requirement } => Request::TaskStatus {
                 requirement_id: requirement,
             },
-            TaskCommand::Get { id } => Request::TaskGet { id },
-            TaskCommand::Create {
+            TodoCommand::Explain { id } => Request::TaskExplain { id },
+            TodoCommand::Handoff { id, file } => Request::TaskHandoff { id, file },
+            TodoCommand::List { requirement } => Request::TaskList {
+                requirement_id: requirement,
+            },
+            TodoCommand::Get { id } => Request::TaskGet { id },
+            TodoCommand::Create {
                 requirement,
                 title,
                 description,
@@ -264,27 +633,6 @@ fn execute(cli: Cli) -> Result<()> {
                 }
             }
         },
-        Commands::Workflow {
-            command: WorkflowCommand::Settings { command },
-        } => match command {
-            SettingsCommand::Get => Request::WorkflowSettings,
-            SettingsCommand::Set {
-                coding_agent,
-                review_agent,
-                clear_coding_agents,
-                clear_review_agents,
-                automatic,
-            } => {
-                let changes = rein::workflow::SettingsPatch {
-                    coding_agents: (!coding_agent.is_empty() || clear_coding_agents)
-                        .then_some(coding_agent),
-                    review_agents: (!review_agent.is_empty() || clear_review_agents)
-                        .then_some(review_agent),
-                    automatic,
-                };
-                Request::SetWorkflowSettings { changes }
-            }
-        },
         Commands::Daemon {
             command: DaemonCommand::Restart,
         } => {
@@ -295,12 +643,15 @@ fn execute(cli: Cli) -> Result<()> {
         Commands::Memory {
             command: MemoryCommand::Search { agent, query },
         } => {
-            let response = send_request(&Request::SearchAgentMemory { name: agent, query })?;
+            let response = rein::send_with_output(
+                &Request::SearchAgentMemory { name: agent, query },
+                &output,
+            )?;
             let Response::AgentMemoryMatches { result } = response else {
                 bail!("unexpected memory search response");
             };
             if json {
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                println!("{}", serde_json::to_string(&result)?);
             } else {
                 if result.hits.is_empty() {
                     println!("暂无相关记忆");
@@ -315,6 +666,26 @@ fn execute(cli: Cli) -> Result<()> {
             return Ok(());
         }
         Commands::Agent { command } => match command {
+            AgentCommand::Operations(op) => platform(Operation::Agent(op)),
+            AgentCommand::Role { command } => match command {
+                AgentRoleCommand::Get => Request::WorkflowSettings,
+                AgentRoleCommand::Set {
+                    coding_agent,
+                    review_agent,
+                    clear_coding_agents,
+                    clear_review_agents,
+                    automatic,
+                } => {
+                    let changes = rein::workflow::SettingsPatch {
+                        coding_agents: (!coding_agent.is_empty() || clear_coding_agents)
+                            .then_some(coding_agent),
+                        review_agents: (!review_agent.is_empty() || clear_review_agents)
+                            .then_some(review_agent),
+                        automatic,
+                    };
+                    Request::SetWorkflowSettings { changes }
+                }
+            },
             AgentCommand::Ls => Request::AgentsList,
             AgentCommand::Inspect { name } => Request::InspectAgent { name },
             AgentCommand::Up { name } => Request::SetAgentEnabled {
@@ -369,7 +740,7 @@ fn execute(cli: Cli) -> Result<()> {
             }
         },
     };
-    let response = send_request(&request)?;
+    let response = rein::send_with_output(&request, &output)?;
     let output = match response {
         Response::Data { data } => data,
         Response::LocalAgent { agent } => serde_json::to_value(agent)?,
@@ -377,7 +748,14 @@ fn execute(cli: Cli) -> Result<()> {
         Response::AgentRemoved { name } => serde_json::json!({"removed":name}),
         _ => bail!("unexpected daemon response"),
     };
-    println!("{}", serde_json::to_string_pretty(&output)?);
+    println!(
+        "{}",
+        if json {
+            serde_json::to_string(&output)?
+        } else {
+            serde_json::to_string_pretty(&output)?
+        }
+    );
     Ok(())
 }
 fn print_console() -> Result<()> {

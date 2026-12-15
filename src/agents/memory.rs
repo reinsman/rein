@@ -87,7 +87,7 @@ pub(crate) fn configure(
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct MemoryEntry {
-    path: String,
+    pub(crate) path: String,
     content: Option<String>,
 }
 
@@ -938,7 +938,12 @@ pub struct MemoryMatch {
     pub score: f64,
 }
 
-pub(crate) async fn recall(runtime: &Path, base_path: &str, query: &str) -> Result<MemoryMatches> {
+pub(crate) async fn recall(
+    runtime: &Path,
+    base_path: &str,
+    query: &str,
+    limit: usize,
+) -> Result<MemoryMatches> {
     let query = memory_query(query)?;
     let (api, directory, peer_scoped) = scoped_api(runtime, base_path).await?;
     let (entries, partial) = context_entries(&api, &directory, peer_scoped, query).await?;
@@ -969,7 +974,7 @@ pub(crate) async fn recall(runtime: &Path, base_path: &str, query: &str) -> Resu
             text: text.chars().take(600).collect(),
             score,
         });
-        if hits.len() == 3 {
+        if hits.len() == limit {
             break;
         }
     }
@@ -1045,7 +1050,7 @@ pub(crate) async fn search(runtime: &Path, base_path: &str, query: &str) -> Resu
 pub(crate) struct MemoryContent {
     content: String,
     summary: bool,
-    editable: bool,
+    pub(crate) editable: bool,
 }
 
 #[derive(Deserialize)]
@@ -1056,6 +1061,12 @@ pub(crate) struct MemoryTarget {
 }
 
 impl MemoryTarget {
+    pub(crate) fn relative(path: String) -> Self {
+        Self {
+            path: Some(path),
+            uri: None,
+        }
+    }
     fn resolve(&self, directory: &str) -> Result<String> {
         let uri = match (&self.uri, &self.path) {
             (Some(uri), None) => uri.clone(),
@@ -1257,20 +1268,52 @@ pub(crate) struct FileChange {
     pub(crate) warning: Option<String>,
 }
 
-pub(crate) async fn write(runtime: &Path, base_path: &str, edit: &FileEdit) -> Result<FileChange> {
+impl FileEdit {
+    pub(crate) async fn from_relative(
+        runtime: &Path,
+        base: &str,
+        path: String,
+        content: String,
+        revision: Option<&str>,
+    ) -> Result<Self> {
+        ensure!(!content.trim().is_empty(), "empty memory");
+        let (_, directory, _) = scoped_api(runtime, base).await?;
+        let uri = MemoryTarget::relative(path).resolve(&directory)?;
+        Ok(Self {
+            uri,
+            content,
+            revision: revision.unwrap_or_default().into(),
+        })
+    }
+}
+
+pub(crate) async fn write(
+    runtime: &Path,
+    base_path: &str,
+    edit: &FileEdit,
+    create: bool,
+) -> Result<FileChange> {
     let target = MemoryTarget {
         uri: Some(edit.uri.clone()),
         path: None,
     };
     let (api, path, uri, exists) = markdown_target(runtime, base_path, &target).await?;
-    ensure!(exists, "此记忆文件已不存在");
-    let raw = file_text(&api, &uri, true).await?;
+    ensure!(exists || create, "此记忆文件已不存在");
+    let raw = if exists {
+        file_text(&api, &uri, true).await?
+    } else {
+        String::new()
+    };
+    ensure!(
+        !create || !exists || same_markdown(&raw, &edit.content),
+        "记忆文件已存在，请读取后使用 update"
+    );
     let index_pending = if same_markdown(&raw, &edit.content) {
         // The previous request may already have persisted this exact draft.
         true
     } else {
         ensure!(
-            revision(&raw) == edit.revision,
+            create || revision(&raw) == edit.revision,
             "记忆文件已被更新，请复制草稿后重新打开编辑"
         );
         let request = api
@@ -1280,7 +1323,7 @@ pub(crate) async fn write(runtime: &Path, base_path: &str, edit: &FileEdit) -> R
             .json(&json!({
                 "uri": &uri,
                 "content": &edit.content,
-                "mode": "replace",
+                "mode": if create {"create"} else {"replace"},
                 "wait": true,
             }));
         let result = async { Api::decode(Api::request(request).await?).await }.await;

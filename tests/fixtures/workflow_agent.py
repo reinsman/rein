@@ -29,11 +29,17 @@ def platform_receipt(prompt):
             "projects": call("project", "list"),
             "requirements": call("requirement", "list"),
             "specs": call("spec", "list"),
+            "directory": call("project", "create", "--name", "Unexpected", "--directory", "/"),
+            "created": call("project", "create", "--name", "CLI project"),
             "agent": call("agent", "up", "target"),
-            "settings": call("workflow", "settings", "set", "--coding-agent", "coordinator", "--automatic", "false"),
+            "diagnostics": call("doctor", "agent", "target"),
+            "all_agents": call("agent", "ls", "--full"),
+            "private": call("chat", "list", "--agent", "target"),
+            "runs": call("run", "list"),
+            "settings": call("agent", "role", "set", "--coding-agent", "coordinator", "--automatic", "false"),
         }
     if prompt.endswith("fixture-platform-queue"):
-        first = ("task", "create", "--title", "First repair", "--description", "fixture-platform-work",
+        first = ("todo", "create", "--title", "First repair", "--description", "fixture-platform-work",
                  "--request-id", "task-1")
         context = call("context")
         return {
@@ -46,12 +52,21 @@ def platform_receipt(prompt):
             "specs": call("spec", "list"),
             "spec": call("spec", "get", os.environ["REIN_TEST_OWN_SPEC"]),
             "other_spec": call("spec", "get", os.environ["REIN_TEST_OTHER_SPEC"]),
+            "other_doc": call("spec", "document", "get", os.environ["REIN_TEST_OTHER_SPEC"], "tasks.md"),
+            "other_edit": call("requirement", "update", os.environ["REIN_TEST_SIBLING_REQUIREMENT"], "--title", "Unexpected"),
+            "edit": call("requirement", "update", context["requirement_id"], "--description", "Revised","--full"),
             "first": call(*first),
             "retry": call(*first),
-            "second": call("task", "create", "--title", "Second repair", "--request-id", "task-2"),
-            "conflict": call("task", "create", "--title", "Different content", "--request-id", "task-1"),
-            "other_scope": call("task", "list", "--requirement", os.environ["REIN_TEST_OTHER_REQUIREMENT"]),
-            "system": call("workflow", "settings", "get"),
+            "second": call("todo", "create", "--title", "Second repair", "--request-id", "task-2"),
+            "conflict": call("todo", "create", "--title", "Different content", "--request-id", "task-1"),
+            "other_scope": call("todo", "list", "--requirement", os.environ["REIN_TEST_OTHER_REQUIREMENT"], "--full", "--count"),
+            "count": call("todo", "list", "--count", "--group-by", "status"),
+            "full_specs": call("spec", "list", "--full"),
+            "system": call("agent", "role", "get"),
+            "group_post": call("chat", "send", "--text", "添加任务：仅作说明", "--request-id", "note"),
+            "group_history": call("chat", "history"),
+            "other_history": call("chat", "history", "--requirement", os.environ["REIN_TEST_OTHER_REQUIREMENT"]),
+            "approval": call("spec", "approve", os.environ["REIN_TEST_OWN_SPEC"], "--revision", "invalid"),
         }
     if prompt.startswith("REIN TASK RUNTIME") and "fixture-platform-work" in prompt:
         from urllib.error import URLError
@@ -79,9 +94,11 @@ def platform_receipt(prompt):
             "requirements": call("requirement", "list"),
             "sibling": call("requirement", "get", os.environ["REIN_TEST_SIBLING_REQUIREMENT"]),
             "specs": call("spec", "list"),
-            "own_tasks": call("task", "list"),
+            "own_tasks": call("todo", "list"),
             "system": call("agent", "down", "target"),
-            "new_task": call("task", "create", "--title", "Unexpected", "--request-id", "task-3"),
+            "edit": call("requirement", "update", os.environ["REIN_TEST_SIBLING_REQUIREMENT"], "--title", "Unexpected"),
+            "project_write": call("project", "create", "--name", "Unexpected"),
+            "new_task": call("todo", "create", "--title", "Unexpected", "--request-id", "task-3"),
             "owner_socket": call("agent", "down", "target", env=ambient),
             "http_denied": http_denied,
             "config_denied": denied_file("agents/target.json"),
@@ -90,42 +107,6 @@ def platform_receipt(prompt):
 
 
 def workflow_artifacts(prompt, cancel):
-    if prompt.startswith("REIN SPEC TASK UPDATE\n"):
-        update = json.loads(prompt.rsplit("\nTASK_UPDATE_JSON: ", 1)[1])
-        path = Path(update["tasks_file"])
-        skip = path.parent / "skip-document-update-once"
-        if skip.exists():
-            skip.unlink()
-            return True
-        checks = {item["index"]: item for item in update["checklist"]}
-        lines, count, fence = [], 0, None
-        for line in path.read_text().splitlines():
-            text = line.lstrip()
-            marker = re.match(r"(`{3,}|~{3,})", text)
-            if marker:
-                if fence is None:
-                    fence = marker.group(1)[0]
-                elif marker.group(1)[0] == fence:
-                    fence = None
-                lines.append(line)
-                continue
-            item = re.match(r"(\s*[-*+] \[)[ xX](\]\s+)(.+)", line) if fence is None else None
-            if item and item.group(3).strip():
-                count += 1
-                if count in checks:
-                    line = item.group(1) + ("x" if checks[count]["checked"] else " ") + item.group(2) + item.group(3)
-            lines.append(line)
-        if update["verification"]:
-            if "## Verification Results" not in lines:
-                lines += ["", "## Verification Results"]
-            for item in update["verification"]:
-                prefix = "- " + item["id"] + ": "
-                lines = [line for line in lines if not line.startswith(prefix)]
-                lines.append(prefix + item["outcome"] + " — fixture execution evidence")
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text("\n".join(lines) + "\n")
-        temporary.replace(path)
-        return True
     if prompt.startswith("Use the installed rein-spec skill."):
         directory = Path(prompt.split("\nSPEC_DIR: ", 1)[1].split("\n", 1)[0])
         message = json.loads(prompt.rsplit("\nREIN_SPEC_USER_MESSAGE:\n", 1)[1])
@@ -206,6 +187,20 @@ def workflow_artifacts(prompt, cancel):
             if mode == "review-fail-once":
                 responsible = json.loads((directory / "task-index.json").read_text())[0]["id"]
             break
+    if "fixture-cli-report" in prompt or "fixture-platform-work" in prompt:
+        command = "review" if output["role"] == "review" else "result"
+        handoff = Path(output["handoff"])
+        handoff.write_text("# CLI Handoff\nVerified from the current attempt.")
+        args = ["rein", "todo", command, "submit", "--outcome", outcome,
+                "--summary", "CLI report", "--evidence", "fixture assertion",
+                "--handoff", str(handoff), "--json"]
+        wrong = args.copy()
+        wrong[2] = "result" if command == "review" else "review"
+        assert subprocess.run(wrong, capture_output=True).returncode != 0
+        for _ in range(2):
+            receipt = subprocess.run(args, check=True, capture_output=True, text=True)
+            assert json.loads(receipt.stdout)["submitted"]
+        return True
     missing = directory / "missing-handoff-once"
     if missing.exists():
         missing.unlink()
@@ -289,7 +284,7 @@ source = source.replace(
 )
 marker = "def run(prompt, count):\n"
 assert source.count(marker) == 1
-source = source.replace(marker, marker + "    if not workflow_artifacts(prompt, CANCEL):\n        finish(canceled=True)\n        return\n    if prompt.startswith('REIN TASK RUNTIME') and (Path(json.loads(prompt.rsplit('ARTIFACT_OUTPUT_JSON: ', 1)[1])['result']).parent / 'require-approval').exists():\n        prompt = 'approval'\n    if prompt.startswith('REIN SPEC TASK UPDATE') and (Path(json.loads(prompt.rsplit('TASK_UPDATE_JSON: ', 1)[1])['tasks_file']).parent / 'require-document-approval').exists():\n        prompt = 'approval'\n")
+source = source.replace(marker, marker + "    if not workflow_artifacts(prompt, CANCEL):\n        finish(canceled=True)\n        return\n    if prompt.startswith('REIN TASK RUNTIME') and (Path(json.loads(prompt.rsplit('ARTIFACT_OUTPUT_JSON: ', 1)[1])['result']).parent / 'require-approval').exists():\n        prompt = 'approval'\n")
 source = source.replace(marker, marker + "    if '\\nREIN_SPEC_USER_MESSAGE:\\n' in prompt:\n        control = json.loads(prompt.rsplit('\\nREIN_SPEC_USER_MESSAGE:\\n', 1)[1]).get('text')\n        if control in ('fixture-approval', 'fixture-crash'):\n            prompt = control.removeprefix('fixture-')\n")
 source = source.replace(marker, marker + "    long_approval = prompt == 'long-approval'\n    if long_approval:\n        prompt = 'approval'\n")
 source = source.replace('"command": "echo fixture"', '"command": None if long_approval else "echo fixture", "reason": "请确认本次操作的范围。" * 300 if long_approval else "", "tool_arguments": {"command": "echo TOOL_ARGUMENTS_ONLY_IN_DETAILS", "data": "x" * 4000} if long_approval else {}')

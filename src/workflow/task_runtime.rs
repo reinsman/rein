@@ -5,7 +5,150 @@ use tokio_util::sync::CancellationToken;
 
 const BROWSER_TEST_GUIDANCE: &str = "Run browser tests headlessly by default, including screenshot and visual checks. Use the project's headless test command or launch a separate headless browser process. Do not open or focus a desktop browser, connect to the user's running browser (for example via an extension or CDP), or use headed/debug test modes unless the user explicitly asks for a visible browser. If a check cannot run headlessly, report the limitation instead of switching to a visible browser.";
 
+fn pickup_agent<'a>(
+    state: &Snapshot,
+    task: &QueueTask,
+    agents: &'a [crate::agents::AgentConfig],
+    busy: &HashSet<String>,
+) -> std::result::Result<&'a crate::agents::AgentConfig, &'static str> {
+    if task.superseded {
+        return Err("SUPERSEDED");
+    }
+    if task.status != TaskStatus::Todo {
+        return Err("NOT_PENDING");
+    }
+    if task.error.is_some() {
+        return Err("EXECUTION_ERROR");
+    }
+    if task.paused {
+        return Err("TASK_PAUSED");
+    }
+    if let Some(spec_id) = &task.spec_id {
+        if state.tasks.iter().any(|other| {
+            other.spec_id.as_ref() == Some(spec_id)
+                && other.superseded
+                && other.status == TaskStatus::Running
+        }) {
+            return Err("PREVIOUS_PLAN_RUNNING");
+        }
+        if !task.manual
+            && let Some(spec) = state.specs.iter().find(|spec| &spec.id == spec_id)
+        {
+            if spec.paused {
+                return Err("SPEC_PAUSED");
+            }
+            if spec.phase == Phase::Building
+                && let Some(id) = &task.plan_id
+            {
+                for item in spec.plan.tasks.iter().take_while(|item| &item.id != id) {
+                    if !state.tasks.iter().any(|other| {
+                        other.spec_id.as_ref() == Some(spec_id)
+                            && !other.superseded
+                            && other.plan_id.as_ref() == Some(&item.id)
+                            && other.status == TaskStatus::Done
+                    }) {
+                        return Err("PREDECESSOR_PENDING");
+                    }
+                }
+            }
+        }
+    }
+    if !task.manual && !state.settings.automatic {
+        return Err("AUTOMATIC_DISABLED");
+    }
+    let roles = match task.role {
+        Role::Coding => &state.settings.coding_agents,
+        Role::Review => &state.settings.review_agents,
+    };
+    if roles.is_empty() {
+        return Err("ROLE_UNASSIGNED");
+    }
+    let mut reason = "AGENTS_OFFLINE";
+    for name in roles {
+        if let Some(agent) = agents
+            .iter()
+            .find(|agent| &agent.name == name && agent.enabled)
+        {
+            if !busy.contains(name)
+                && !state.tasks.iter().any(|other| {
+                    other.status == TaskStatus::Running && other.agent_id.as_ref() == Some(name)
+                })
+            {
+                return Ok(agent);
+            }
+            reason = "AGENTS_BUSY";
+        }
+    }
+    Err(reason)
+}
+
 impl Workflow {
+    pub(crate) async fn busy_agents(&self) -> Result<HashSet<String>> {
+        let names: Vec<String> = sqlx::query_scalar("SELECT DISTINCT agent_id FROM local_runs WHERE json_extract(snapshot,'$.state') NOT IN ('completed','failed','cancelled')").fetch_all(&self.local.store.pool).await?;
+
+        Ok(names.into_iter().collect())
+    }
+
+    pub(crate) async fn task_status(
+        &self,
+        state: &Snapshot,
+        tasks: Vec<&QueueTask>,
+    ) -> Result<Vec<serde_json::Value>> {
+        let agents = self.local.agents.list()?;
+        let busy = self.busy_agents().await?;
+        let projects = self.local.projects()?;
+        let mut results = Vec::with_capacity(tasks.len());
+        for task in tasks {
+            let blocker = match pickup_agent(state, task, &agents, &busy) {
+                Err("NOT_PENDING") => None,
+                Err(code) => Some(code),
+                Ok(agent) => {
+                    let project = projects
+                        .iter()
+                        .find(|p| p.requirements.iter().any(|r| r.id == task.requirement_id));
+                    match project {
+                        Some(project) => self.directory_blocker(project, agent),
+                        None => Some("REQUIREMENT_UNAVAILABLE"),
+                    }
+                }
+            };
+            results.push(serde_json::json!({
+                "task_id":task.id, "requirement_id":task.requirement_id,"spec_id":task.spec_id,
+                "title":task.title, "agent_id":task.agent_id, "status":task.status,
+                "execution_state":task.execution_state, "role":task.role,
+                "error":task.error, "blocked_reason":blocker,
+            }));
+        }
+        Ok(results)
+    }
+
+    fn directory_blocker(
+        &self,
+        project: &crate::local::Project,
+        agent: &crate::agents::AgentConfig,
+    ) -> Option<&'static str> {
+        let Some(main) = project
+            .preferred_directory
+            .as_ref()
+            .or(project.directories.first())
+        else {
+            return Some("NO_WORKING_DIRECTORY");
+        };
+        let mut paths = Vec::new();
+        for path in &project.directories {
+            let Ok(canonical) = path.canonicalize() else {
+                return Some("DIRECTORY_UNAVAILABLE");
+            };
+            if !canonical.is_dir() {
+                return Some("DIRECTORY_UNAVAILABLE");
+            }
+            if path == main || agent.permissions != Some(crate::agents::Permissions::ReadOnly) {
+                paths.push(canonical);
+            }
+        }
+        self.local.execution.pickup_blocker(&paths)
+    }
+
     pub async fn task_chat(
         &self,
         id: &str,
@@ -228,74 +371,17 @@ impl Workflow {
             *guard = next.clone();
         }
         let agents = self.local.agents.list()?;
-        let busy:HashSet<String>=sqlx::query_scalar("SELECT DISTINCT agent_id FROM local_runs WHERE json_extract(snapshot,'$.state') NOT IN ('completed','failed','cancelled')").fetch_all(&self.local.store.pool).await?.into_iter().collect();
+        let busy = self.busy_agents().await?;
         for index in 0..next.tasks.len() {
             let t = &next.tasks[index];
             let recovering =
                 t.status == TaskStatus::Running && t.run_id.is_none() && t.request_id.is_some();
-            if !recovering {
-                if t.status != TaskStatus::Todo || t.paused || t.error.is_some() || t.superseded {
-                    continue;
-                }
-                if let Some(spec_id) = &t.spec_id {
-                    if next.tasks.iter().any(|task| {
-                        task.spec_id.as_ref() == Some(spec_id)
-                            && task.superseded
-                            && task.status == TaskStatus::Running
-                    }) {
-                        continue;
-                    }
-                    if !t.manual
-                        && let Some(id) = &t.plan_id
-                        && let Some(spec) = next
-                            .specs
-                            .iter()
-                            .find(|spec| &spec.id == spec_id && spec.phase == Phase::Building)
-                        && spec
-                            .plan
-                            .tasks
-                            .iter()
-                            .take_while(|item| &item.id != id)
-                            .any(|item| {
-                                !next.tasks.iter().any(|task| {
-                                    task.spec_id.as_ref() == Some(spec_id)
-                                        && !task.superseded
-                                        && task.plan_id.as_ref() == Some(&item.id)
-                                        && task.status == TaskStatus::Done
-                                })
-                            })
-                    {
-                        continue;
-                    }
-                }
-                if !t.manual
-                    && (!next.settings.automatic
-                        || t.spec_id
-                            .as_ref()
-                            .is_some_and(|id| next.specs.iter().any(|s| &s.id == id && s.paused)))
-                {
-                    continue;
-                }
-            }
-            let roles = if t.role == Role::Coding {
-                &next.settings.coding_agents
-            } else {
-                &next.settings.review_agents
-            };
             let candidate = if recovering {
                 t.agent_id.clone()
             } else {
-                roles
-                    .iter()
-                    .find(|name| {
-                        agents.iter().any(|a| &a.name == *name && a.enabled)
-                            && !busy.contains(*name)
-                            && !next.tasks.iter().any(|other| {
-                                other.status == TaskStatus::Running
-                                    && other.agent_id.as_ref() == Some(*name)
-                            })
-                    })
-                    .cloned()
+                pickup_agent(&next, t, &agents, &busy)
+                    .ok()
+                    .map(|agent| agent.name.clone())
             };
             let Some(agent) = candidate else {
                 continue;
@@ -444,6 +530,10 @@ impl Workflow {
         let text = read_text(&dir.join(&handoff))?;
         bounded(&text, 12000)?;
         let result: TaskResult = serde_json::from_str(&read_text(&dir.join(result))?)?;
+        Self::validate_result(&result)?;
+        Ok((result, handoff))
+    }
+    fn validate_result(result: &TaskResult) -> Result<()> {
         ensure!(
             matches!(result.outcome.as_str(), "passed" | "failed"),
             "outcome must be passed or failed"
@@ -453,7 +543,59 @@ impl Workflow {
         if let Some(id) = &result.responsible_task_id {
             ensure!(id.len() <= 64, "responsible task ID too long");
         }
-        Ok((result, handoff))
+        Ok(())
+    }
+    pub(crate) async fn submit_report(
+        &self,
+        id: &str,
+        role: Role,
+        agent: &str,
+        run: &str,
+        body: &str,
+        report: TaskResult,
+    ) -> Result<()> {
+        bounded(body, 12000)?;
+        Self::validate_result(&report)?;
+        let state = self.state.lock().await;
+        let task = state
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .context("task not found")?;
+        ensure!(
+            task.role == role
+                && task.status == TaskStatus::Running
+                && !task.paused
+                && task.run_id.as_deref() == Some(run)
+                && task.agent_id.as_deref() == Some(agent),
+            "task attempt is not active"
+        );
+        if let Some(owner) = &report.responsible_task_id {
+            ensure!(
+                role == Role::Review
+                    && report.outcome == "failed"
+                    && task.spec_id.is_some()
+                    && state.tasks.iter().any(|t| t.spec_id == task.spec_id
+                        && t.role == Role::Coding
+                        && !t.superseded
+                        && (&t.id == owner || t.plan_id.as_ref() == Some(owner))),
+                "invalid responsible task"
+            );
+        }
+        let (handoff, result) = Self::artifact_names(task);
+        let dir = self.task_dir(task);
+        let receipt = dir.join(result);
+        if receipt.try_exists()? {
+            let previous: TaskResult = serde_json::from_str(&read_text(&receipt)?)?;
+            ensure!(
+                serde_json::to_value(previous)? == serde_json::to_value(&report)?
+                    && read_text(&dir.join(&handoff))? == body,
+                "a different result is already recorded"
+            );
+            return Ok(());
+        }
+        write_text(&dir.join(handoff), body)?;
+        write_text(&receipt, &serde_json::to_string(&report)?)
     }
     fn task_prompt(
         &self,
@@ -509,7 +651,7 @@ impl Workflow {
             "REVIEW: validate only this acceptance criterion against the requirements and actual implementation. Run checks and record evidence. Do not modify the code. If it fails, analyze which coding task is responsible; use its UUID as responsible_task_id when evidence supports the association. If no task can be associated, return null and describe the required fix. Do not invent a passing result."
         };
         Ok(format!(
-            "REIN TASK RUNTIME\nTASK_ID: {}\nROLE: {:?}\nTITLE: {}\nDESCRIPTION: {}\n{}\n{}\nRead additional repair handoffs before doing any work: {:?}\nOperate inside {} (your shell already starts there; no cd needed). Task runtime owns ordering and status. Do not start other tasks or agents. Do NOT change tasks.md checkboxes; the main Agent will update that document after your validated report is posted to the group. Finish this one task, then STOP. Keep existing unrelated changes. Preserve native approval policy.\n{BROWSER_TEST_GUIDANCE}\nWhen finished, write a Task Handoff Markdown of roughly 100–300 Chinese characters (or equivalent concise prose) to this EXACT path: {}. Include changes/checks, evidence, limitations and next owner.\nAlso write a JSON result to this EXACT path: {} with schema {{\"outcome\":\"passed|failed\",\"summary\":\"what happened\",\"evidence\":\"actual checks and results\",\"responsible_task_id\":null}}. Missing artifacts are NOT success. Never write task statuses or start the next task.\nARTIFACT_OUTPUT_JSON: {}",
+            "REIN TASK RUNTIME\nTASK_ID: {}\nROLE: {:?}\nTITLE: {}\nDESCRIPTION: {}\n{}\n{}\nRead additional repair handoffs before doing any work: {:?}\nOperate inside {} (your shell already starts there; no cd needed). Task runtime owns ordering and status. Do not start other tasks or agents. Do NOT change tasks.md checkboxes; Rein will update that document after your validated report is posted to the group. Finish this one task, then STOP. Keep existing unrelated changes. Preserve native approval policy.\n{BROWSER_TEST_GUIDANCE}\nPrefer the scoped CLI: run rein context --json, then use rein todo result submit (Coding) or rein todo review submit (Review) with --outcome passed|failed --summary TEXT --evidence TEXT --handoff LOCAL_MARKDOWN_FILE and optional --responsible-task ID for failed Spec review. A successful receipt supplies both artifacts; stop after submitting. If the CLI is unavailable, write a Task Handoff Markdown of roughly 100–300 Chinese characters (or equivalent concise prose) to this EXACT path: {}. Include changes/checks, evidence, limitations and next owner.\nAlso write a JSON result to this EXACT path: {} with schema {{\"outcome\":\"passed|failed\",\"summary\":\"what happened\",\"evidence\":\"actual checks and results\",\"responsible_task_id\":null}}. Missing artifacts are NOT success. Never write task statuses or start the next task.\nARTIFACT_OUTPUT_JSON: {}",
             task.id,
             task.role,
             task.title,

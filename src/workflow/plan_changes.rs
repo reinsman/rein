@@ -435,6 +435,16 @@ impl Workflow {
             self.record_execution_plan(spec, draft)?;
             spec.phase = Phase::Building;
             spec.error = None;
+            if let Some(approvals) = &spec.document_approvals {
+                for (document, revision) in approvals {
+                    spec.approvals.push(Approval {
+                        document: document.clone(),
+                        revision: revision.clone(),
+                        source: "plan_apply".into(),
+                        run_id: None,
+                    });
+                }
+            }
             self.record_plan_application(spec)?;
         }
         self.commit(&state).await?;

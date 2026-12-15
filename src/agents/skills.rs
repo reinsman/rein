@@ -2,6 +2,7 @@
 use super::{AgentConfig, AgentType, SkillSource};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -58,6 +59,24 @@ pub fn prepare_source(directory: &Path) -> Result<()> {
         let path = root.join(name);
         if !path.try_exists()? {
             publish(&path, contents.as_bytes())?;
+        } else if name.ends_with("/SKILL.md") && fs::symlink_metadata(&path)?.is_file() {
+            // Upgrade only known bundled versions of each skill.
+            let digest = Sha256::digest(fs::read(&path)?);
+            let digest = format!("{digest:x}");
+            if (name == "rein-spec/SKILL.md"
+                && digest == "d9f6af445a9921b5fb4d205d6178818585ea8582e5468cf63690557d46bbf7e2")
+                || (name == "rein-platform/SKILL.md"
+                    && matches!(
+                        digest.as_str(),
+                        "de974f5e6bd5ad155360b064c7b457f38d2ed58e69d42c3941da09a4921bf79a"
+                            | "3d3b10ce4b28629b0359280f956c16b02fbe97f5d4d5f238c5404ff5310edf92"
+                            | "77ff6cc3e05bbc186341df40c39b0cee19eb7137f71e82cf7c39706841e65a79"
+                            | "7c224e31aa161ce75117a49c114cbefd872a8045bd7226cde95d898c40b1a1e6"
+                            | "86441e9402fa97783fc97cad85f92bcde6adb7bbc4301e9bce75cfa52f83e196"
+                    ))
+            {
+                super::write_file(&path, contents.as_bytes(), true)?;
+            }
         }
     }
     Ok(())

@@ -1,0 +1,866 @@
+//! Typed CLI operations shared by the local client and daemon.
+use crate::{
+    agent_access::{AgentContext, RunRole, requirement_id, visible_spec, visible_task},
+    agents::{memory, skills},
+    workflow::{Role, TaskResult, Workflow},
+};
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Args, Subcommand};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Operation {
+    Agent(AgentOps),
+    Memory(MemoryOps),
+    Chat(ChatOps),
+    Run(RunOps),
+    Spec(SpecOps),
+    Apply {
+        id: String,
+        token: String,
+        stop_running: bool,
+    },
+    UpdateDocument {
+        id: String,
+        name: String,
+        content: String,
+        revision: String,
+    },
+    Todo(TodoOps),
+    Doctor(Option<Diagnostic>),
+}
+
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum AgentOps {
+    /// Update model or reasoning effort. Use "default" to clear an override
+    Update {
+        name: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+    },
+    /// Manage discovered skills
+    #[command(subcommand)]
+    Skill(SkillOps),
+    /// Inspect configured models or change one Agent
+    #[command(subcommand)]
+    Model(ModelOps),
+}
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum SkillOps {
+    /// List discovered skills and their enabled state
+    List { name: String },
+    /// Enable a skill by unique name or manifest path
+    Enable { name: String, skill: String },
+    /// Disable a skill by unique name or manifest path
+    Disable { name: String, skill: String },
+}
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum ModelOps {
+    /// List per-Agent model overrides and provider defaults
+    List { name: Option<String> },
+    /// Set a model override or use default to clear it
+    Set { name: String, model: String },
+}
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum MemoryOps {
+    /// Inspect OpenViking health
+    Status,
+    /// List the synced memory entries
+    List {
+        #[arg(long)]
+        agent: String,
+    },
+    /// Read content and the revision of editable Markdown
+    Read {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        path: String,
+    },
+    /// Create a Markdown memory
+    Save {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        content: String,
+    },
+    /// Replace a Markdown memory using the revision from read
+    Update {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        content: String,
+        #[arg(long)]
+        revision: String,
+    },
+    /// Delete a Markdown memory as the local user
+    Delete {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        path: String,
+    },
+    /// Refresh the local memory snapshot
+    Sync {
+        #[arg(long)]
+        agent: String,
+    },
+}
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum ChatOps {
+    /// List private sessions for an Agent
+    List {
+        #[arg(long)]
+        agent: String,
+    },
+    /// Read a page of private session history
+    Get {
+        session: String,
+        #[arg(long)]
+        agent: String,
+        #[arg(long, default_value = "")]
+        before: String,
+    },
+    /// Read a requirement's group timeline
+    History {
+        #[arg(long)]
+        requirement: Option<String>,
+        #[arg(long)]
+        before: Option<i64>,
+    },
+    /// Post to a requirement or send a private message
+    Send {
+        #[arg(long, conflicts_with = "requirement")]
+        agent: Option<String>,
+        #[arg(long, requires = "agent")]
+        session: Option<String>,
+        #[arg(long)]
+        requirement: Option<String>,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        request_id: String,
+    },
+    /// Address Agents in a requirement group
+    Mention {
+        #[arg(long)]
+        requirement: Option<String>,
+        #[arg(long, required = true)]
+        agent: Vec<String>,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        request_id: String,
+    },
+    /// Start a branch from a private chat run
+    Fork {
+        run: String,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        request_id: String,
+    },
+}
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum RunOps {
+    /// List up to 100 recent runs
+    List {
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Inspect a run and its events
+    Get { id: String },
+    /// Request cancellation of the current attempt
+    Stop {
+        id: String,
+        #[arg(long)]
+        command_id: String,
+    },
+    /// Send guidance to the current attempt
+    Instruct {
+        id: String,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        command_id: String,
+    },
+}
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum SpecOps {
+    /// Confirm the reviewed requirements or design revision
+    Approve {
+        id: String,
+        #[arg(long)]
+        revision: String,
+    },
+    /// Confirm the reviewed tasks revision and start execution
+    Build {
+        id: String,
+        #[arg(long)]
+        revision: String,
+    },
+    /// Pause automatic pickup for this Spec
+    Pause { id: String },
+    /// Resume eligible tasks in this Spec
+    Resume { id: String },
+    /// Submit the active plan for acceptance after coding passes
+    Verify { id: String },
+    /// Close the Spec after all acceptance checks pass
+    Complete { id: String },
+    /// Return an unbuilt Spec to requirements review
+    Reopen { id: String },
+    /// Submit a task from the approved plan
+    #[command(subcommand)]
+    Task(PlanTaskOps),
+}
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum PlanTaskOps {
+    /// Queue a plan item by its checklist ID
+    Submit {
+        id: String,
+        #[arg(long)]
+        item: String,
+    },
+}
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum TodoOps {
+    /// Delete a stopped Todo subject to plan rules
+    Delete { id: String },
+    /// Read the task handoff index
+    Artifacts { id: String },
+    /// Send a live instruction to the active attempt
+    Instruct {
+        id: String,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        command_id: String,
+    },
+    /// Report Coding results from the bound task
+    #[command(subcommand)]
+    Result(Submission),
+    /// Report acceptance results from the bound Review task
+    #[command(subcommand)]
+    Review(Submission),
+}
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum Submission {
+    /// Submit evidence and handoff for the current attempt
+    Submit(Report),
+}
+#[derive(Debug, Serialize, Deserialize, Args)]
+pub struct Report {
+    #[arg(long)]
+    pub outcome: String,
+    #[arg(long)]
+    pub summary: String,
+    #[arg(long)]
+    pub evidence: String,
+    #[arg(long)]
+    pub responsible_task: Option<String>,
+    /// Path to a Markdown handoff, read locally by the CLI
+    #[arg(long)]
+    pub handoff: String,
+}
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum Diagnostic {
+    /// Check configuration, executable and skills
+    Agent { name: String },
+    /// Check the OpenViking connection
+    Memory,
+    /// Explain active and pending tasks in scope
+    Todo {
+        #[arg(long)]
+        requirement: Option<String>,
+    },
+}
+
+impl Operation {
+    pub(crate) fn permission(&self, ctx: &AgentContext) -> Option<&'static str> {
+        use Operation::*;
+        Some(match self {
+            Agent(AgentOps::Update { .. }) => "agent.update",
+            Agent(AgentOps::Skill(SkillOps::List { .. })) => "agent.skill.list",
+            Agent(AgentOps::Skill(SkillOps::Enable { .. })) => "agent.skill.enable",
+            Agent(AgentOps::Skill(SkillOps::Disable { .. })) => "agent.skill.disable",
+            Agent(AgentOps::Model(ModelOps::List { .. })) => "agent.model.list",
+            Agent(AgentOps::Model(ModelOps::Set { .. })) => "agent.model.set",
+            Memory(MemoryOps::Status) => "memory.status",
+            Memory(op) => {
+                let (name, permission) = match op {
+                    MemoryOps::List { agent } => (agent, "memory.list"),
+                    MemoryOps::Read { agent, .. } => (agent, "memory.read"),
+                    MemoryOps::Save { agent, .. } => (agent, "memory.save"),
+                    MemoryOps::Update { agent, .. } => (agent, "memory.update"),
+                    MemoryOps::Sync { agent } => (agent, "memory.sync"),
+                    _ => return None,
+                };
+                if name != &ctx.agent_id {
+                    return None;
+                }
+                permission
+            }
+            Spec(SpecOps::Pause { .. }) => "spec.pause",
+            Spec(SpecOps::Resume { .. }) => "spec.resume",
+            Spec(SpecOps::Verify { .. }) => "spec.verify",
+            Spec(SpecOps::Task(_)) => "spec.task.submit",
+            UpdateDocument { .. } => "spec.document.update",
+            Todo(TodoOps::Result(_)) => "todo.result.submit",
+            Todo(TodoOps::Review(_)) => "todo.review.submit",
+            Todo(TodoOps::Artifacts { .. }) => "todo.artifacts",
+            Todo(TodoOps::Instruct { .. }) => "todo.instruct",
+            Chat(ChatOps::History { .. }) => "chat.history",
+            Chat(ChatOps::Send {
+                agent: None,
+                session: None,
+                ..
+            }) => "chat.send",
+            Chat(ChatOps::Mention { .. }) => "chat.mention",
+            Doctor(Some(Diagnostic::Todo { .. })) => "doctor.todo",
+            Doctor(Some(Diagnostic::Agent { .. })) => "doctor.agent",
+            Doctor(Some(Diagnostic::Memory)) => "doctor.memory",
+            Doctor(None) => "doctor",
+            _ => return None,
+        })
+    }
+}
+
+pub(crate) async fn execute(
+    workflow: &Workflow,
+    ctx: Option<&AgentContext>,
+    op: Operation,
+    view: &crate::output::View,
+) -> Result<Value> {
+    use Operation::*;
+    let local = &workflow.local;
+    match op {
+        Agent(op) => agent_operation(local, op, view.brief).await,
+        Memory(MemoryOps::List { agent }) if view.brief || view.counting() => {
+            let entries = local
+                .openviking_memory(&agent)
+                .await?
+                .context("memory disabled")?;
+            Ok(
+                json!({"entries":entries.into_iter().map(|e|json!({"path":e.path})).collect::<Vec<_>>()}),
+            )
+        }
+        Memory(op) => memory_operation(local, op).await,
+        Spec(op) => spec_operation(workflow, ctx, op).await,
+        Todo(op) => todo_operation(workflow, ctx, op).await,
+        Run(RunOps::List { agent }) => {
+            if view.counting() {
+                let counts=sqlx::query_as(
+                    "SELECT CASE ?1 WHEN 'state' THEN json_extract(snapshot,'$.state')
+                       WHEN 'provider' THEN json_extract(snapshot,'$.provider') WHEN 'agent' THEN agent_id ELSE '' END, COUNT(*)
+                     FROM local_runs WHERE (?2 IS NULL OR agent_id=?2) AND (?3 IS NULL OR json_extract(snapshot,'$.state')=?3) GROUP BY 1")
+                    .bind(view.grouping()).bind(agent).bind(view.filter("state"))
+                    .fetch_all(&local.store.pool).await?;
+                return Ok(view.counts(counts));
+            }
+            let rows:Vec<(i64,String,String,String)>=sqlx::query_as(
+                "SELECT rowid,agent_id,created_at,snapshot FROM local_runs
+                 WHERE (?1 IS NULL OR agent_id=?1) AND (?2 IS NULL OR json_extract(snapshot,'$.state')=?2)
+                 AND rowid<?3 ORDER BY rowid DESC LIMIT ?4")
+                .bind(agent).bind(view.filter("state")).bind(view.before()?).bind(view.fetch_limit())
+                .fetch_all(&local.store.pool).await?;
+            let mut runs = Vec::new();
+            for (position, name, created, snapshot) in rows {
+                let mut run: Value = serde_json::from_str(&snapshot)?;
+                run["_position"] = json!(position);
+                run["agent_id"] = json!(name);
+                run["created_at"] = json!(created);
+                runs.push(run);
+            }
+            Ok(json!({"runs":runs}))
+        }
+        Run(RunOps::Get { id }) if view.brief => {
+            let (snapshot, agent, created): (String, String, String) =
+                sqlx::query_as("SELECT snapshot,agent_id,created_at FROM local_runs WHERE id=?")
+                    .bind(id)
+                    .fetch_optional(&local.store.pool)
+                    .await?
+                    .context("run not found")?;
+            let mut run: Value = serde_json::from_str(&snapshot)?;
+            run["agent_id"] = json!(agent);
+            run["created_at"] = json!(created);
+            Ok(json!({"run":run}))
+        }
+        Run(op) => run_operation(local, op).await,
+        Chat(op) => chat_operation(workflow, ctx, op, view).await,
+        Apply {
+            id,
+            token,
+            stop_running,
+        } => {
+            workflow
+                .apply_plan_changes(&id, &token, stop_running)
+                .await?;
+            Ok(json!({"spec_id":id,"applied":true}))
+        }
+        UpdateDocument {
+            id,
+            name,
+            content,
+            revision,
+        } => {
+            visible_spec(workflow, ctx, &id).await?;
+            let previous = workflow.file(&id, &name).await?;
+            ensure!(
+                workflow.document_digest(&name, &previous)? == revision,
+                "document changed; reload"
+            );
+            workflow
+                .save_file(&id, &name, &content, Some(&previous))
+                .await?;
+            Ok(
+                json!({"spec_id":id,"name":name,"revision":workflow.document_digest(&name,&content)?}),
+            )
+        }
+        Doctor(Some(Diagnostic::Todo { requirement })) => {
+            crate::agent_access::workflow_command(
+                workflow,
+                ctx,
+                crate::Request::TaskStatus {
+                    requirement_id: requirement,
+                },
+                view,
+            )
+            .await
+        }
+        Doctor(Some(Diagnostic::Memory)) => health(local).await,
+        Doctor(Some(Diagnostic::Agent { name })) => agent_health(local, &name),
+        Doctor(None) => {
+            let state = workflow.snapshot().await;
+            let agents = local
+                .agents
+                .list()?
+                .iter()
+                .map(|a| agent_health(local, &a.name))
+                .collect::<Result<Vec<_>>>()?;
+            let projects = local.projects()?;
+            let unavailable: Vec<_> = projects
+                .iter()
+                .filter(|p| p.directories.is_empty() || p.directories.iter().any(|d| !d.is_dir()))
+                .map(|p| &p.id)
+                .collect();
+            Ok(
+                json!({"daemon":"running","agents":agents,"roles":state.settings,"projects_missing_directory":unavailable,"memory":health(local).await?}),
+            )
+        }
+    }
+}
+
+use crate::local::LocalRuntime;
+
+fn agent_health(local: &LocalRuntime, name: &str) -> Result<Value> {
+    let config = local.agents.get(name)?;
+    let status = skills::status(&config, &local.directory);
+    let mut issues = Vec::new();
+    if let Err(e) = config.validate() {
+        issues.push(e.to_string());
+    }
+    if let Some(error) = status.error {
+        issues.push(error);
+    }
+    let executable = config
+        .executable
+        .clone()
+        .unwrap_or_else(|| match config.provider {
+            crate::agents::AgentType::Pi => "pi".into(),
+            crate::agents::AgentType::Codex => "codex".into(),
+        });
+    let found = if executable.is_absolute() {
+        executable.is_file()
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .any(|dir| dir.join(&executable).is_file())
+    };
+    if !found {
+        issues.push("Executable missing from daemon PATH".into());
+    }
+    Ok(
+        json!({"name":name,"enabled":config.enabled,"provider":config.provider,"issues":issues,"rein_spec":status.rein_spec_installed}),
+    )
+}
+
+async fn health(local: &LocalRuntime) -> Result<Value> {
+    Ok(match memory::health(&local.directory).await {
+        Ok(()) => json!({"healthy":true}),
+        Err(e) => json!({"healthy":false,"error":e.to_string()}),
+    })
+}
+
+async fn agent_operation(local: &LocalRuntime, op: AgentOps, brief: bool) -> Result<Value> {
+    match op {
+        AgentOps::Skill(SkillOps::List { name }) => Ok(json!(skills::status(
+            &local.agents.get(&name)?,
+            &local.directory
+        ))),
+        AgentOps::Skill(action) => {
+            let enabled = matches!(action, SkillOps::Enable { .. });
+            let (SkillOps::Enable { name, skill } | SkillOps::Disable { name, skill }) = action
+            else {
+                unreachable!()
+            };
+            let config = local
+                .edit_agent(&name, |config| {
+                    let status = skills::status(config, &local.directory);
+                    let mut entries = status
+                        .entries
+                        .iter()
+                        .filter(|e| e.name == skill || e.path.to_str() == Some(&skill));
+                    let path = &entries.next().context("skill not found")?.path;
+                    ensure!(
+                        entries.next().is_none(),
+                        "ambiguous skill name; use the manifest path"
+                    );
+                    config
+                        .disabled_skills
+                        .retain(|p| p.canonicalize().as_ref().unwrap_or(p) != path);
+                    if !enabled {
+                        config.disabled_skills.push(path.clone());
+                    }
+                    Ok(())
+                })
+                .await?;
+            let status = skills::status(&config, &local.directory);
+            if brief {
+                let entry = status
+                    .entries
+                    .iter()
+                    .find(|e| e.name == skill || e.path.to_str() == Some(&skill));
+                return Ok(
+                    json!({"agent":name,"skill":skill,"enabled":entry.map(|e|e.enabled),"error":status.error}),
+                );
+            }
+            Ok(json!(status))
+        }
+        AgentOps::Model(ModelOps::List { name }) => {
+            let configs = match name {
+                Some(name) => vec![local.agents.get(&name)?],
+                None => local.agents.list()?,
+            };
+            let mut rows = Vec::new();
+            for config in configs {
+                let defaults = local.type_defaults(config.provider).await?;
+                rows.push(json!({"name":config.name,"provider":config.provider,"model":config.model,"effort":config.reasoning_effort,"default_model":defaults.model,"default_effort":defaults.reasoning_effort}));
+            }
+            Ok(json!({"agents":rows}))
+        }
+        op => {
+            let (name, model, effort) = match op {
+                AgentOps::Model(ModelOps::Set { name, model }) => (name, Some(model), None),
+                AgentOps::Update {
+                    name,
+                    model,
+                    effort,
+                } => (name, model, effort),
+                _ => unreachable!(),
+            };
+            ensure!(
+                model.is_some() || effort.is_some(),
+                "provide --model or --effort"
+            );
+            let config = local
+                .edit_agent(&name, |config| {
+                    if let Some(value) = model {
+                        ensure!(
+                            !value.starts_with('-')
+                                && !value.chars().any(char::is_whitespace)
+                                && !value.is_empty()
+                                && value.len() <= 256,
+                            "invalid model"
+                        );
+                        config.model = (value != "default").then_some(value);
+                    }
+                    if let Some(value) = effort {
+                        config.reasoning_effort = (value != "default").then_some(value);
+                    }
+                    Ok(())
+                })
+                .await?;
+            Ok(json!({"name":name,"model":config.model,"effort":config.reasoning_effort}))
+        }
+    }
+}
+
+async fn memory_operation(local: &LocalRuntime, op: MemoryOps) -> Result<Value> {
+    use MemoryOps::*;
+    match op {
+        Status => health(local).await,
+        List { agent } => Ok(
+            json!({"entries":local.openviking_memory(&agent).await?.context("memory disabled")?}),
+        ),
+        Read { agent, path } => {
+            let target = memory::MemoryTarget::relative(path);
+            let view = local.read_agent_memory(&agent, &target).await?;
+            if view.editable {
+                Ok(json!(local.read_agent_memory_file(&agent, &target).await?))
+            } else {
+                Ok(json!(view))
+            }
+        }
+        Sync { agent } => Ok(json!({"memory":local.sync_agent_memory(&agent).await?.memory})),
+        Delete { agent, path } => Ok(json!(
+            local
+                .delete_agent_memory(&agent, &memory::MemoryTarget::relative(path))
+                .await?
+        )),
+        Save {
+            agent,
+            path,
+            content,
+        } => Ok(json!(
+            local.save_markdown(&agent, path, content, None).await?
+        )),
+        Update {
+            agent,
+            path,
+            content,
+            revision,
+        } => Ok(json!(
+            local
+                .save_markdown(&agent, path, content, Some(revision))
+                .await?
+        )),
+    }
+}
+
+async fn spec_operation(
+    workflow: &Workflow,
+    ctx: Option<&AgentContext>,
+    op: SpecOps,
+) -> Result<Value> {
+    use SpecOps::*;
+    let (id, action) = match op {
+        Approve { id, revision } => return workflow.confirm_document(&id, &revision, false).await,
+        Build { id, revision } => return workflow.confirm_document(&id, &revision, true).await,
+        Task(PlanTaskOps::Submit { id, item }) => {
+            visible_spec(workflow, ctx, &id).await?;
+            return Ok(json!({"task":workflow.submit_spec_task(&id,&item).await?}));
+        }
+        Pause { id } => (id, "pause"),
+        Resume { id } => (id, "resume"),
+        Verify { id } => (id, "submit_verification"),
+        Complete { id } => (id, "complete"),
+        Reopen { id } => (id, "reopen"),
+    };
+    visible_spec(workflow, ctx, &id).await?;
+    if action == "reopen" {
+        workflow.reopen_planning(&id).await?;
+    } else {
+        workflow.spec_action(&id, action).await?;
+    }
+    Ok(json!({"spec":visible_spec(workflow,ctx,&id).await?}))
+}
+
+async fn todo_operation(
+    workflow: &Workflow,
+    ctx: Option<&AgentContext>,
+    op: TodoOps,
+) -> Result<Value> {
+    use TodoOps::*;
+    match op {
+        Delete { id } => {
+            workflow.delete_task(&id).await?;
+            Ok(json!({"deleted":id}))
+        }
+        Artifacts { id } => {
+            let task = visible_task(workflow, ctx, &id).await?;
+            Ok(json!({"handoffs":task.handoffs,"result":task.result}))
+        }
+        Instruct {
+            id,
+            text,
+            command_id,
+        } => {
+            let task = visible_task(workflow, ctx, &id).await?;
+            let run = task.run_id.context("task is not running")?;
+            run_operation(
+                &workflow.local,
+                RunOps::Instruct {
+                    id: run,
+                    text,
+                    command_id,
+                },
+            )
+            .await
+        }
+        Result(Submission::Submit(report)) | Review(Submission::Submit(report)) => {
+            let ctx = ctx.context("requires an active task turn")?;
+            let role = match ctx.role {
+                RunRole::Coding => Role::Coding,
+                RunRole::Review => Role::Review,
+                _ => bail!("not an execution role"),
+            };
+            let id = ctx.task_id.as_deref().context("no bound task")?;
+            let result = TaskResult {
+                summary: report.summary,
+                evidence: report.evidence,
+                outcome: report.outcome,
+                responsible_task_id: report.responsible_task,
+            };
+            workflow
+                .submit_report(
+                    id,
+                    role,
+                    &ctx.agent_id,
+                    &ctx.run_id,
+                    &report.handoff,
+                    result,
+                )
+                .await?;
+            Ok(json!({"submitted":true,"task_id":id,"run_id":ctx.run_id}))
+        }
+    }
+}
+
+async fn run_operation(local: &LocalRuntime, op: RunOps) -> Result<Value> {
+    use rein_proto::hub::v1::{self as pb, control_command::Payload};
+    let (id, key, payload) = match op {
+        RunOps::List { .. } => unreachable!("list handled by query path"),
+        RunOps::Get { id } => return Ok(json!(local.get(&id, 0).await?)),
+        RunOps::Stop { id, command_id } => (
+            id,
+            command_id,
+            Payload::Cancel(pb::CancelCommand {
+                reason: "CLI".into(),
+            }),
+        ),
+        RunOps::Instruct {
+            id,
+            text,
+            command_id,
+        } => (
+            id,
+            command_id,
+            Payload::Instruction(pb::InstructionCommand { instruction: text }),
+        ),
+    };
+    let run = local.get(&id, 0).await?.run;
+    local.command(&id, run.attempt_id, key, payload).await
+}
+
+async fn chat_operation(
+    workflow: &Workflow,
+    ctx: Option<&AgentContext>,
+    op: ChatOps,
+    view: &crate::output::View,
+) -> Result<Value> {
+    let local = &workflow.local;
+    let (explicit, recipients, text, request_id) = match op {
+        ChatOps::List { agent } => {
+            return local.session_list(&agent, view).await;
+        }
+        ChatOps::Get {
+            session,
+            agent,
+            before,
+        } => return local.history(&agent, &session, &before).await,
+        ChatOps::History {
+            requirement,
+            before,
+        } => {
+            let id = requirement_id(ctx, requirement.as_deref())?;
+            workflow.requirement(id)?;
+            let before = view.before()?.min(before.unwrap_or(i64::MAX));
+            if view.counting() {
+                let counts=sqlx::query_as(
+                    "SELECT CASE ?1 WHEN 'agent' THEN COALESCE(agent_id,'(none)') WHEN 'kind' THEN kind ELSE '' END, COUNT(*)
+                     FROM group_messages WHERE requirement_id=?2 AND sequence<?3 GROUP BY 1")
+                    .bind(view.grouping()).bind(id).bind(before).fetch_all(&local.store.pool).await?;
+                return Ok(view.counts(counts));
+            }
+            let detailed = !view.brief;
+            let rows=sqlx::query(
+                "SELECT sequence,id,kind,agent_id,created_at,run_id,
+                 CASE WHEN ?1 THEN content ELSE substr(content,1,121) END AS text,
+                 CASE WHEN ?1 THEN parts END AS parts,
+                 (SELECT message_id FROM group_dispatches WHERE request_id=group_messages.id) AS reply_to
+                 FROM group_messages WHERE requirement_id=?2 AND sequence<?3 ORDER BY sequence DESC LIMIT ?4")
+                .bind(detailed).bind(id).bind(before).bind(view.fetch_limit()).fetch_all(&local.store.pool).await?;
+            let mut messages = Vec::new();
+            for row in rows {
+                use sqlx::Row;
+                let run_id: Option<String> = row.get("run_id");
+                let seq: i64 = row.get("sequence");
+                let mut item = json!({"_position":seq,"sequence":seq,"id":row.get::<String,_>("id"),
+                    "kind":row.get::<String,_>("kind"),"agent_id":row.get::<Option<String>,_>("agent_id"),
+                    "content":row.get::<String,_>("text"),"created_at":row.get::<i64,_>("created_at"),
+                    "run_id":run_id,"reply_to":row.get::<Option<String>,_>("reply_to")});
+                if detailed {
+                    if let Some(parts) = row.get::<Option<String>, _>("parts") {
+                        item["parts"] = serde_json::from_str(&parts)?;
+                    }
+                    if ctx.is_none()
+                        && let Some(run) = run_id
+                        && let Ok(mut record) = local.get(&run, 0).await
+                    {
+                        record.prompt.clear();
+                        item["record"] = json!(record);
+                    }
+                }
+                messages.push(item);
+            }
+            return Ok(json!({"requirement_id":id,"messages":messages}));
+        }
+        ChatOps::Fork {
+            run,
+            text,
+            request_id,
+        } => {
+            let (fork, run) = local.submit_chat_fork(&run, text, request_id).await?;
+            return Ok(json!({"fork":fork,"run":run}));
+        }
+        ChatOps::Send {
+            agent: Some(agent),
+            session,
+            text,
+            request_id,
+            ..
+        } => return Ok(json!({"run":local.start(agent,session,text,request_id).await?})),
+        ChatOps::Send {
+            requirement,
+            text,
+            request_id,
+            ..
+        } => (requirement, vec![], text, request_id),
+        ChatOps::Mention {
+            requirement,
+            agent,
+            text,
+            request_id,
+        } => (requirement, agent, text, request_id),
+    };
+    let id = requirement_id(ctx, explicit.as_deref())?;
+    let sender = ctx.map(|c| c.agent_id.as_str());
+    let key = if let Some(ctx) = ctx {
+        ensure!(
+            !recipients.contains(&ctx.agent_id),
+            "cannot mention yourself"
+        );
+        let source = ctx.source_message_id.as_deref().unwrap_or(&ctx.run_id);
+        use sha2::{Digest, Sha256};
+        let hash = Sha256::digest(serde_json::to_vec(&(
+            id,
+            source,
+            &ctx.agent_id,
+            &request_id,
+        ))?);
+        Uuid::from_slice(&hash[..16])?.to_string()
+    } else {
+        Uuid::parse_str(&request_id)?.to_string()
+    };
+    workflow
+        .send_group_message(id, sender, recipients, text, key)
+        .await
+}

@@ -81,44 +81,44 @@ impl Workflow {
             state.specs[index].error = None;
         }
         let completed = run.is_some_and(|run| run.state == "completed");
-        if completed {
-            if state.specs[index].document_run_id.as_deref() != run.map(|run| run.run_id.as_str()) {
-                let message = prompt
-                    .and_then(|prompt| prompt.rsplit_once(spec_chat::USER_MESSAGE))
-                    .and_then(|(_, message)| {
-                        serde_json::from_str::<serde_json::Value>(message).ok()
-                    });
-                if let Some(message) = message
-                    && let Some(name) = message["keep_document"].as_str()
+        if completed
+            && state.specs[index].document_run_id.as_deref() != run.map(|run| run.run_id.as_str())
+        {
+            let message = prompt
+                .and_then(|prompt| prompt.rsplit_once(spec_chat::USER_MESSAGE))
+                .and_then(|(_, message)| serde_json::from_str::<serde_json::Value>(message).ok());
+            if let Some(message) = message
+                && let Some(name) = message["keep_document"].as_str()
+            {
+                let content = read_text(&self.spec_dir(&spec).join(name))?;
+                if message["keep_revision"].as_str()
+                    != Some(markdown::artifact_revision(name, &content).as_str())
                 {
-                    let content = read_text(&self.spec_dir(&spec).join(name))?;
-                    if message["keep_revision"].as_str()
-                        != Some(markdown::artifact_revision(name, &content).as_str())
-                    {
-                        state.specs[index].error = Some(format!(
-                            "{name} 未按保留要求保持原样，请让主 Agent 修正后继续。"
-                        ));
-                        return Ok(false);
-                    }
-                }
-                if state.specs[index].document_revision.is_some() {
-                    state.specs[index].document_revision = Some(self.document_revision(&spec)?);
-                }
-            }
-            if let Err(error) = self.sync_document_approvals(&mut state.specs[index]) {
-                state.specs[index].error = Some(format!(".spec-state.json: {error:#}"));
-                return Ok(false);
-            }
-            state.specs[index].document_run_id = run.map(|run| run.run_id.clone());
-            if !matches!(
-                spec.phase,
-                Phase::Requirements | Phase::Design | Phase::Tasks
-            ) {
-                if let Err(error) = self.sync_spec_state(state, &spec.id) {
-                    state.specs[index].error = Some(format!(".spec-state.json: {error:#}"));
+                    state.specs[index].error = Some(format!(
+                        "{name} 未按保留要求保持原样，请让主 Agent 修正后继续。"
+                    ));
                     return Ok(false);
                 }
             }
+            if state.specs[index].document_revision.is_some() {
+                state.specs[index].document_revision = Some(self.document_revision(&spec)?);
+            }
+        }
+        let turn = run
+            .zip(prompt)
+            .filter(|(run, _)| {
+                completed && spec.document_run_id.as_deref() != Some(run.run_id.as_str())
+            })
+            .map(|(run, prompt)| (prompt, run.run_id.as_str()));
+        if let Some((_, run_id)) = turn {
+            let previous = state.specs[index].clone();
+            if let Err(error) = self.sync_spec_state(state, &spec.id, turn) {
+                state.specs[index] = previous;
+                state.specs[index].document_run_id = Some(run_id.into());
+                state.specs[index].error = Some(format!(".spec-state.json: {error:#}"));
+                return Ok(false);
+            }
+            state.specs[index].document_run_id = Some(run_id.into());
         }
         if matches!(
             spec.phase,
@@ -140,8 +140,8 @@ impl Workflow {
             if run.is_some_and(|run| run.session_id == spec.session_id) {
                 state.specs[index].clear_chat_execution_error();
             }
-            if run.is_none_or(|run| run.state == "completed") {
-                if let Err(error) = self.sync_spec_state(state, &spec.id) {
+            if turn.is_none() && run.is_none_or(|run| run.state == "completed") {
+                if let Err(error) = self.sync_spec_state(state, &spec.id, None) {
                     state.specs[index].error = Some(format!(".spec-state.json: {error:#}"));
                     return Ok(false);
                 }

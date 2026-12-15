@@ -87,7 +87,7 @@ test('system settings edit shared native config and keep orchestration separate'
       animations: 'disabled',
     })
   }
-  await page.getByRole('button', { name: 'Agents 编排', exact: true }).click()
+  await page.getByRole('button', { name: 'Agent 角色', exact: true }).click()
   await expect(page.getByLabel('主 Agent', { exact: true })).toBeVisible()
   await expect(page.getByText('默认终端', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: '关闭配置', exact: true }).click()

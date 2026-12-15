@@ -47,7 +47,7 @@ pub struct LocalRuntime {
     pub agents: AgentFiles,
     pub store: LocalStore,
     pub directory: PathBuf,
-    execution: ExecutionManager,
+    pub(crate) execution: ExecutionManager,
     active: Arc<Mutex<HashMap<String, Active>>>,
     operations: Arc<Mutex<()>>,
     memory_operations: Arc<Mutex<()>>,
@@ -105,6 +105,7 @@ pub(crate) struct RunContext {
     pub memory_prompt: Option<String>,
     pub chat_context: Option<ChatContext>,
     pub group_requirement_id: Option<String>,
+    pub agent_message: bool,
     pub user_chat: bool,
     pub source_message_id: Option<String>,
     pub requirement_id: Option<String>,
@@ -314,6 +315,18 @@ impl LocalRuntime {
         }
         self.agents.set_enabled(name, enabled)
     }
+    pub(crate) async fn edit_agent(
+        &self,
+        name: &str,
+        patch: impl FnOnce(&mut AgentConfig) -> Result<()>,
+    ) -> Result<AgentConfig> {
+        let _guard = self.operations.lock().await;
+        self.ensure_idle(name).await?;
+        let mut config = self.agents.get(name)?;
+        patch(&mut config)?;
+        self.agents.update(name, config)
+    }
+
     pub async fn update_agent(&self, name: &str, config: AgentConfig) -> Result<AgentConfig> {
         let _guard = self.operations.lock().await;
         self.ensure_idle(name).await?;
@@ -382,9 +395,10 @@ impl LocalRuntime {
         &self,
         name: &str,
         query: &str,
+        limit: usize,
     ) -> Result<memory::MemoryMatches> {
         let path = self.openviking_path(name)?;
-        let result = memory::recall(&self.directory, &path, query).await?;
+        let result = memory::recall(&self.directory, &path, query, limit).await?;
         ensure!(
             self.openviking_path(name)? == path,
             "记忆路径已更新，请重试"
@@ -420,17 +434,43 @@ impl LocalRuntime {
         Ok(result)
     }
 
+    pub(crate) async fn save_markdown(
+        &self,
+        name: &str,
+        path: String,
+        content: String,
+        revision: Option<String>,
+    ) -> Result<memory::FileChange> {
+        let base = self.openviking_path(name)?;
+        let edit = memory::FileEdit::from_relative(
+            &self.directory,
+            &base,
+            path,
+            content,
+            revision.as_deref(),
+        )
+        .await?;
+        self.write_markdown(name, edit, revision.is_none()).await
+    }
     pub(crate) async fn write_agent_memory(
         &self,
         name: &str,
         edit: memory::FileEdit,
+    ) -> Result<memory::FileChange> {
+        self.write_markdown(name, edit, false).await
+    }
+    async fn write_markdown(
+        &self,
+        name: &str,
+        edit: memory::FileEdit,
+        create: bool,
     ) -> Result<memory::FileChange> {
         let _memory_guard = self
             .memory_operations
             .try_lock()
             .context("正在同步或更新记忆，请稍后重试")?;
         let path = self.openviking_path(name)?;
-        let mut change = memory::write(&self.directory, &path, &edit).await?;
+        let mut change = memory::write(&self.directory, &path, &edit, create).await?;
         if change.content.is_some() {
             self.update_memory_file_snapshot(name, &path, &mut change)
                 .await;
@@ -859,7 +899,10 @@ impl LocalRuntime {
         let is_system_agent = system_agent.as_ref() == Some(&agent_id);
         let role = if context.user_chat && is_system_agent && !is_fork {
             RunRole::System
-        } else if context.group_requirement_id.is_some() && is_system_agent {
+        } else if context.group_requirement_id.is_some()
+            && is_system_agent
+            && !context.agent_message
+        {
             RunRole::GroupCoordinator
         } else {
             context.role
@@ -1310,6 +1353,49 @@ impl LocalRuntime {
         .await?;
         Ok(terminal(&state) && self.ensure_idle(&agent).await.is_ok())
     }
+    pub(crate) async fn session_list(
+        &self,
+        agent: &str,
+        view: &crate::output::View,
+    ) -> Result<Value> {
+        const SCOPE:&str="FROM local_runs r LEFT JOIN local_sessions s ON s.id=r.session_id
+             WHERE r.agent_id=?1 AND (s.chat_context IS NULL OR json_extract(s.chat_context,'$.spec_id') IS NOT NULL)
+             AND NOT EXISTS (SELECT 1 FROM group_agent_sessions g WHERE g.session_id=r.session_id)
+             AND NOT EXISTS (SELECT 1 FROM local_chat_forks WHERE id=r.session_id)";
+        if view.counting() {
+            let total: i64 =
+                sqlx::query_scalar(&format!("SELECT COUNT(DISTINCT r.session_id) {SCOPE}"))
+                    .bind(agent)
+                    .fetch_one(&self.store.pool)
+                    .await?;
+            return Ok(json!({"total":total}));
+        }
+        let rows = sqlx::query(&format!(
+            "SELECT r.rowid AS position,r.session_id,r.created_at,
+                CASE WHEN ?2 THEN r.prompt ELSE substr(r.prompt,1,121) END AS prompt,
+                CASE WHEN ?2 THEN s.chat_context END AS context,
+                json_extract(s.instructions,'$.project_id') IS NOT NULL AS project_session
+             {SCOPE} GROUP BY r.session_id HAVING r.rowid=MIN(r.rowid) AND MIN(r.rowid)<?3
+             ORDER BY MIN(r.rowid) DESC LIMIT ?4"
+        ))
+        .bind(agent)
+        .bind(!view.brief)
+        .bind(view.before()?)
+        .bind(view.fetch_limit())
+        .fetch_all(&self.store.pool)
+        .await?;
+        let mut sessions = Vec::new();
+        for row in rows {
+            let context = row
+                .get::<Option<String>, _>("context")
+                .map(|s| serde_json::from_str::<ChatContext>(&s))
+                .transpose()?;
+            sessions.push(json!({"_position":row.get::<i64,_>("position"),"id":row.get::<String,_>("session_id"),
+                "agent_id":agent,"created_at":row.get::<String,_>("created_at"),"context":context,
+                "prompt":row.get::<String,_>("prompt"),"project_session":row.get::<bool,_>("project_session")}));
+        }
+        Ok(json!({"sessions":sessions}))
+    }
     pub async fn history(&self, agent: &str, session: &str, before: &str) -> Result<Value> {
         self.chat_history(agent, session, before, None).await
     }
@@ -1608,6 +1694,19 @@ impl LocalRuntime {
                     && ids.insert(&requirement.id),
                 "invalid or duplicate requirement"
             );
+            if current.is_none_or(|p| {
+                !p.requirements
+                    .iter()
+                    .any(|r| r.id == requirement.id && r.title == requirement.title)
+            }) {
+                ensure!(
+                    !project
+                        .requirements
+                        .iter()
+                        .any(|r| r.id != requirement.id && r.title == requirement.title),
+                    "requirement title already exists in this project"
+                );
+            }
             if current.is_none_or(|p| !p.requirements.iter().any(|r| r.id == requirement.id)) {
                 ensure!(
                     !projects

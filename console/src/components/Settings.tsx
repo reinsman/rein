@@ -28,7 +28,7 @@ const categories = [
     icon: 'flow',
     description: '管理 Codex 和 Pi 的类型默认值与共享原生配置。',
   },
-  { name: 'Agents 编排', icon: 'computer', description: '分配执行角色并设置任务调度。' },
+  { name: 'Agent 角色', icon: 'computer', description: '分配 Agent 角色并设置 Todo 自动领取。' },
   memoryCategory,
   { name: '通知', icon: 'notify', description: '选择希望收到提醒的任务事件。' },
   { name: '数据与隐私', icon: 'shield', description: '管理本机记录与 Agent 记忆。' },

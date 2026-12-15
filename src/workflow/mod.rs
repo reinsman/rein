@@ -59,7 +59,7 @@ pub enum Phase {
     ReadyComplete,
     Complete,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum SpecKind {
     #[default]
@@ -89,6 +89,14 @@ pub struct Plan {
     pub tasks: Vec<PlanTask>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Approval {
+    pub document: String,
+    pub revision: String,
+    pub source: String,
+    pub run_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Spec {
     pub id: String,
     pub project_id: String,
@@ -112,6 +120,8 @@ pub struct Spec {
     pub document_approvals: Option<HashMap<String, String>>,
     #[serde(default)]
     pub document_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approvals: Vec<Approval>,
     pub error: Option<String>,
 }
 impl Spec {
@@ -515,6 +525,7 @@ impl Workflow {
             execution_revision: None,
             document_approvals: Some(HashMap::new()),
             document_run_id: None,
+            approvals: vec![],
             error: None,
         };
         self.edit(|state| {
@@ -614,7 +625,12 @@ impl Workflow {
             .cloned();
         let Some(mut spec) = spec else { return false };
         // Planning approvals can be published before the Agent finishes drafting the next document.
-        let _ = self.sync_document_approvals(&mut spec);
+        if let Ok(chat_sessions::SpecChatHead::Run { run, prompt }) =
+            self.latest_spec_chat(&spec).await
+            && !crate::local::terminal(&run.state)
+        {
+            let _ = self.record_turn_approval(&mut spec, &prompt, &run.run_id);
+        }
         spec.document_approvals
             .as_ref()
             .and_then(|approvals| approvals.get(name))
@@ -955,7 +971,14 @@ impl Workflow {
                 .find(|t| t.id == id)
                 .context("task not found")?;
             match action {
-                "start" => {
+                "start" | "retry" => {
+                    if action == "retry" {
+                        ensure!(
+                            t.status == TaskStatus::Todo
+                                && (t.error.is_some() || t.attempt > 0 && t.paused),
+                            "task is not awaiting retry"
+                        );
+                    }
                     ensure!(!t.superseded, "task was superseded by a newer Spec plan");
                     ensure!(t.status != TaskStatus::Done, "task already completed");
                     t.paused = false;
@@ -966,7 +989,13 @@ impl Workflow {
                     t.paused = true;
                     t.manual = false;
                 }
-                "save" => {
+                "save" | "update" => {
+                    if action == "update" {
+                        ensure!(
+                            !t.superseded && t.status == TaskStatus::Todo && t.spec_id.is_none(),
+                            "edit only pending standalone tasks; revise Spec tasks through the plan"
+                        );
+                    }
                     ensure!(t.status != TaskStatus::Running, "task is executing");
                     if let Some(text) = description {
                         ensure!(text.len() <= 12000, "description too long");

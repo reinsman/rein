@@ -86,20 +86,22 @@ impl Harness {
         }
     }
     fn set_spec_phase(&self, id: &str, phase: &str) {
-        let state = self.workflow();
-        let spec = state["specs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|spec| spec["id"] == id)
-            .unwrap();
-        let path = self
-            .0
-            .path()
-            .join("specs")
-            .join(spec["directory"].as_str().unwrap())
-            .join(".spec-state.json");
-        std::fs::write(path, serde_json::to_vec(&json!({"phase":phase,"decisions":[],"blocking":null,"context":{"template":spec["kind"]}})).unwrap()).unwrap();
+        let (action, name) = match phase {
+            "design" => ("approve", "requirements.md"),
+            "tasks" => ("approve", "design.md"),
+            "building" => ("build", "tasks.md"),
+            _ => panic!("unexpected test phase"),
+        };
+        let doc: Value =
+            serde_json::from_str(&self.ok(&["spec", "document", "get", id, name, "--json"]))
+                .unwrap();
+        self.ok(&[
+            "spec",
+            action,
+            id,
+            "--revision",
+            doc["revision"].as_str().unwrap(),
+        ]);
         self.wait_workflow(|state| {
             state["specs"]
                 .as_array()
@@ -295,7 +297,7 @@ fn planned_spec(h: &Harness) -> (String, std::path::PathBuf) {
             "requirements.md",
             "# Requirements\n\n## Acceptance Criteria\n- AC-01: First behaviour passes\n- AC-02: Second behaviour passes\n",
         ),
-        ("design.md", "# Design\nTechnical constraints".into()),
+        ("design.md", "# Design\nTechnical constraints"),
         (
             "tasks.md",
             "- [ ] T-01 First coding task\n  Implement behaviour one\n  Acceptance: AC-01\n- [ ] T-02 Second coding task\n  Implement behaviour two\n  Acceptance: AC-02\n",
@@ -490,7 +492,17 @@ fn native_chat_forks_resume_at_the_anchor_for_both_providers() {
         let new_run = &created["run"];
         assert_ne!(id, session);
         assert_eq!(created["fork"]["title"], "first fork prompt");
-        let retry = h.api("POST", &submit, prompt);
+        let retry: Value = serde_json::from_str(&h.ok(&[
+            "chat",
+            "fork",
+            source,
+            "--text",
+            "first fork prompt",
+            "--request-id",
+            prompt["request_id"].as_str().unwrap(),
+            "--json",
+        ]))
+        .unwrap();
         assert_eq!(retry["fork"]["id"], id);
         assert_eq!(retry["run"]["run_id"], new_run["run_id"]);
         let completed = h.wait(new_run, &["completed"]);
@@ -673,6 +685,10 @@ fn a_task_waits_when_its_extra_directory_overlaps_an_active_workspace() {
         json!({"action":"start"}),
     );
     assert!(h.workflow()["tasks"][0]["run_id"].is_null());
+    let explanation: Value =
+        serde_json::from_str(&h.ok(&["todo", "explain", task["id"].as_str().unwrap(), "--json"]))
+            .unwrap();
+    assert_eq!(explanation["blocked_reason"], "DIRECTORY_BUSY");
     assert_eq!(h.control(&active, "cancel", json!({})).0, 200);
     h.wait(&active, &["cancelled"]);
     let done = h.wait_workflow(|state| state["tasks"][0]["status"] == "done");
@@ -1552,7 +1568,7 @@ fn spec_json_migration_preserves_files_and_rejects_invalid_state_without_dispatc
 }
 
 #[test]
-fn markdown_tasks_submit_idempotently_report_interactions_and_sync_through_main_agent() {
+fn markdown_tasks_submit_idempotently_and_sync_without_agent_runs() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
     for (provider, name) in [("pi", "planner"), ("codex", "coder"), ("pi", "reviewer")] {
@@ -1593,7 +1609,7 @@ fn markdown_tasks_submit_idempotently_report_interactions_and_sync_through_main_
     });
     std::fs::write(directory.join("tasks.md"), approved_tasks).unwrap();
     std::fs::write(directory.join("require-approval"), "").unwrap();
-    std::fs::write(directory.join("skip-document-update-once"), "").unwrap();
+
     h.api(
         "POST",
         &format!("/api/tasks/{task_id}/action"),
@@ -1637,33 +1653,10 @@ fn markdown_tasks_submit_idempotently_report_interactions_and_sync_through_main_
             .contains("[x]")
     );
     h.api("POST", &format!("/api/runs/{run_id}/reply"), json!({"attempt_id":record["run"]["attempt_id"],"interaction_id":interaction["event"]["interaction_id"],"command_id":Uuid::new_v4(),"response":{"decision":"accept"}}));
-    let failed =
-        h.wait_workflow(|state| {
-            state["messages"].as_array().unwrap().iter().any(|message| {
-                message["kind"] == "completed" && message["update_error"].is_string()
-            })
-        });
-    let finished = failed["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|message| message["kind"] == "completed")
-        .unwrap();
-    assert_eq!(finished["agent_id"], "coder");
-    h.api(
-        "POST",
-        &format!(
-            "/api/task-messages/{}/retry",
-            finished["id"].as_str().unwrap()
-        ),
-        Value::Null,
-    );
     h.wait_workflow(|state| {
-        state["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|message| message["id"] == finished["id"] && message["update_done"] == true)
+        state["messages"].as_array().unwrap().iter().any(|m| {
+            m["kind"] == "completed" && m["agent_id"] == "coder" && m["update_done"] == true
+        })
     });
     let tasks = std::fs::read_to_string(directory.join("tasks.md")).unwrap();
     assert!(tasks.contains("- [x] T-02"));
@@ -1707,9 +1700,11 @@ fn markdown_tasks_submit_idempotently_report_interactions_and_sync_through_main_
             .any(|message| message["kind"] == "completed" && message["agent_id"] == "reviewer")
     );
     assert!(
-        messages.iter().any(
-            |message| message["kind"] == "document_updated" && message["agent_id"] == "planner"
-        )
+        messages
+            .iter()
+            .any(|message| message["kind"] == "document_updated"
+                && message["agent_id"] == "rein-system"
+                && message["run_id"].is_null())
     );
     let keys: std::collections::HashSet<_> = messages
         .iter()
@@ -1993,6 +1988,11 @@ fn applying_a_spec_revision_preserves_runs_and_reconciles_pending_tasks() {
         json!({"content":draft,"previous":initial}),
     );
     let preview = h.api("GET", &changes, Value::Null);
+    let diff: Value =
+        serde_json::from_str(&h.ok(&["spec", "plan", "diff", &id, "--json"])).unwrap();
+    assert_eq!(diff["changes"], preview);
+    let plan: Value = serde_json::from_str(&h.ok(&["spec", "plan", "get", &id, "--json"])).unwrap();
+    assert_eq!(plan["plan"], snapshot["specs"][0]["plan"]);
     assert_eq!(preview["running"], json!(["First coding task"]));
     assert_eq!(preview["tasks"].as_array().unwrap().len(), 4);
     assert_eq!(h.workflow()["tasks"][0]["title"], "First coding task");
@@ -2008,11 +2008,27 @@ fn applying_a_spec_revision_preserves_runs_and_reconciles_pending_tasks() {
         400
     );
     let preview = h.api("GET", &changes, Value::Null);
-    let applied = h.api(
-        "POST",
-        &changes,
-        json!({"token":preview["token"],"stop_running":false}),
+    assert!(
+        !h.run(&[
+            "spec",
+            "plan",
+            "apply",
+            &id,
+            "--token",
+            diff["changes"]["token"].as_str().unwrap()
+        ])
+        .status
+        .success()
     );
+    h.ok(&[
+        "spec",
+        "plan",
+        "apply",
+        &id,
+        "--token",
+        preview["token"].as_str().unwrap(),
+    ]);
+    let applied = h.workflow();
     let applied_tasks = applied["tasks"].as_array().unwrap();
     assert_eq!(applied_tasks[0]["id"], first);
     assert_eq!(applied_tasks[0]["status"], "running");
@@ -2368,11 +2384,7 @@ fn workflow_missing_handoff_manual_retry_pause_and_restart_do_not_skip_work() {
     assert_eq!(state["tasks"][0]["paused"], true);
     let task = state["tasks"][0]["id"].as_str().unwrap();
     std::fs::write(directory.join("hold-running"), "").unwrap();
-    h.api(
-        "POST",
-        &format!("/api/tasks/{task}/action"),
-        json!({"action":"start"}),
-    );
+    h.ok(&["todo", "retry", task, "--json"]);
     h.wait_workflow(|s| s["tasks"][0]["run_id"].is_string());
     h.api(
         "POST",
@@ -2496,8 +2508,8 @@ fn local_cli_lifecycle_files_and_console_are_real() {
     let help = h.ok(&["--help"]);
     assert!(help.contains("agent") && help.contains("daemon"));
     for old in [
-        "register", "native", "login", "run", "runs", "sessions", "a2a", "up", "down", "ls",
-        "agents",
+        "register", "native", "login", "workflow", "task", "runs", "sessions", "a2a", "up", "down",
+        "ls", "agents",
     ] {
         assert!(
             !h.run(&[old]).status.success(),
@@ -2516,7 +2528,7 @@ fn local_cli_lifecycle_files_and_console_are_real() {
     assert_eq!(h.http("GET", "/", Value::Null).0, 200);
     assert_eq!(h.raw(b"invalid\n")["type"], "error");
     assert_eq!(
-        h.raw(&[vec![b'x'; 65537], vec![b'\n']].concat())["type"],
+        h.raw(&[vec![b'x'; 1024 * 1024 + 1], vec![b'\n']].concat())["type"],
         "error"
     );
     let api_agent = h.api(
@@ -2788,7 +2800,13 @@ fn cancellation_shutdown_and_protocol_errors_clean_up_children() {
             h.control(&run, "cancel", json!({"attempt_id":"stale"})).0,
             400
         );
-        assert_eq!(h.control(&run, "cancel", json!({})).0, 200);
+        h.ok(&[
+            "run",
+            "stop",
+            run["run_id"].as_str().unwrap(),
+            "--command-id",
+            &Uuid::new_v4().to_string(),
+        ]);
         let record = h.wait(&run, &["cancelled", "failed"]);
         assert_eq!(record["run"]["state"], "cancelled");
         assert_eq!(record["run"]["cancel_requested"], true);
@@ -2952,10 +2970,18 @@ fn console_state_sse_sends_snapshots_changes_and_recovers_agent_file_errors() {
         let (name, workflow) = next_event(&mut response, &mut buffer).await;
         assert_eq!(name, "workflow");
         assert!(workflow["tasks"].as_array().unwrap().is_empty());
+        let (name, projects) = next_event(&mut response, &mut buffer).await;
+        assert_eq!(name,"projects");
+        assert_eq!(projects["projects"],json!([]));
         assert!(tokio::time::timeout(
             Duration::from_millis(1200),
             next_event(&mut response, &mut buffer),
         ).await.is_err(), "unchanged snapshots must not be resent");
+
+        h.ok(&["project","create","--name","Live"]);
+        let (name, projects) = next_event(&mut response, &mut buffer).await;
+        assert_eq!(name, "projects");
+        assert_eq!(projects["projects"][0]["name"],"Live");
 
         client.post(format!("{url}/api/agents/helper/availability"))
             .json(&json!({"enabled": false})).send().await.unwrap().error_for_status().unwrap();
@@ -3360,16 +3386,10 @@ fn spec_next_phase_status_requires_review_ready_documents_even_when_automatic_ex
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
     let (id, directory) = planned_spec(&h);
-    assert!(
-        h.workflow()["ready_spec_ids"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(h.workflow()["ready_spec_ids"], json!([id]));
     let path = directory.join(".spec-state.json");
     let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    state["blocking"] = json!("User review of tasks.md");
-    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(state["blocking"], "User review of tasks.md");
     h.api(
         "POST",
         &format!("/api/specs/{id}/action"),
@@ -3532,6 +3552,19 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
             3
         );
         assert_eq!(system["agent"]["enabled"], true);
+        assert_eq!(system["diagnostics"]["name"], "target");
+        assert!(
+            system["all_agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item.get("prepare").is_none() && item.get("executable").is_none())
+        );
+        for key in ["private", "runs"] {
+            assert_eq!(system[key]["error"]["code"], "ACCESS_DENIED");
+        }
+        assert_eq!(system["directory"]["error"]["code"], "ACCESS_DENIED");
+        assert_eq!(system["created"]["project"]["name"], "CLI project");
         assert_eq!(system["settings"]["coding_agents"], json!(["coordinator"]));
 
         let message = h.group_post(requirement, "fixture-platform-queue", Some("coordinator"));
@@ -3562,11 +3595,32 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
         assert_eq!(group["specs"]["specs"][0]["id"], own_spec);
         assert_eq!(group["spec"]["spec"]["phase"], "requirements");
         assert_eq!(group["other_spec"]["error"]["code"], "NOT_FOUND");
+        assert_eq!(group["other_doc"]["error"]["code"], "NOT_FOUND");
+        assert_eq!(group["other_edit"]["error"]["code"], "ACCESS_DENIED");
+        assert_eq!(group["edit"]["requirement"]["description"], "Revised");
         assert_eq!(group["first"], group["retry"]);
         assert_eq!(group["first"]["task"]["requirement_id"], json!(requirement));
         assert_eq!(group["conflict"]["error"]["code"], "REQUEST_CONFLICT");
         assert_eq!(group["other_scope"]["error"]["code"], "ACCESS_DENIED");
+        assert_eq!(group["count"], json!({"total":2,"groups":{"todo":2}}));
+        assert_eq!(group["full_specs"]["specs"].as_array().unwrap().len(), 1);
+        assert!(group["full_specs"]["specs"][0].get("directory").is_none());
         assert_eq!(group["system"]["error"]["code"], "ACCESS_DENIED");
+        for key in ["approval", "other_history"] {
+            assert_eq!(group[key]["error"]["code"], "ACCESS_DENIED");
+        }
+        let posted = &group["group_post"]["message_id"];
+        assert!(posted.is_string());
+        assert!(
+            group["group_history"]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["id"] == *posted
+                    && m["kind"] == "assistant"
+                    && m["agent_id"] == "coordinator"
+                    && m.get("record").is_none())
+        );
         assert_eq!(h.workflow()["tasks"].as_array().unwrap().len(), 2);
         let task = group["first"]["task"]["id"].as_str().unwrap();
         h.api(
@@ -3599,13 +3653,650 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
         assert_eq!(worker["own_tasks"]["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(worker["system"]["error"]["code"], "ACCESS_DENIED");
         assert_eq!(worker["new_task"]["error"]["code"], "ACCESS_DENIED");
+        assert_eq!(worker["edit"]["error"]["code"], "ACCESS_DENIED");
+        assert_eq!(worker["project_write"]["error"]["code"], "ACCESS_DENIED");
         assert_eq!(worker["owner_socket"]["error"]["code"], "COMMAND_FAILED");
         assert_eq!(worker["http_denied"], true);
         assert_eq!(worker["config_denied"], true);
         assert_eq!(worker["database_denied"], true);
         let target: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "target"])).unwrap();
         assert_eq!(target["enabled"], true);
-        let actual: Value = serde_json::from_str(&h.ok(&["task", "get", task, "--json"])).unwrap();
+        let actual: Value = serde_json::from_str(&h.ok(&["todo", "get", task, "--json"])).unwrap();
         assert_eq!(actual["task"]["result"]["outcome"], "passed");
+        let file = actual["task"]["handoffs"][0]["file"].as_str().unwrap();
+        let handoff: Value =
+            serde_json::from_str(&h.ok(&["todo", "handoff", task, file, "--json"])).unwrap();
+        assert!(!handoff["content"].as_str().unwrap().is_empty());
     }
+}
+
+#[test]
+fn cli_project_requirement_spec_and_todo_share_console_state() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let cli = |args: &[&str]| -> Value { serde_json::from_str(&h.ok(args)).unwrap() };
+    let work = tempfile::tempdir().unwrap();
+    let project = cli(&[
+        "project",
+        "create",
+        "--name",
+        "Shop",
+        "--directory",
+        work.path().to_str().unwrap(),
+    ]);
+    let pid = project["project"]["id"].as_str().unwrap();
+    let requirement = cli(&[
+        "requirement",
+        "create",
+        "--project",
+        pid,
+        "--title",
+        "Refund",
+    ]);
+    let rid = requirement["requirement"]["id"].as_str().unwrap();
+    assert!(
+        !h.run(&[
+            "requirement",
+            "create",
+            "--project",
+            pid,
+            "--title",
+            "Refund"
+        ])
+        .status
+        .success()
+    );
+    cli(&["requirement", "update", rid, "--description", "revised"]);
+    let updated = cli(&["project", "update", pid, "--name", "Payment", "--full"]);
+    assert_eq!(
+        updated["project"]["requirements"][0]["description"],
+        "revised"
+    );
+    let spec = cli(&[
+        "spec",
+        "create",
+        "--requirement",
+        rid,
+        "--title",
+        "Fix refund",
+        "--kind",
+        "bugfix",
+        "--description",
+        "Refresh status",
+    ]);
+    let sid = spec["spec"]["id"].as_str().unwrap();
+    assert_eq!(h.workflow()["specs"][0]["id"], sid);
+    assert_eq!(
+        cli(&["spec", "document", "get", sid, "tasks.md"])["content"],
+        ""
+    );
+    assert!(
+        !h.run(&["spec", "document", "get", sid, ".spec-state.json"])
+            .status
+            .success()
+    );
+    assert_eq!(cli(&["spec", "plan", "diff", sid])["changes"], Value::Null);
+    cli(&["agent", "role", "set", "--automatic", "false"]);
+    let task = cli(&[
+        "todo",
+        "create",
+        "--requirement",
+        rid,
+        "--title",
+        "Check cache",
+    ]);
+    let id = task["task"]["id"].as_str().unwrap();
+    assert_eq!(
+        cli(&["todo", "explain", id])["blocked_reason"],
+        "AUTOMATIC_DISABLED"
+    );
+    let status = cli(&["todo", "status", "--json"]);
+    assert_eq!(status["tasks"], json!([cli(&["todo", "explain", id])]));
+    cli(&["todo", "update", id, "--description", "Check headers"]);
+    assert_eq!(h.workflow()["tasks"][0]["description"], "Check headers");
+    cli(&["todo", "start", id]);
+    assert_eq!(
+        cli(&["todo", "explain", id])["blocked_reason"],
+        "ROLE_UNASSIGNED"
+    );
+    cli(&["todo", "stop", id]);
+    assert_eq!(
+        cli(&["todo", "explain", id])["blocked_reason"],
+        "TASK_PAUSED"
+    );
+    assert!(!h.run(&["todo", "retry", id]).status.success());
+    h.workflow_agent("codex", "planner");
+    h.api(
+        "POST",
+        "/api/workflow/settings",
+        json!({"main_agent":"planner","automatic":false}),
+    );
+    let run = cli(&["spec", "start", sid]);
+    assert_eq!(cli(&["spec", "start", sid])["run_id"], run["run_id"]);
+}
+
+#[test]
+fn platform_cli_document_revisions_and_plan_submission() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let (id, dir) = planned_spec(&h);
+    let cli = |args: &[&str]| -> Value { serde_json::from_str(&h.ok(args)).unwrap() };
+    let read = || cli(&["spec", "document", "get", &id, "tasks.md", "--json"]);
+    let old = read();
+    let file = dir.join("edited.md");
+    std::fs::write(
+        &file,
+        std::fs::read_to_string(dir.join("tasks.md"))
+            .unwrap()
+            .replace("First coding", "Edited coding"),
+    )
+    .unwrap();
+    let rev = old["revision"].as_str().unwrap();
+    let change = [
+        "spec",
+        "document",
+        "update",
+        &id,
+        "tasks.md",
+        "--file",
+        file.to_str().unwrap(),
+        "--revision",
+        rev,
+        "--json",
+    ];
+    assert_eq!(cli(&change)["revision"], read()["revision"]);
+    assert!(!h.run(&change).status.success());
+    assert!(
+        !h.run(&["spec", "build", &id, "--revision", rev])
+            .status
+            .success()
+    );
+    h.ok(&["spec", "reopen", &id]);
+    h.set_spec_phase(&id, "design");
+    h.set_spec_phase(&id, "tasks");
+    let path = dir.join(".spec-state.json");
+    let original = std::fs::read(&path).unwrap();
+    let mut forged: Value = serde_json::from_slice(&original).unwrap();
+    forged["phase"] = json!("building");
+    forged["blocking"] = Value::Null;
+    std::fs::write(&path, serde_json::to_vec(&forged).unwrap()).unwrap();
+    h.wait_workflow(|s| s["specs"][0]["error"].is_string());
+    assert_eq!(h.workflow()["specs"][0]["phase"], "tasks");
+    std::fs::write(&path, original).unwrap();
+    h.set_spec_phase(&id, "building");
+    h.ok(&["spec", "pause", &id]);
+    let submit = ["spec", "task", "submit", &id, "--item", "T-01", "--json"];
+    assert_eq!(cli(&submit)["task"]["id"], cli(&submit)["task"]["id"]);
+    h.ok(&["spec", "resume", &id]);
+    assert!(!h.run(&["spec", "reopen", &id]).status.success());
+    assert_eq!(
+        h.workflow()["specs"][0]["approvals"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+}
+
+#[test]
+fn platform_cli_chat_runs_and_diagnostics() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("codex", "coder");
+    let cli = |args: &[&str]| -> Value { serde_json::from_str(&h.ok(args)).unwrap() };
+    assert_eq!(
+        cli(&["agent", "update", "coder", "--effort", "high", "--json"])["effort"],
+        "high"
+    );
+    h.ok(&["agent", "model", "list", "coder"]);
+    h.ok(&["agent", "skill", "list", "coder"]);
+    h.ok(&["agent", "skill", "disable", "coder", "rein-spec"]);
+    h.ok(&["agent", "skill", "enable", "coder", "rein-spec"]);
+    h.ok(&["agent", "model", "set", "coder", "default"]);
+    h.ok(&["doctor", "agent", "coder"]);
+    h.ok(&["doctor", "todo"]);
+    let key = Uuid::new_v4().to_string();
+    let send = [
+        "chat",
+        "send",
+        "--agent",
+        "coder",
+        "--request-id",
+        &key,
+        "--text",
+        "normal",
+        "--json",
+    ];
+    let run = cli(&send)["run"].clone();
+    h.wait(&run, &["completed"]);
+    assert_eq!(cli(&send)["run"]["run_id"], run["run_id"]);
+    let rid = run["run_id"].as_str().unwrap();
+    assert_eq!(cli(&["run", "get", rid, "--json"])["run"]["run_id"], rid);
+    assert_eq!(
+        cli(&["run", "list", "--agent", "coder", "--json"])["runs"][0]["run_id"],
+        rid
+    );
+    h.ok(&["chat", "list", "--agent", "coder"]);
+    h.ok(&[
+        "chat",
+        "get",
+        run["session_id"].as_str().unwrap(),
+        "--agent",
+        "coder",
+    ]);
+    planned_spec(&h);
+    let req = h.workflow()["specs"][0]["requirement_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let key = Uuid::new_v4().to_string();
+    let mention = [
+        "chat",
+        "mention",
+        "--requirement",
+        &req,
+        "--agent",
+        "coder",
+        "--request-id",
+        &key,
+        "--text",
+        "normal",
+        "--json",
+    ];
+    let message = cli(&mention);
+    assert_eq!(message["message_id"], cli(&mention)["message_id"]);
+    let mut conflict = mention;
+    conflict[9] = "changed";
+    assert!(!h.run(&conflict).status.success());
+    h.group_reply(req.parse().unwrap(), &message);
+    assert!(
+        cli(&["chat", "history", "--requirement", &req, "--json"])["messages"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 2
+    );
+}
+
+#[test]
+fn platform_cli_bound_reports_and_verification() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("codex", "coder");
+    let (id, dir) = planned_spec(&h);
+    h.ok(&["spec", "reopen", &id]);
+    for file in ["requirements.md", "tasks.md"] {
+        let path = dir.join(file);
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("First", "fixture-cli-report");
+        std::fs::write(&path, text).unwrap();
+    }
+    h.set_spec_phase(&id, "design");
+    h.set_spec_phase(&id, "tasks");
+    h.api(
+        "POST",
+        "/api/workflow/settings",
+        json!({"coding_agents":["coder"],"review_agents":["coder"],"automatic":true}),
+    );
+    h.set_spec_phase(&id, "building");
+    h.wait_workflow(|s| s["specs"][0]["phase"] == "ready_verification");
+    h.ok(&["spec", "verify", &id]);
+    let state = h.wait_workflow(|s| s["specs"][0]["phase"] == "ready_complete");
+    for role in ["coding", "review"] {
+        assert!(
+            state["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|task| task["role"] == role && task["result"]["summary"] == "CLI report"),
+            "{role}"
+        );
+    }
+    h.ok(&["spec", "complete", &id]);
+}
+
+#[test]
+fn cli_output_modes_filter_count_and_continue_with_stable_keys() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let cli = |args: &[&str]| -> Value { serde_json::from_str(&h.ok(args)).unwrap() };
+    let (sid, _) = planned_spec(&h);
+    let spec = h.workflow()["specs"][0].clone();
+    let req = spec["requirement_id"].as_str().unwrap();
+    let project = spec["project_id"].as_str().unwrap();
+    let mut ids = Vec::new();
+    for (title, role) in [
+        ("Check", "review"),
+        ("Implement", "coding"),
+        ("Ship", "coding"),
+    ] {
+        let task = cli(&[
+            "todo",
+            "create",
+            "--title",
+            title,
+            "--description",
+            "technical details",
+            "--role",
+            role,
+            "--requirement",
+            req,
+        ]);
+        assert!(task["task"].get("description").is_none());
+        ids.push(task["task"]["id"].as_str().unwrap().to_owned());
+    }
+    ids.sort();
+    let count = cli(&[
+        "todo",
+        "list",
+        "--requirement",
+        req,
+        "--count",
+        "--group-by",
+        "role",
+    ]);
+    assert_eq!(count, json!({"total":3,"groups":{"review":1,"coding":2}}));
+    assert_eq!(
+        cli(&["doctor", "todo", "--count", "--role", "coding"])["total"],
+        2
+    );
+    assert_eq!(
+        cli(&["todo", "status", "--status", "running", "--count"])["total"],
+        0
+    );
+    assert_eq!(
+        cli(&[
+            "todo",
+            "list",
+            "--requirement",
+            req,
+            "--agent",
+            "missing",
+            "--count"
+        ])["total"],
+        0
+    );
+    let list = cli(&[
+        "--brief",
+        "todo",
+        "list",
+        "--requirement",
+        req,
+        "--limit",
+        "1",
+        "--json",
+    ]);
+    assert_eq!(list["tasks"][0]["id"], ids[0]);
+    assert!(list["tasks"][0].get("description").is_none());
+    let cursor = list["pagination"]["next_cursor"].as_str().unwrap();
+    let detail = cli(&["todo", "get", &ids[0]]);
+    assert_eq!(detail["task"]["description"], "technical details");
+    assert!(
+        cli(&["todo", "get", &ids[0], "--brief"])["task"]
+            .get("description")
+            .is_none()
+    );
+    for extra in [
+        vec!["--status", "todo"],
+        vec!["--role", "review"],
+        vec!["--count"],
+    ] {
+        let mut args = vec!["todo", "list", "--requirement", req, "--cursor", cursor];
+        args.extend(extra);
+        assert!(!h.run(&args).status.success());
+    }
+    let bad = h.run(&["spec", "list", "--cursor", cursor, "--json"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bad.stderr).unwrap()["error"]["code"],
+        "INVALID_CURSOR"
+    );
+    let other = cli(&[
+        "requirement",
+        "create",
+        "--project",
+        project,
+        "--title",
+        "other",
+    ]);
+    assert!(
+        !h.run(&[
+            "todo",
+            "list",
+            "--requirement",
+            other["requirement"]["id"].as_str().unwrap(),
+            "--cursor",
+            cursor
+        ])
+        .status
+        .success()
+    );
+    h.ok(&["todo", "delete", &ids[0]]);
+    let last = cli(&[
+        "todo",
+        "list",
+        "--cursor",
+        cursor,
+        "--requirement",
+        req,
+        "--full",
+    ]);
+    assert_eq!(last["tasks"][0]["id"], ids[1]);
+    assert_eq!(last["tasks"][1]["description"], "technical details");
+    assert_eq!(
+        last["pagination"],
+        json!({"limit":20,"returned":2,"has_more":false,"next_cursor":null})
+    );
+    assert_eq!(
+        cli(&[
+            "spec",
+            "list",
+            "--phase",
+            "tasks",
+            "--count",
+            "--group-by",
+            "kind"
+        ])["groups"]["feature"],
+        1
+    );
+    assert!(cli(&["spec", "list", "--full"])["specs"][0]["description"].is_string());
+    assert!(
+        cli(&["spec", "get", &sid, "--brief"])["spec"]
+            .get("plan")
+            .is_none()
+    );
+    assert!(
+        cli(&["spec", "plan", "get", &sid, "--brief"])["plan"]["tasks"][0]
+            .get("description")
+            .is_none()
+    );
+    assert!(cli(&["project", "list", "--full"])["projects"][0]["requirements"].is_array());
+    for args in [
+        vec!["--brief", "todo", "status", "--full"],
+        vec!["--full", "todo", "status", "--brief"],
+        vec!["todo", "status", "--limit", "0"],
+        vec!["todo", "status", "--limit", "101"],
+        vec!["todo", "status", "--cursor", "broken"],
+        vec!["todo", "status", "--group-by", "role"],
+        vec!["project", "list", "--limit", "1"],
+        vec!["spec", "list", "--phase", "unknown"],
+        vec!["todo", "status", "--count", "--group-by", "directory"],
+    ] {
+        assert!(!h.run(&args).status.success(), "{args:?}");
+    }
+}
+
+#[test]
+fn cli_output_pages_group_history_across_new_messages() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    planned_spec(&h);
+    let req: Uuid = h.workflow()["specs"][0]["requirement_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let id = req.to_string();
+    let cli = |args: &[&str]| -> Value { serde_json::from_str(&h.ok(args)).unwrap() };
+    let long = "你".repeat(160);
+    h.group_post(req, "first", None);
+    h.group_post(req, "second", None);
+    h.group_post(req, &long, None);
+    let page = cli(&["chat", "history", "--requirement", &id, "--limit", "2"]);
+    assert_eq!(page["messages"][0]["content"], "second");
+    assert_eq!(
+        page["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        121
+    );
+    assert!(page["messages"][1].get("parts").is_none());
+    h.group_post(req, "fourth", None);
+    let cursor = page["pagination"]["next_cursor"].as_str().unwrap();
+    let more = cli(&["chat", "history", "--requirement", &id, "--cursor", cursor]);
+    assert_eq!(more["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(more["messages"][0]["content"], "first");
+    let full = cli(&["chat", "history", "--requirement", &id, "--full"]);
+    assert_eq!(full["messages"][2]["content"], long);
+    assert_eq!(
+        cli(&[
+            "chat",
+            "history",
+            "--requirement",
+            &id,
+            "--count",
+            "--group-by",
+            "kind"
+        ])["groups"]["user"],
+        4
+    );
+}
+
+#[test]
+fn cli_output_counts_sessions_runs_skills_and_agents() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("codex", "author");
+    let cli = |args: &[&str]| -> Value { serde_json::from_str(&h.ok(args)).unwrap() };
+    let first = h.start("author", "first session", None);
+    h.wait(&first, &["completed"]);
+    let second = h.start("author", "next session", None);
+    h.wait(&second, &["completed"]);
+    let again = h.start(
+        "author",
+        "another message",
+        Some(first["session_id"].as_str().unwrap()),
+    );
+    h.wait(&again, &["completed"]);
+    assert_eq!(
+        cli(&[
+            "run",
+            "list",
+            "--agent",
+            "author",
+            "--state",
+            "completed",
+            "--count",
+            "--group-by",
+            "agent"
+        ]),
+        json!({"total":3,"groups":{"author":3}})
+    );
+    assert_eq!(
+        cli(&["run", "list", "--state", "failed", "--count"])["total"],
+        0
+    );
+    assert_eq!(
+        cli(&["chat", "list", "--agent", "author", "--count"])["total"],
+        2
+    );
+    let sessions = cli(&["chat", "list", "--agent", "author", "--limit", "1"]);
+    assert_eq!(sessions["sessions"][0]["title"], "next session");
+    assert!(sessions["sessions"][0].get("prompt").is_none());
+    let next = sessions["pagination"]["next_cursor"].as_str().unwrap();
+    assert_eq!(
+        cli(&[
+            "chat", "list", "--agent", "author", "--cursor", next, "--full"
+        ])["sessions"][0]["prompt"],
+        "first session"
+    );
+    let runs = cli(&["run", "list", "--limit", "1"]);
+    assert_eq!(runs["runs"][0]["run_id"], again["run_id"]);
+    assert!(runs["runs"][0].get("attempt_id").is_none());
+    let next = runs["pagination"]["next_cursor"].as_str().unwrap();
+    let more = cli(&["run", "list", "--cursor", next, "--full"]);
+    assert_eq!(more["runs"][0]["attempt_id"], second["attempt_id"]);
+    assert_eq!(more["runs"][1]["run_id"], first["run_id"]);
+    assert!(
+        cli(&["run", "get", first["run_id"].as_str().unwrap(), "--brief"])
+            .get("events")
+            .is_none()
+    );
+    let agents = cli(&["agent", "ls", "--enabled", "true"]);
+    assert_eq!(agents[0]["busy"], false);
+    assert!(agents[0].get("executable").is_none());
+    assert!(cli(&["agent", "ls", "--full"])[0]["executable"].is_string());
+    assert_eq!(
+        cli(&["agent", "ls", "--count", "--group-by", "provider"])["groups"]["codex"],
+        1
+    );
+    h.ok(&["agent", "skill", "disable", "author", "rein-spec"]);
+    let skills = cli(&["agent", "skill", "list", "author", "--enabled", "false"]);
+    assert_eq!(
+        skills["entries"],
+        json!([{"name":"rein-spec","enabled":false}])
+    );
+    assert_eq!(
+        cli(&[
+            "agent",
+            "skill",
+            "list",
+            "author",
+            "--count",
+            "--group-by",
+            "enabled"
+        ])["groups"]["false"],
+        1
+    );
+    assert!(cli(&["agent", "skill", "list", "author", "--full"])["entries"][0]["path"].is_string());
+}
+
+#[test]
+fn cli_memory_pages_omit_bodies_and_count_beyond_default_limit() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("codex", "writer");
+    let dir = h.0.path().join("agents");
+    let base = "viking://user/default/peers/writer";
+    let cfg = dir.join("writer.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&cfg).unwrap()).unwrap();
+    config["memory"] = json!({"provider":"openviking","base_path":base,"last_synced_at":123});
+    std::fs::write(cfg, serde_json::to_vec(&config).unwrap()).unwrap();
+    std::fs::create_dir_all(dir.join(".memory")).unwrap();
+    let entries: Vec<_> = (0..23)
+        .rev()
+        .map(|n| json!({"path":format!("notes/{n:02}.md"),"content":"secret draft ".repeat(300)}))
+        .collect();
+    std::fs::write(
+        dir.join(".memory/writer-123.json"),
+        serde_json::to_vec(&json!({"base_path":base,"entries":entries})).unwrap(),
+    )
+    .unwrap();
+    let list = ["memory", "list", "--agent", "writer", "--json"];
+    let brief = h.ok(&list);
+    let page: Value = serde_json::from_str(&brief).unwrap();
+    assert_eq!(page["pagination"]["returned"], 20);
+    assert_eq!(page["entries"][0], json!({"path":"notes/00.md"}));
+    assert!(!brief.contains("secret draft"));
+    let next = page["pagination"]["next_cursor"].as_str().unwrap();
+    let full = h.ok(&[&list[..], &["--full"]].concat());
+    assert!(full.len() > brief.len() * 20);
+    let rest: Value =
+        serde_json::from_str(&h.ok(&[&list[..], &["--cursor", next, "--full"]].concat())).unwrap();
+    assert_eq!(rest["entries"][0]["path"], "notes/20.md");
+    assert_eq!(rest["pagination"]["returned"], 3);
+    let count: Value = serde_json::from_str(&h.ok(&[&list[..], &["--count"]].concat())).unwrap();
+    assert_eq!(count, json!({"total":23}));
 }

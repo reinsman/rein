@@ -311,7 +311,7 @@ export function SpecPanel({
           ? '已发送确认，等待主 Agent 更新文档和状态'
           : value === 'submit_verification'
             ? '已提交顺序验收'
-            : '工作流状态已更新',
+            : 'Spec 状态已更新',
       )
     } catch (failure) {
       if (currentSession.current === spec.session_id) {
@@ -387,7 +387,7 @@ export function SpecPanel({
           {planning ? ` · ${planningStatus}` : ''}
           {spec.paused ? ' · 已暂停' : ''}
         </span>
-        <Action label="Spec 工作流配置" icon="settings" onClick={onSettings} />
+        <Action label="Agent 角色配置" icon="settings" onClick={onSettings} />
       </header>
       {pendingPlan && (
         <Alert

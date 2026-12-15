@@ -24,34 +24,43 @@ pub struct State {
 impl State {
     async fn respond(
         &self,
-        request: Request,
+        wire: crate::WireRequest,
         agent: Option<&agent_access::AgentContext>,
     ) -> Response {
         let result: Result<Response> = async {
+            let crate::WireRequest{request,output}=wire;
             if let Some(agent) = agent {
                 agent.authorize(&request, self.local.system_agent().as_deref())?;
             }
+            let view=crate::output::View::new(output,&request,agent)?;
             let agent_view = |agent: crate::agents::AgentConfig| {
                 serde_json::json!({"name":agent.name,"provider":agent.provider,"enabled":agent.enabled})
             };
-            Ok(match request {
+            let response=match request {
+                Request::Platform {operation}=>Response::Data{data:crate::platform::execute(&self.workflow,agent,operation,&view).await?},
                 Request::Status => Response::Status {
                     pid: std::process::id(),
                     console_url: self.console_url.clone(),
                 },
                 Request::Stop => Response::Stopping,
-                Request::AgentsList if agent.is_some() => Response::Data {
-                    data: serde_json::json!(self.local.agents.list()?.into_iter().map(agent_view).collect::<Vec<_>>()),
-                },
-                Request::AgentsList => Response::LocalAgents {
-                    agents: self.local.agents.list()?,
+                Request::AgentsList => {
+                    let busy=self.workflow.busy_agents().await?;
+                    let agents=self.local.agents.list()?.into_iter().map(|config|{
+                        let active=busy.contains(&config.name);
+                        let mut item=if agent.is_some() || view.brief || view.counting(){
+                            agent_view(config)
+                        }else{serde_json::json!(config)};
+                        item["busy"]=serde_json::json!(active);
+                        item
+                    }).collect();
+                    Response::Data{data:serde_json::Value::Array(agents)}
                 },
                 Request::InspectAgent { name } if agent.is_some() => Response::Data { data: agent_view(self.local.agents.get(&name)?) },
                 Request::InspectAgent { name } => Response::LocalAgent {
                     agent: self.local.agents.get(&name)?,
                 },
                 Request::SearchAgentMemory { name, query } => Response::AgentMemoryMatches {
-                    result: self.local.recall_agent_memory(&name, &query).await?,
+                    result: self.local.recall_agent_memory(&name, &query,view.limit()).await?,
                 },
                 Request::AddAgent { config } => Response::LocalAgent {
                     agent: self.local.add_agent(config).await?,
@@ -68,8 +77,9 @@ impl State {
                     self.local.remove_agent(&name).await?;
                     Response::AgentRemoved { name }
                 }
-                request => Response::Data { data: agent_access::workflow_command(&self.workflow, agent, request).await? },
-            })
+                request => Response::Data { data: agent_access::workflow_command(&self.workflow, agent, request,&view).await? },
+            };
+            view.render(response)
         }
         .await;
         result.unwrap_or_else(agent_access::failure)
@@ -231,8 +241,11 @@ async fn handle_client(
             }
         }
         Ok(Ok(_)) if bytes.last() == Some(&b'\n') => {
-            match serde_json::from_slice::<Request>(&bytes) {
-                Ok(Request::Stop) => {
+            match serde_json::from_slice::<crate::WireRequest>(&bytes) {
+                Ok(crate::WireRequest {
+                    request: Request::Stop,
+                    ..
+                }) => {
                     let _ = stop.try_send(stream);
                     return Ok(());
                 }

@@ -25,7 +25,7 @@ Rein 是本机的 Agent 工作台。通过浏览器 Console 管理项目、需�
 ./rein.sh project list --json
 ```
 
-在 Console 的「Agents 编排」可为 Spec 选择主 Agent、Coding Agent 和 Review Agent。
+在 Console 的「Agent 角色」可为 Spec 选择主 Agent、Coding Agent 和 Review Agent。
 
 ## 文档
 

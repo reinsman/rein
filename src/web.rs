@@ -1094,7 +1094,15 @@ async fn state_events(State(s): State<WebState>) -> impl IntoResponse {
                 Ok(view) => view,
                 Err(error) => json!({"error": format!("{error:#}")}),
             };
-            for (name, value) in [("agents", agents), ("workflow", workflow)] {
+            let projects = match s.local.projects() {
+                Ok(projects) => json!({"projects":projects}),
+                Err(error) => json!({"error":format!("{error:#}")}),
+            };
+            for (name, value) in [
+                ("agents", agents),
+                ("workflow", workflow),
+                ("projects", projects),
+            ] {
                 let value = value.to_string();
                 if previous.get(name) == Some(&value) {
                     continue;

@@ -297,7 +297,6 @@ test('Spec build and verification use the shared queue and real handoff artifact
     spec.directory,
   )
   writeFileSync(join(sourceDirectory, 'require-approval'), '')
-  writeFileSync(join(sourceDirectory, 'require-document-approval'), '')
   await request.post('/api/workflow/settings', {
     data: { main_agent: 'pi', coding_agents: ['pi'], review_agents: ['codex'], automatic: true },
   })
@@ -340,15 +339,8 @@ test('Spec build and verification use the shared queue and real handoff artifact
     page.locator('.task-detail').getByRole('button', { name: '确认', exact: true }),
   ).toHaveCount(0)
   await page.keyboard.press('Escape')
-  const documentInteraction = page.locator('[data-task-message="update_waiting"]')
-  await expect(documentInteraction).toContainText('@Haibin')
-  await expect(documentInteraction.locator('.message-author strong')).toHaveText('pi')
-  await expect(requirementStatus).toHaveCount(0)
-  await expect(specStatus).toHaveAttribute('data-state', 'waiting')
-  await expect(page.getByRole('button', { name: '确认', exact: true })).toBeVisible()
-  unlinkSync(join(sourceDirectory, 'require-document-approval'))
-  await page.getByRole('button', { name: '确认', exact: true }).click()
-  await expect(page.getByRole('button', { name: '确认', exact: true })).toHaveCount(0)
+  await expect(page.locator('[data-task-message="document_updated"]').first()).toBeVisible()
+  await expect(page.locator('[data-task-message="update_waiting"]')).toHaveCount(0)
   await expect
     .poll(
       async () =>
@@ -560,14 +552,14 @@ test('Spec conversations stay isolated and requirement chat creates direct tasks
     state.tasks.find((task: { title: string }) => task.title === '补充配置文档').spec_id,
   ).toBeNull()
   await page.getByRole('button', { name: '需求配置', exact: true }).click()
-  await page.getByRole('button', { name: 'Agents 编排', exact: true }).click()
+  await page.getByRole('button', { name: 'Agent 角色', exact: true }).click()
   await expect(page.getByRole('dialog', { name: '为 pi 安装 rein-spec？' })).toHaveCount(0)
   await expect(page.getByRole('checkbox', { name: 'pi Coding角色', exact: true })).toBeChecked()
   await expect(page.getByRole('checkbox', { name: 'codex Review角色', exact: true })).toBeChecked()
   expect(eventStreams).toBe(1)
   await page.getByLabel('主 Agent', { exact: true }).selectOption('codex')
   await expect(page.getByRole('dialog', { name: '为 codex 安装 rein-spec？' })).toHaveCount(0)
-  await page.getByRole('button', { name: '保存编排配置', exact: true }).click()
+  await page.getByRole('button', { name: '保存角色配置', exact: true }).click()
   await expect
     .poll(async () => (await (await request.get('/api/workflow')).json()).settings.main_agent)
     .toBe('codex')
@@ -1103,7 +1095,7 @@ test('main Agent skill installation needs consent and supports all three roles',
   await page.goto('/')
   await page.getByRole('button', { name: '个人菜单', exact: true }).click()
   await page.getByRole('menuitem', { name: '设置', exact: true }).click()
-  await page.getByRole('button', { name: 'Agents 编排', exact: true }).click()
+  await page.getByRole('button', { name: 'Agent 角色', exact: true }).click()
   await page.getByLabel('主 Agent', { exact: true }).selectOption('pi')
   const dialog = page.getByRole('dialog', { name: '为 pi 安装 rein-spec？' })
   await expect(dialog).toBeVisible()
@@ -1130,7 +1122,7 @@ test('main Agent skill installation needs consent and supports all three roles',
   )
   await page.getByRole('checkbox', { name: 'pi Coding角色', exact: true }).check()
   await page.getByRole('checkbox', { name: 'pi Review角色', exact: true }).check()
-  await page.getByRole('button', { name: '保存编排配置', exact: true }).click()
+  await page.getByRole('button', { name: '保存角色配置', exact: true }).click()
   await expect
     .poll(async () => (await (await request.get('/api/workflow')).json()).settings)
     .toEqual({
@@ -1902,9 +1894,9 @@ test('system Agent is configured independently from the Spec main Agent', async 
     await page.goto('/')
     await page.getByRole('button', { name: '个人菜单', exact: true }).click()
     await page.getByRole('menuitem', { name: '设置', exact: true }).click()
-    await page.getByRole('button', { name: 'Agents 编排', exact: true }).click()
+    await page.getByRole('button', { name: 'Agent 角色', exact: true }).click()
     await page.getByLabel('系统主 Agent', { exact: true }).selectOption('codex')
-    await page.getByRole('button', { name: '保存编排配置', exact: true }).click()
+    await page.getByRole('button', { name: '保存角色配置', exact: true }).click()
     await expect
       .poll(async () => (await (await request.get('/api/workflow')).json()).settings.system_agent)
       .toBe('codex')

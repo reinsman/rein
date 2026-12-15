@@ -564,7 +564,7 @@ export function MemoryPanel({
         )}
         {!openViking && (data.projectError || data.workflowError) && (
           <p className="memory-status" role="status">
-            项目或工作流连接异常，部分记忆可能未更新。
+            项目、Spec 或 Todo 连接异常，部分记忆可能未更新。
           </p>
         )}
         {openViking && !submitted && !load.pending && !load.error && !openVikingIndex.length && (

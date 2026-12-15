@@ -47,6 +47,12 @@ function subscribeEvents() {
     applyProjects(projects)
     publish()
   })
+  source.addEventListener('projects', (event) => {
+    const update = JSON.parse(event.data) as { projects?: StoredProject[]; error?: string }
+    data.projectError = update.error
+    if (update.projects) applyProjects(update.projects)
+    publish()
+  })
   source.addEventListener('workflow', (event) => {
     const update = JSON.parse(event.data) as WorkflowSnapshot & { error?: string }
     data.workflowError = update.error
@@ -141,7 +147,7 @@ async function refreshWorkflow() {
     data.workflowError = undefined
     applyProjects(projects)
   } catch (error) {
-    data.workflowError = error instanceof Error ? error.message : '无法读取工作流'
+    data.workflowError = error instanceof Error ? error.message : '无法读取 Spec 和 Todo'
   }
   publish()
 }
