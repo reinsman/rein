@@ -1,9 +1,9 @@
 # 单机 Console 集成
 
-当前 `local` 分支由 reind 提供 Console 和 API，不再经过 Hub。启动见 [README](../README.md)，开发步骤见 [开发与验证](development.md)，模块和数据存储见 [架构](architecture.md)。
+本机模式由 reind 提供 Console 和 API。启动见 [README](../README.md)，开发步骤见 [开发与验证](development.md)，模块和数据存储见 [架构](architecture.md)。
 
-- CLI 通过 Unix socket 管理 daemon、Agent 和业务对象。
-- Console 经同源 HTTP 发起执行、审批、取消及项目保存；SSE 提供事件更新。
+- CLI 通过本机 HTTP 管理 daemon、Agent 和业务对象。
+- Console 经同源 HTTP 发起执行、审批、取消及项目保存。SSE 提供事件更新。
 - Agent 配置每次从 `.reind/agents/*.json` 读取，项目保存在 `.reind/projects/`。
 - SQLite 保存对话、事件、执行恢复数据和工作流状态。
 - 原生 Pi/Codex 由 reind 内嵌的 a2alinker 库启动。
@@ -12,7 +12,7 @@
 
 ## 需求 API
 
-Console 通过同源检查，Agent CLI 通过 `agent.sock` 的逐轮授权。两者共用 reind 的需求查询、校验和写入逻辑。侧栏仍通过 `GET /api/projects` 和 SSE 读取项目树。
+Console 通过同源检查，Agent CLI 通过 HTTP Bearer 令牌按轮授权。两者共用 reind 的需求查询、校验和写入逻辑。侧栏仍通过 `GET /api/projects` 和 SSE 读取项目树。
 
 | HTTP | CLI | 参数 |
 | --- | --- | --- |
@@ -38,3 +38,12 @@ Console 通过同源检查，Agent CLI 通过 `agent.sock` 的逐轮授权。两
 打开需求时，Console 按需求加载 Spec 和 Todo。Agent 记忆页通过 `agent_id` 限定关联记录。Todo 默认隐藏已被替代且不再运行的任务，可用 `include_superseded=true` 查询历史。任务续聊通过单项详情确认当前执行。
 
 `GET /api/events` 在同一条 SSE 连接上分别推送 `agents`、`projects`、`roles`、`spec-index`、`task-index` 和 `chat-mentions`。侧栏使用状态摘要展示执行、等待审批、失败和未读提示。只有当前范围的资源版本变化时才重新加载相应列表。计划正文、交接内容和任务消息不随侧栏事件发送。
+
+## Spec 面板与需求群聊的 SSE
+
+| 浏览器订阅 | 触发更新的变化 | 收到事件后的读取 |
+| --- | --- | --- |
+| `GET /api/specs/{id}/events` | 规划文档、`.spec-state.json`、Spec 状态或规划会话执行状态变化 | 读取文档、规划状态和 `GET /api/specs/{id}/plan` |
+| `GET /api/requirements/{id}/chat/events` | 新消息、活跃执行变化或项目和需求名称变化 | 按消息游标读取 `GET /api/requirements/{id}/chat?after=…` |
+
+两个订阅都会发送初始版本，之后只发送变化。浏览器断线后自动重连，关闭面板时释放连接。reind 在服务端按已订阅对象检查状态，空闲面板无需反复请求正文。Agent 直接写入文件也能触发 Spec 刷新，用户正在编辑的草稿保留到保存或取消。群聊向上翻历史仍使用 `before` 游标。首次读取接口、历史分页以及 Agent CLI 的命令和权限继续沿用。

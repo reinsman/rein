@@ -144,26 +144,36 @@ export function SpecPanel({
   const pendingPlan = spec.pending_plan_changes
   const coding = queue.filter((task) => task.role === 'coding')
   const reviews = queue.filter((task) => task.role === 'review' && task.round === spec.round)
+  const [resourceVersion, setResourceVersion] = useState<{ id: string }>()
   useEffect(() => {
-    let disposed = false
+    const source = new EventSource(`/api/specs/${encodeURIComponent(spec.id)}/events`)
+    source.addEventListener('revision', () => setResourceVersion({ id: spec.id }))
+    source.addEventListener('resource-error', (event) =>
+      setLoadError(JSON.parse(event.data).error),
+    )
+    source.onerror = () => setLoadError('Spec 实时连接已断开，正在重连…')
+    return () => source.close()
+  }, [spec.id])
+  useEffect(() => {
+    if (resourceVersion?.id !== spec.id || dirty || saving) return
+    const controller = new AbortController()
     async function load() {
-      if (dirty || saving) return
       try {
         const [loaded, parsed, progress, review] = await Promise.allSettled([
           Promise.all(
             files.map((name) =>
               workflowService
-                .file(spec.id, name)
+                .file(spec.id, name, controller.signal)
                 .catch((error) => ({ content: '', confirmed: false, error: String(error) })),
             ),
           ),
-          workflowService.plan(spec.id),
-          workflowService.file(spec.id, '.spec-state.json'),
+          workflowService.plan(spec.id, controller.signal),
+          workflowService.file(spec.id, '.spec-state.json', controller.signal),
           reviewRun?.id
-            ? request<{ run: { state: string; error?: string } }>(`/api/runs/${reviewRun.id}`)
+            ? request<{ run: { state: string; error?: string } }>(`/api/runs/${reviewRun.id}`, { signal: controller.signal })
             : Promise.resolve(null),
         ])
-        if (disposed) return
+        if (controller.signal.aborted) return
         if (review.status === 'fulfilled' && review.value?.run.state === 'completed') {
           setReviewRun(null)
           pendingReview.current = null
@@ -214,16 +224,12 @@ export function SpecPanel({
         setProgress(status)
         setLoadError(failures.join('；'))
       } catch (failure) {
-        if (!disposed) setLoadError(failure instanceof Error ? failure.message : '读取文档失败')
+        if (!controller.signal.aborted) setLoadError(failure instanceof Error ? failure.message : '读取文档失败')
       }
     }
     void load()
-    const timer = window.setInterval(() => void load(), 2500)
-    return () => {
-      disposed = true
-      window.clearInterval(timer)
-    }
-  }, [spec.id, spec.session_id, phase, tab, dirty, saving, reviewRun?.id])
+    return () => controller.abort()
+  }, [spec.id, spec.session_id, phase, tab, dirty, saving, reviewRun?.id, resourceVersion])
   useEffect(() => {
     if (!dirty) return
     const warn = (event: BeforeUnloadEvent) => {

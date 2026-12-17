@@ -1976,3 +1976,54 @@ test('sidebar uses summaries and reloads only the changed resource in the open r
   expect(reads.slice(2)).toEqual([tasks])
   expect(legacy).toEqual([])
 })
+
+test('open group chat and Spec request data only when their SSE revision changes', async ({
+  page,
+  request,
+}) => {
+  const { project, requirement } = await projectWithSpec(request, '实时更新')
+  const { spec } = await (
+    await request.post('/api/specs', {
+      data: { requirement_id: requirement.id, title: '实时规划', description: '' },
+    })
+  ).json()
+  const chatPath = '/api/requirements/' + requirement.id + '/chat'
+  const planPath = '/api/specs/' + spec.id + '/plan'
+  const filesPath = '/api/artifacts/' + spec.id + '/'
+  const reads = { chat: 0, spec: 0 }
+  page.on('request', (req) => {
+    if (req.method() !== 'GET') return
+    const { pathname } = new URL(req.url())
+    if (pathname === chatPath) reads.chat++
+    if (pathname === planPath || pathname.startsWith(filesPath)) reads.spec++
+  })
+
+  await select(page, project.name, requirement.title)
+  await expect.poll(() => reads.chat).toBe(1)
+  await expect(page.getByRole('heading', { name: requirement.title })).toBeVisible()
+  await page.waitForTimeout(1450)
+  expect(reads.chat).toBe(1)
+
+  expect(
+    (await request.post(chatPath, {
+      data: {
+        request_id: randomUUID(),
+        parts: [{ type: 'text', text: '来自另一位用户的群消息' }],
+      },
+    })).ok(),
+  ).toBeTruthy()
+  await expect(page.getByText('来自另一位用户的群消息', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: '打开 Spec 实时规划' }).click()
+  await expect.poll(() => reads.spec).toBe(5)
+  await page.waitForTimeout(2900)
+  expect(reads.spec).toBe(5)
+
+  // Agent and file-editor writes do not pass through the artifact HTTP handler.
+  writeFileSync(
+    join(dirname(project.directories[0]), 'specs', spec.directory, 'requirements.md'),
+    '# 外部修改的需求文档\n',
+  )
+  await expect(page.getByRole('heading', { name: '外部修改的需求文档' })).toBeVisible()
+  expect(reads.spec).toBe(10)
+})

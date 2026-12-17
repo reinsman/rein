@@ -68,7 +68,8 @@ pub fn prepare_source(directory: &Path) -> Result<()> {
                 || (name == "rein-platform/SKILL.md"
                     && matches!(
                         digest.as_str(),
-                        "de974f5e6bd5ad155360b064c7b457f38d2ed58e69d42c3941da09a4921bf79a"
+                        "869e8ce328211031dce5c6cfc25682379e26deba86f7652383e0407bba7e9629"
+                            | "de974f5e6bd5ad155360b064c7b457f38d2ed58e69d42c3941da09a4921bf79a"
                             | "3d3b10ce4b28629b0359280f956c16b02fbe97f5d4d5f238c5404ff5310edf92"
                             | "77ff6cc3e05bbc186341df40c39b0cee19eb7137f71e82cf7c39706841e65a79"
                             | "7c224e31aa161ce75117a49c114cbefd872a8045bd7226cde95d898c40b1a1e6"

@@ -896,6 +896,9 @@ impl LocalRuntime {
         } else {
             context.role
         };
+        if config.permissions.is_none() {
+            config.permissions = Some(self.agents.default_permissions(config.provider)?);
+        }
         let agent_context = AgentContext {
             role,
             agent_id: agent_id.clone(),
@@ -923,13 +926,11 @@ impl LocalRuntime {
                 .clone()
                 .or_else(|| context.user_chat.then(|| request_id.clone())),
             memory_enabled: config.memory_enabled(),
+            native_permissions: config.permissions.unwrap_or_default(),
         };
         let token = Uuid::new_v4().to_string();
         let mut additional_directories = Vec::new();
         let mut writable_directories = Vec::new();
-        if config.permissions.is_none() {
-            config.permissions = Some(self.agents.default_permissions(config.provider)?);
-        }
         if let Some(independent) = session_independent {
             config.native_config = independent
                 .then(|| {
@@ -946,6 +947,10 @@ impl LocalRuntime {
             .agent
             .env
             .insert("REIN_AGENT_NAME".into(), config.name.clone());
+        options
+            .agent
+            .env
+            .insert("REIN_AGENT_RUN".into(), run.run_id.clone());
         {
             let runtime = self.directory.canonicalize()?;
             options.agent.env.insert(

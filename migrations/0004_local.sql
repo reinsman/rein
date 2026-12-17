@@ -105,3 +105,19 @@ CREATE TABLE IF NOT EXISTS task_creation_receipts (
     payload TEXT NOT NULL,
     response TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS agent_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    agent_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    requirement_id TEXT,
+    spec_id TEXT,
+    task_id TEXT,
+    action TEXT NOT NULL,
+    method TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    outcome TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_audit_agent_idx ON agent_audit(agent_id,id);

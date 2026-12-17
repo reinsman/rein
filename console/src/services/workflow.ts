@@ -286,7 +286,7 @@ export const workflowService = {
       method: 'POST',
       body: JSON.stringify({ action }),
     }),
-  plan: (id: string) => request<Spec['plan']>(`/api/specs/${id}/plan`),
+  plan: (id: string, signal?: AbortSignal) => request<Spec['plan']>(`/api/specs/${id}/plan`, { signal }),
   planChanges: (id: string) => request<SpecPlanChange | null>(`/api/specs/${id}/plan-changes`),
   applyPlanChanges: (id: string, token: string, stop_running: boolean) =>
     request<{ ok: boolean }>(`/api/specs/${id}/plan-changes`, {
@@ -296,9 +296,10 @@ export const workflowService = {
   submitTask: (id: string, plan_id: string) =>
     request(`/api/specs/${id}/tasks`, { method: 'POST', body: JSON.stringify({ plan_id }) }),
   retryTaskUpdate: (id: string) => request(`/api/task-messages/${id}/retry`, { method: 'POST' }),
-  file: (id: string, name: string) =>
+  file: (id: string, name: string, signal?: AbortSignal) =>
     request<{ content: string; confirmed: boolean }>(
       `/api/artifacts/${id}/${encodeURIComponent(name)}`,
+      { signal },
     ),
   saveFile: (id: string, name: string, content: string, previous?: string) =>
     request(`/api/artifacts/${id}/${encodeURIComponent(name)}`, {

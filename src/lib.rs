@@ -1,10 +1,12 @@
-//! Shared local protocol for `rein` and `reind` (Unix only).
+//! Local HTTP client and shared resource operations.
 
 mod agent_access;
 pub mod agents;
+mod audit;
 mod chat;
 pub mod daemon;
 pub mod execution;
+mod http_cli;
 pub mod local;
 mod openviking;
 pub mod output;
@@ -15,20 +17,19 @@ pub mod workflow;
 
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 
-// Allow a 128 KiB Spec document even after JSON escaping and the Agent envelope.
-const MAX_MESSAGE_BYTES: u64 = 1024 * 1024;
-const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
-const IO_TIMEOUT: Duration = Duration::from_secs(2);
-const AGENT_SOCKET: &str = "agent.sock";
+pub const ENDPOINT_FILE: &str = "daemon-http.json";
+#[derive(Serialize, Deserialize)]
+pub struct Endpoint {
+    pub pid: u32,
+    pub address: std::net::SocketAddr,
+}
 const AGENT_TOKEN: &str = "REIN_RUN_ACCESS";
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -188,13 +189,6 @@ pub enum Response {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AgentRequest {
-    token: String,
-    request: WireRequest,
-}
-
-#[derive(Serialize, Deserialize)]
 struct WireRequest {
     #[serde(flatten)]
     request: Request,
@@ -236,29 +230,70 @@ pub fn send_request(request: &Request) -> Result<Response> {
     send_with_output(request, &output::Options::default())
 }
 
-pub fn send_with_output(request: &Request, output: &output::Options) -> Result<Response> {
-    let token = env::var(AGENT_TOKEN).ok();
-    let path = runtime_path()?.join(if token.is_some() {
-        AGENT_SOCKET
-    } else {
-        "reind.sock"
-    });
-    let mut stream = UnixStream::connect(&path)
-        .with_context(|| format!("connect to {}; run `rein daemon start`", path.display()))?;
-    stream.set_read_timeout(Some(match request {
-        Request::Platform { .. } => Duration::from_secs(130),
-        Request::Stop => Duration::from_secs(30),
-        Request::SearchAgentMemory { .. } => Duration::from_secs(20),
-        _ => IO_TIMEOUT,
-    }))?;
-    stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    let request = WireRef { request, output };
-    if let Some(token) = token {
-        write_message(&mut stream, &AgentRequestRef { token, request })?;
-    } else {
-        write_message(&mut stream, &request)?;
+pub fn validate_agent_environment() -> Result<Option<String>> {
+    let token = env::var_os(AGENT_TOKEN);
+    if token.is_none()
+        && env::var_os("REIN_AGENT_NAME").is_none()
+        && env::var_os("REIN_AGENT_RUN").is_none()
+    {
+        return Ok(None);
     }
-    let response = read_message(&stream, MAX_RESPONSE_BYTES)?;
+    let token = token
+        .and_then(|value| value.into_string().ok())
+        .filter(|value| uuid::Uuid::parse_str(value).is_ok())
+        .ok_or_else(|| {
+            agent_access::error(
+                "ACCESS_DENIED",
+                "Agent execution token is missing or invalid",
+            )
+        })?;
+    Ok(Some(token))
+}
+
+pub fn send_with_output(request: &Request, output: &output::Options) -> Result<Response> {
+    let token = validate_agent_environment()?;
+    let endpoint: Endpoint = serde_json::from_slice(
+        &fs::read(runtime_path()?.join(ENDPOINT_FILE))
+            .context("find reind HTTP endpoint; run rein daemon start")?,
+    )?;
+    anyhow::ensure!(
+        endpoint.address.ip().is_loopback(),
+        "reind HTTP endpoint must be loopback"
+    );
+    let url = format!("http://{}", endpoint.address);
+    let route = http_cli::route(request)?;
+    let wire = WireRef { request, output };
+    let response = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(2))
+                .timeout(Duration::from_secs(130))
+                .build()?;
+            let mut target = reqwest::Url::parse(&format!("{url}{}", route.path))?;
+            if route.method == reqwest::Method::GET {
+                target
+                    .query_pairs_mut()
+                    .append_pair("request", &serde_json::to_string(&wire)?);
+            }
+            let mut call = client
+                .request(route.method.clone(), target)
+                .header(http_cli::REPRESENTATION, "1");
+            if let Some(token) = token {
+                call = call.bearer_auth(token);
+            }
+            if route.method != reqwest::Method::GET {
+                call = call.json(&wire);
+            }
+            let reply = call.send().await?;
+            let status = reply.status();
+            let bytes = reply.bytes().await?;
+            serde_json::from_slice::<Response>(&bytes)
+                .with_context(|| format!("invalid reind HTTP response ({status})"))
+        })?;
     match response {
         Response::Error { message } => bail!("{message}"),
         Response::Denied { code, message } => Err(CommandError { code, message }.into()),
@@ -266,11 +301,6 @@ pub fn send_with_output(request: &Request, output: &output::Options) -> Result<R
     }
 }
 
-#[derive(Serialize)]
-struct AgentRequestRef<'a> {
-    token: String,
-    request: WireRef<'a>,
-}
 #[derive(Serialize)]
 struct WireRef<'a> {
     #[serde(flatten)]
@@ -282,40 +312,16 @@ pub fn daemon_pid() -> Result<Option<u32>> {
     match send_request(&Request::Status) {
         Ok(Response::Status { pid, .. }) => Ok(Some(pid)),
         Ok(_) => bail!("unexpected daemon status response"),
-        Err(error) => {
-            if error.downcast_ref::<std::io::Error>().is_some_and(|e| {
-                matches!(
-                    e.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-                )
-            }) {
-                Ok(None)
-            } else {
-                Err(error)
-            }
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                || error
+                    .downcast_ref::<reqwest::Error>()
+                    .is_some_and(|e| e.is_connect()) =>
+        {
+            Ok(None)
         }
+        Err(error) => Err(error),
     }
-}
-
-fn read_message<T: DeserializeOwned>(stream: &UnixStream, limit: u64) -> Result<T> {
-    use std::io::Read;
-
-    let mut bytes = Vec::new();
-    BufReader::new(stream.take(limit + 1)).read_until(b'\n', &mut bytes)?;
-    if bytes.len() as u64 > limit {
-        bail!("message exceeds {limit} bytes");
-    }
-    if bytes.last() != Some(&b'\n') {
-        bail!("incomplete message");
-    }
-    serde_json::from_slice(&bytes).context("invalid protocol message")
-}
-
-fn write_message(stream: &mut UnixStream, message: &impl Serialize) -> Result<()> {
-    let mut bytes = serde_json::to_vec(message)?;
-    bytes.push(b'\n');
-    if bytes.len() as u64 > MAX_MESSAGE_BYTES {
-        bail!("message exceeds {MAX_MESSAGE_BYTES} bytes");
-    }
-    stream.write_all(&bytes).context("write protocol message")
 }

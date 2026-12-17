@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Write},
-    os::unix::{fs::PermissionsExt, net::UnixStream},
+    io::Write,
+    net::TcpStream,
+    os::unix::fs::PermissionsExt,
     process::{Command, Output},
     thread,
     time::{Duration, Instant},
@@ -167,21 +168,35 @@ impl Harness {
         );
         String::from_utf8(output.stdout).unwrap()
     }
-    fn raw(&self, bytes: &[u8]) -> Value {
-        let mut stream = UnixStream::connect(self.0.path().join("reind.sock")).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        stream.write_all(bytes).unwrap();
-        let mut response = String::new();
-        BufReader::new(stream).read_line(&mut response).unwrap();
-        serde_json::from_str(&response).unwrap()
-    }
     fn url(&self) -> String {
-        self.raw(b"{\"command\":\"status\"}\n")["console_url"]
-            .as_str()
-            .unwrap()
-            .into()
+        let endpoint: rein::Endpoint = serde_json::from_slice(
+            &std::fs::read(self.0.path().join(rein::ENDPOINT_FILE)).unwrap(),
+        )
+        .unwrap();
+        format!("http://{}", endpoint.address)
+    }
+    fn token_context(&self, value: Option<&str>) -> (u16, Value) {
+        self.token_http("GET", "/api/context", value, Value::Null)
+    }
+    fn token_http(
+        &self,
+        method: &str,
+        path: &str,
+        value: Option<&str>,
+        body: Value,
+    ) -> (u16, Value) {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let mut request = reqwest::Client::new()
+                .request(method.parse().unwrap(), format!("{}{path}", self.url()));
+            if let Some(value) = value {
+                request = request.header("authorization", value);
+            }
+            if !body.is_null() {
+                request = request.json(&body);
+            }
+            let response = request.send().await.unwrap();
+            (response.status().as_u16(), response.json().await.unwrap())
+        })
     }
     fn http(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
         let url = format!("{}{path}", self.url());
@@ -2570,11 +2585,7 @@ fn local_cli_lifecycle_files_and_console_are_real() {
     assert!(h.ok(&["daemon", "start"]).contains("already running"));
     assert_eq!(h.ok(&["agent", "ls"]).trim(), "[]");
     assert_eq!(h.http("GET", "/", Value::Null).0, 200);
-    assert_eq!(h.raw(b"invalid\n")["type"], "error");
-    assert_eq!(
-        h.raw(&[vec![b'x'; 1024 * 1024 + 1], vec![b'\n']].concat())["type"],
-        "error"
-    );
+    assert_eq!(h.http("GET", "/api/daemon", Value::Null).0, 200);
     let api_agent = h.api(
         "POST",
         "/api/agents",
@@ -2665,7 +2676,7 @@ fn local_cli_lifecycle_files_and_console_are_real() {
     h.ok(&["agent", "rm", "helper"]);
     assert!(!path.exists());
     h.ok(&["daemon", "stop"]);
-    assert!(!h.0.path().join("reind.sock").exists());
+    assert!(!h.0.path().join(rein::ENDPOINT_FILE).exists());
 }
 
 #[test]
@@ -2759,7 +2770,7 @@ fn native_streams_resume_after_restart_and_idempotency() {
 }
 
 #[test]
-fn native_approvals_validate_attempts_and_replies_without_blocking_ipc() {
+fn native_approvals_allow_concurrent_http_requests() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
     for provider in ["pi", "codex"] {
@@ -2769,8 +2780,10 @@ fn native_approvals_validate_attempts_and_replies_without_blocking_ipc() {
         assert!(!h.run(&["agent", "rm", provider]).status.success());
         assert!(!h.run(&["agent", "down", provider]).status.success());
         let start = Instant::now();
-        let mut partial = UnixStream::connect(h.0.path().join("reind.sock")).unwrap();
-        partial.write_all(b"{").unwrap();
+        let mut partial = TcpStream::connect(h.url().strip_prefix("http://").unwrap()).unwrap();
+        partial
+            .write_all(b"POST /api/projects HTTP/1.1\r\n")
+            .unwrap();
         assert!(h.ok(&["daemon", "status"]).contains("running"));
         assert!(start.elapsed() < Duration::from_secs(1));
         let interaction = record["events"]
@@ -3073,15 +3086,10 @@ fn console_state_sse_sends_snapshots_changes_and_recovers_agent_file_errors() {
 }
 
 #[test]
-fn startup_preserves_non_socket_files_and_recovers_stale_sockets() {
+fn startup_recovers_stale_http_endpoint() {
     let h = Harness::new();
-    let path = h.0.path().join("reind.sock");
-    std::fs::write(&path, "keep me").unwrap();
-    assert!(!h.run(&["daemon", "start"]).status.success());
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep me");
-    std::fs::remove_file(&path).unwrap();
     h.ok(&["daemon", "start"]);
-    let pid = h.raw(b"{\"command\":\"status\"}\n")["pid"]
+    let pid = h.api("GET", "/api/daemon", Value::Null)["pid"]
         .as_u64()
         .unwrap();
     Command::new("kill")
@@ -4186,8 +4194,10 @@ fn platform_cli_bound_reports_and_verification() {
     h.api(
         "POST",
         "/api/agents/roles",
-        json!({"coding_agents":["coder"],"review_agents":["coder"],"automatic":true}),
+        json!({"main_agent":"coder","coding_agents":["coder"],"review_agents":["coder"],"automatic":true}),
     );
+    let system = h.start("coder", "fixture-platform-system", None);
+    h.wait(&system, &["completed"]);
     h.set_spec_phase(&id, "building");
     h.wait_workflow(|s| s["specs"][0]["phase"] == "ready_verification");
     h.ok(&["spec", "verify", &id]);
@@ -4203,6 +4213,23 @@ fn platform_cli_bound_reports_and_verification() {
         );
     }
     h.ok(&["spec", "complete", &id]);
+    let receipts: Value = serde_json::from_str(&h.ok(&[
+        "audit", "list", "--agent", "coder", "--limit", "100", "--json",
+    ]))
+    .unwrap();
+    let entries = receipts["entries"].as_array().unwrap();
+    for (role, action) in [
+        ("system", "context"),
+        ("coding", "todo.result.submit"),
+        ("review", "todo.review.submit"),
+    ] {
+        assert!(
+            entries.iter().any(|entry| entry["role"] == role
+                && entry["action"] == action
+                && entry["outcome"] == "ok"),
+            "{role}"
+        );
+    }
 }
 
 #[test]
@@ -4548,4 +4575,196 @@ fn cli_memory_pages_omit_bodies_and_count_beyond_default_limit() {
     assert_eq!(rest["pagination"]["returned"], 3);
     let count: Value = serde_json::from_str(&h.ok(&[&list[..], &["--count"]].concat())).unwrap();
     assert_eq!(count, json!({"total":23}));
+}
+
+#[test]
+fn http_credentials_are_run_scoped_and_never_downgrade() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_native("codex", "principal");
+    h.ok(&["agent", "skill", "disable", "principal", "rein-platform"]);
+    let config_path = h.0.path().join("agents/principal.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+    config["prepare"] = json!(r#"printf '%s' "$REIN_RUN_ACCESS" > "$REIND_HOME/test-run-token""#);
+    std::fs::write(config_path, config.to_string()).unwrap();
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"principal"}),
+    );
+    assert_eq!(h.token_context(None).1["role"], "local_user");
+    for bad in [
+        "",
+        "Bearer",
+        "Basic abc",
+        "Bearer invalid",
+        &format!("Bearer {}", Uuid::new_v4()),
+    ] {
+        assert_eq!(h.token_context(Some(bad)).0, 401);
+    }
+    for invalid in [None, Some(""), Some("invalid")] {
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_rein"));
+        cli.env("REIND_HOME", h.0.path())
+            .env("REIN_AGENT_NAME", "principal")
+            .env_remove("REIN_RUN_ACCESS");
+        if let Some(value) = invalid {
+            cli.env("REIN_RUN_ACCESS", value);
+        }
+        let result = cli.args(["context", "--json"]).output().unwrap();
+        assert!(!result.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.stderr).unwrap()["error"]["code"],
+            "ACCESS_DENIED"
+        );
+    }
+    let file = h.0.path().join("test-run-token");
+    let first = h.start("principal", "slow", None);
+    h.wait(&first, &["running"]);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !file.is_file() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let token = format!("Bearer {}", std::fs::read_to_string(&file).unwrap());
+    let (status, ctx) = h.token_context(Some(&token));
+    assert_eq!(status, 200);
+    assert_eq!(ctx["role"], "system");
+    assert_eq!(ctx["run_id"], first["run_id"]);
+    let created = h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":Uuid::new_v4(),"name":"HTTP token scope"}}),
+    );
+    let project = &created["project"]["id"];
+    let (status, requirement) = h.token_http(
+        "POST",
+        "/api/requirements",
+        Some(&token),
+        json!({"project_id":project,"title":"Authorized"}),
+    );
+    assert_eq!(status, 200, "{requirement}");
+    let requirement = requirement["requirement"]["id"].as_str().unwrap();
+    let updated: Value = serde_json::from_str(&h.ok(&[
+        "requirement",
+        "update",
+        requirement,
+        "--title",
+        "Shared",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(updated["requirement"]["title"], "Shared");
+    let path = format!("/api/requirements/{requirement}");
+    let (status, response) = h.token_http("GET", &path, Some(&token), Value::Null);
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(response["requirement"]["title"], "Shared", "{response}");
+    assert_eq!(
+        h.token_http("GET", &path, Some("Bearer invalid"), Value::Null)
+            .0,
+        401
+    );
+
+    assert_eq!(h.control(&first, "cancel", json!({})).0, 200);
+    assert_eq!(h.token_context(Some(&token)).0, 401);
+    h.wait(&first, &["cancelled"]);
+    let second = h.start("principal", "normal", None);
+    h.wait(&second, &["completed"]);
+    let token2 = format!("Bearer {}", std::fs::read_to_string(&file).unwrap());
+    assert_ne!(token, token2);
+    assert_eq!(h.token_context(Some(&token2)).0, 401);
+    std::fs::remove_file(&file).unwrap();
+    let third = h.start("principal", "slow", None);
+    h.wait(&third, &["running"]);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !file.is_file() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let token3 = format!("Bearer {}", std::fs::read_to_string(&file).unwrap());
+    assert_eq!(h.token_context(Some(&token3)).0, 200);
+    h.ok(&["daemon", "restart"]);
+    assert_eq!(h.token_context(Some(&token3)).0, 401);
+    let audit: Value =
+        serde_json::from_str(&h.ok(&["audit", "list", "--agent", "principal", "--json"])).unwrap();
+    assert_eq!(audit["entries"][0]["action"], "context");
+    assert!(
+        !audit
+            .to_string()
+            .contains(token.trim_start_matches("Bearer "))
+    );
+}
+
+#[test]
+fn followup_commands_use_resource_apis_and_wait_contract() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("codex", "planner");
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"planner","automatic":false}),
+    );
+    let (id, _) = planned_spec(&h);
+    let cli = |args: &[&str]| -> Value { serde_json::from_str(&h.ok(args)).unwrap() };
+    let run = cli(&[
+        "spec",
+        "chat",
+        &id,
+        "--text",
+        "normal",
+        "--request-id",
+        &Uuid::new_v4().to_string(),
+    ])["run"]
+        .clone();
+    let wait = cli(&[
+        "run",
+        "wait",
+        run["run_id"].as_str().unwrap(),
+        "--timeout",
+        "5",
+    ]);
+    assert_eq!(wait["timed_out"], false);
+    h.wait(&run, &["completed"]);
+    let sessions = cli(&["spec", "session", "list", &id]);
+    assert_eq!(sessions["sessions"][0]["id"], run["session_id"]);
+    let history = cli(&[
+        "spec",
+        "session",
+        "get",
+        &id,
+        run["session_id"].as_str().unwrap(),
+    ]);
+    assert_eq!(history["runs"][0]["run"]["run_id"], run["run_id"]);
+    let permission = cli(&["agent", "permission", "get", "planner"]);
+    assert_eq!(permission["main_agent"], true);
+    assert!(permission["effective_permissions"].is_string());
+    assert_eq!(
+        cli(&["doctor", "permissions"])["transport"],
+        "loopback_http"
+    );
+    assert!(cli(&["chat", "forks", run["session_id"].as_str().unwrap()])["forks"].is_array());
+    let req: Uuid = h.workflow()["specs"][0]["requirement_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let post = h.group_post(req, "Normal mention", Some("planner"));
+    let mentions = cli(&["chat", "mentions", "--requirement", &req.to_string()]);
+    assert_eq!(mentions["mentions"][0]["message_id"], post["message_id"]);
+    let task = cli(&[
+        "todo",
+        "create",
+        "--requirement",
+        &req.to_string(),
+        "--title",
+        "Queued",
+    ]);
+    let waited = cli(&[
+        "todo",
+        "wait",
+        task["task"]["id"].as_str().unwrap(),
+        "--timeout",
+        "1",
+    ]);
+    assert_eq!(waited["timed_out"], true);
 }

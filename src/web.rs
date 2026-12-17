@@ -8,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
     body::Body,
+    extract::FromRequest,
     extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
@@ -171,6 +172,7 @@ pub fn router(
         )
         .route("/api/specs", get(specs).post(create_spec))
         .route("/api/specs/{id}", get(get_spec))
+        .route("/api/specs/{id}/events", get(spec_events))
         .route("/api/specs/{id}/action", post(spec_action))
         .route("/api/specs/{id}/chat", post(spec_chat))
         .route(
@@ -197,6 +199,7 @@ pub fn router(
             "/api/requirements/{id}/chat",
             get(group_history).post(post_group_chat),
         )
+        .route("/api/requirements/{id}/chat/events", get(group_events))
         .route("/api/tasks/{id}", get(get_task).delete(delete_task))
         .route("/api/tasks/{id}/action", post(task_action))
         .route("/api/tasks/{id}/chat", post(task_chat))
@@ -432,6 +435,29 @@ async fn mention_index(s: &WebState, snapshot: &crate::workflow::Snapshot) -> Re
             .await?;
     Ok(
         json!({"chat_mentions":scopes,"mention_requirements":owners,"task_mentions":notices,"read_chat_mentions":read_mentions}),
+    )
+}
+
+pub(crate) async fn mention_view(
+    local: &LocalRuntime,
+    workflow: &crate::workflow::Workflow,
+    id: &str,
+    agent: Option<&str>,
+) -> Result<Value> {
+    workflow.requirement(id)?;
+    let rows: Vec<(String, i64, Option<String>)> = sqlx::query_as(
+        "SELECT id,sequence,agent_id FROM group_messages AS m
+         WHERE requirement_id=?1 AND EXISTS(SELECT 1 FROM json_each(m.parts) p
+             WHERE json_extract(p.value,'$.type')='mention'
+               AND (?2 IS NULL OR json_extract(p.value,'$.agent_id')=?2))
+         ORDER BY sequence DESC LIMIT 100",
+    )
+    .bind(id)
+    .bind(agent)
+    .fetch_all(&local.store.pool)
+    .await?;
+    Ok(
+        json!({"mentions":rows.into_iter().map(|(id,sequence,agent_id)|json!({"message_id":id,"sequence":sequence,"sender":agent_id})).collect::<Vec<_>>()}),
     )
 }
 
@@ -769,7 +795,45 @@ async fn same_origin(State(state): State<WebState>, request: Request, next: Next
         )
             .into_response();
     }
-    let mut response = next.run(request).await;
+    let agent = match request
+        .headers()
+        .get_all(header::AUTHORIZATION)
+        .iter()
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [] => None,
+        [value] => {
+            let token = value
+                .to_str()
+                .ok()
+                .and_then(|value| value.split_once(' '))
+                .and_then(|(scheme, token)| scheme.eq_ignore_ascii_case("bearer").then_some(token))
+                .filter(|value| uuid::Uuid::parse_str(value).is_ok());
+            match token {
+                Some(token) => match state.local.agent_context(token).await {
+                    Some(agent) => Some(agent),
+                    None => return invalid_agent(),
+                },
+                None => return invalid_agent(),
+            }
+        }
+        _ => return invalid_agent(),
+    };
+    let representation = request.headers().get(crate::http_cli::REPRESENTATION);
+    let mut response = if representation.is_some_and(|v| v == "1") {
+        cli_resource(&state, request, agent.as_ref()).await
+    } else if agent.is_some() || request.uri().path().starts_with("/api/context") {
+        resource_operation(&state, request, agent.as_ref()).await
+    } else {
+        if request.uri().path() == "/api/daemon" && request.method() == axum::http::Method::GET {
+            return Json(
+                json!({"type":"status","pid":std::process::id(),"console_url":state.origin}),
+            )
+            .into_response();
+        }
+        next.run(request).await
+    };
     let headers = response.headers_mut();
     headers.insert("x-content-type-options", "nosniff".parse().unwrap());
     headers.insert("referrer-policy", "no-referrer".parse().unwrap());
@@ -777,6 +841,222 @@ async fn same_origin(State(state): State<WebState>, request: Request, next: Next
     headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     response
 }
+fn invalid_agent() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(crate::Response::Denied {
+            code: "ACCESS_DENIED".into(),
+            message: "Agent execution token is missing, invalid or expired".into(),
+        }),
+    )
+        .into_response()
+}
+
+async fn resource_operation(
+    state: &WebState,
+    request: Request,
+    agent: Option<&crate::agent_access::AgentContext>,
+) -> Response {
+    use crate::Request as Op;
+    #[derive(Deserialize)]
+    struct Scope {
+        project_id: Option<String>,
+        requirement_id: Option<String>,
+    }
+    let Query(scope) = match Query::<Scope>::try_from_uri(request.uri()) {
+        Ok(scope) => scope,
+        Err(err) => return err.into_response(),
+    };
+    let uri = request.uri().clone();
+    let path: Vec<_> = uri.path().trim_start_matches('/').split('/').collect();
+    async fn body<T: serde::de::DeserializeOwned>(
+        request: Request,
+    ) -> std::result::Result<T, Response> {
+        Json::<T>::from_request(request, &())
+            .await
+            .map(|Json(body)| body)
+            .map_err(IntoResponse::into_response)
+    }
+
+    let operation = match (request.method().as_str(), path.as_slice()) {
+        ("GET", ["api", "context"]) => Op::Context,
+        ("GET", ["api", "projects"]) => Op::ProjectList,
+        ("GET", ["api", "projects", id]) => Op::ProjectGet { id: (*id).into() },
+        ("GET", ["api", "requirements"]) => Op::RequirementList {
+            project_id: scope.project_id,
+        },
+        ("GET", ["api", "requirements", id]) => Op::RequirementGet { id: (*id).into() },
+        ("GET", ["api", "specs"]) => Op::SpecList {
+            requirement_id: scope.requirement_id,
+        },
+        ("GET", ["api", "specs", id]) => Op::SpecGet { id: (*id).into() },
+        ("GET", ["api", "specs", id, "plan"]) => Op::SpecPlan { id: (*id).into() },
+        ("GET", ["api", "tasks"]) => Op::TaskList {
+            requirement_id: scope.requirement_id,
+        },
+        ("GET", ["api", "tasks", id]) => Op::TaskGet { id: (*id).into() },
+        ("GET", ["api", "agents"]) => Op::AgentsList,
+        ("GET", ["api", "agents", "roles"]) => Op::WorkflowSettings,
+        ("POST", ["api", "requirements"]) => {
+            let entry = match body::<CreateRequirement>(request).await {
+                Ok(entry) => entry,
+                Err(response) => return response,
+            };
+            Op::RequirementCreate {
+                project_id: entry.project_id,
+                title: entry.title,
+                description: entry.description,
+            }
+        }
+        ("PATCH", ["api", "requirements", id]) => {
+            let entry = match body::<UpdateRequirement>(request).await {
+                Ok(entry) => entry,
+                Err(response) => return response,
+            };
+            Op::RequirementUpdate {
+                id: (*id).into(),
+                title: entry.title,
+                description: entry.description,
+            }
+        }
+        ("POST", ["api", "specs"]) => {
+            let entry = match body::<CreateSpec>(request).await {
+                Ok(entry) => entry,
+                Err(response) => return response,
+            };
+            Op::SpecCreate {
+                requirement_id: Some(entry.requirement_id),
+                title: entry.title,
+                description: entry.description,
+                kind: entry.kind,
+            }
+        }
+        ("POST", ["api", "specs", id, "start"]) => Op::SpecStart { id: (*id).into() },
+        ("POST", ["api", "context", "task", kind @ ("result" | "review")]) => {
+            let report = match body::<crate::platform::Report>(request).await {
+                Ok(report) => report,
+                Err(response) => return response,
+            };
+            let submit = crate::platform::Submission::Submit(report);
+            let op = if *kind == "result" {
+                crate::platform::TodoOps::Result(submit)
+            } else {
+                crate::platform::TodoOps::Review(submit)
+            };
+            Op::Platform {
+                operation: crate::platform::Operation::Todo(op),
+            }
+        }
+        _ => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(crate::Response::Denied {
+                    code: "ACCESS_DENIED".into(),
+                    message: "resource requires a supported Agent operation".into(),
+                }),
+            )
+                .into_response();
+        }
+    };
+    let wire = crate::WireRequest {
+        request: operation,
+        output: Default::default(),
+    };
+    let reply = crate::http_cli::respond(
+        &state.local,
+        &state.workflow,
+        &state.origin,
+        &state.stop,
+        wire,
+        agent,
+    )
+    .await;
+    match reply {
+        crate::Response::Data { data } => Json(data).into_response(),
+        error => command_reply(error),
+    }
+}
+
+async fn cli_resource(
+    state: &WebState,
+    request: Request,
+    agent: Option<&crate::agent_access::AgentContext>,
+) -> Response {
+    let invalid = |status, message: &str| {
+        (
+            status,
+            Json(crate::Response::Error {
+                message: message.into(),
+            }),
+        )
+            .into_response()
+    };
+    if !request.uri().path().starts_with("/api/") {
+        return invalid(StatusCode::NOT_FOUND, "resource not found");
+    }
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let decoded = if method == axum::http::Method::GET {
+        #[derive(Deserialize)]
+        struct QueryWire {
+            request: String,
+        }
+        Query::<QueryWire>::try_from_uri(&uri)
+            .ok()
+            .and_then(|Query(wire)| serde_json::from_str::<crate::WireRequest>(&wire.request).ok())
+    } else {
+        if !request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|v| v == "application/json")
+        {
+            return invalid(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "expected application/json",
+            );
+        }
+        match axum::body::to_bytes(request.into_body(), 1024 * 1024).await {
+            Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+            Err(_) => return invalid(StatusCode::PAYLOAD_TOO_LARGE, "request exceeds 1 MiB"),
+        }
+    };
+    let Some(wire) = decoded else {
+        return invalid(StatusCode::BAD_REQUEST, "invalid resource request");
+    };
+    if !crate::http_cli::route(&wire.request)
+        .is_ok_and(|route| route.path == uri.path() && route.method == method)
+    {
+        return invalid(
+            StatusCode::BAD_REQUEST,
+            "request does not match the resource",
+        );
+    }
+    let response = crate::http_cli::respond(
+        &state.local,
+        &state.workflow,
+        &state.origin,
+        &state.stop,
+        wire,
+        agent,
+    )
+    .await;
+    command_reply(response)
+}
+
+fn command_reply(response: crate::Response) -> Response {
+    let status = match &response {
+        crate::Response::Denied { code, .. } => match code.as_str() {
+            "ACCESS_DENIED" => StatusCode::FORBIDDEN,
+            "NOT_FOUND" => StatusCode::NOT_FOUND,
+            "CONFLICT" | "REQUEST_CONFLICT" => StatusCode::CONFLICT,
+            _ => StatusCode::BAD_REQUEST,
+        },
+        crate::Response::Error { .. } => StatusCode::BAD_REQUEST,
+        _ => StatusCode::OK,
+    };
+    (status, Json(response)).into_response()
+}
+
 async fn agents(State(s): State<WebState>) -> ApiResult {
     Ok(Json(json!({"agents":agent_views(&s.local)?})))
 }
@@ -1386,6 +1666,118 @@ fn task_index(state: &crate::workflow::Snapshot) -> Value {
         .collect();
     json!({"task_index":tasks,"message_revisions":revisions,"waiting_messages":waiting})
 }
+// Send an initial revision and then only changes. Scoped streams avoid checking
+// closed Specs or copying conversation history into the global SSE index.
+fn resource_events<F, Fut>(
+    stop: CancellationToken,
+    interval: Duration,
+    mut load: F,
+) -> impl IntoResponse
+where
+    F: FnMut() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<Value>> + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    tokio::spawn(async move {
+        let mut previous = None;
+        let mut timer = tokio::time::interval(interval);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! { _=stop.cancelled()=>break, _=tx.closed()=>break, _=timer.tick()=>{} }
+            let (name, value) = match load().await {
+                Ok(value) => ("revision", value),
+                Err(error) => ("resource-error", json!({"error":error.to_string()})),
+            };
+            let event = (name, value.to_string());
+            if previous.as_ref() == Some(&event) {
+                continue;
+            }
+            let message = Event::default().event(event.0).data(event.1.clone());
+            tokio::select! {
+                _=stop.cancelled()=>break,
+                result=tx.send(Ok::<_,Infallible>(message))=>if result.is_err(){break},
+            }
+            previous = Some(event);
+        }
+    });
+    Sse::new(ReceiverStream::new(rx)).keep_alive(KeepAlive::new().interval(Duration::from_secs(10)))
+}
+
+async fn spec_events(
+    State(s): State<WebState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    crate::agent_access::visible_spec(&s.workflow, None, &id).await?;
+    Ok(resource_events(
+        s.stop.clone(),
+        Duration::from_secs(1),
+        move || {
+            let (s, id) = (s.clone(), id.clone());
+            async move {
+                use std::os::unix::fs::MetadataExt;
+                let spec = crate::agent_access::visible_spec(&s.workflow, None, &id).await?;
+                let directory = s.workflow.spec_dir(&spec);
+                // Agents also edit files directly. File identity and timestamps detect
+                // both atomic replacements and in-place edits without loading the body.
+                let mut files = Vec::new();
+                for name in [
+                    "requirements.md",
+                    "design.md",
+                    "tasks.md",
+                    ".spec-state.json",
+                ] {
+                    files.push(match std::fs::metadata(directory.join(name)) {
+                        Ok(meta) => Some((
+                            meta.ino(),
+                            meta.len(),
+                            meta.mtime(),
+                            meta.mtime_nsec(),
+                            meta.ctime(),
+                            meta.ctime_nsec(),
+                        )),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                        Err(error) => return Err(error.into()),
+                    });
+                }
+                let run:Option<(String,String)>=sqlx::query_as(
+                "SELECT id,json_extract(snapshot,'$.state') FROM local_runs WHERE session_id=? ORDER BY rowid DESC LIMIT 1"
+            ).bind(&spec.session_id).fetch_optional(&s.local.store.pool).await?;
+                Ok(json!({"revision":revision((&spec,files,run))}))
+            }
+        },
+    ))
+}
+
+async fn group_events(
+    State(s): State<WebState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    s.workflow.requirement(&id)?;
+    Ok(resource_events(
+        s.stop.clone(),
+        Duration::from_millis(600),
+        move || {
+            let (s, id) = (s.clone(), id.clone());
+            async move {
+                let latest: i64 = sqlx::query_scalar(
+                    "SELECT COALESCE(MAX(sequence),0) FROM group_messages WHERE requirement_id=?",
+                )
+                .bind(&id)
+                .fetch_one(&s.local.store.pool)
+                .await?;
+                let active:Vec<(String,Option<String>,Option<String>,Option<i64>)>=sqlx::query_as(
+                "SELECT d.request_id,r.id,json_extract(r.snapshot,'$.state'),json_extract(r.snapshot,'$.last_sequence')
+                 FROM group_dispatches d JOIN group_messages m ON m.id=d.message_id
+                 LEFT JOIN local_runs r ON r.request_id=d.request_id WHERE m.requirement_id=? AND d.done=0
+                 ORDER BY m.sequence,d.rowid LIMIT 50"
+            ).bind(&id).fetch_all(&s.local.store.pool).await?;
+                let (project, requirement) = s.workflow.requirement(&id)?;
+                Ok(json!({"revision":revision((latest,active,project.name,requirement.title))}))
+            }
+        },
+    ))
+}
+
 async fn state_events(State(s): State<WebState>) -> impl IntoResponse {
     let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<Event, Infallible>>(8);
     tokio::spawn(async move {

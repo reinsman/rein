@@ -200,7 +200,33 @@ rein todo review submit --outcome passed --summary TEXT --evidence TEXT --handof
 
 ## 运行环境
 
-本机 CLI 使用控制 Socket（`reind.sock`），Rein 启动的 Agent 通过 `agent.sock` 按轮授权。切换主 Agent 前需结束正在执行的轮次。Rein 不再为原生进程添加 macOS 沙箱。进程对本机 Console、控制 Socket 和状态文件的直接访问取决于操作系统和 Agent 自身的权限设置。Codex 原生权限模式仍然生效。
+CLI 从 `REIND_HOME/daemon-http.json` 发现本机 HTTP 地址。Rein 启动的 Agent 使用当前轮次的 Bearer 令牌。缺失、格式错误或已失效的 Agent 凭证会被拒绝。继续会话会签发新令牌。无凭证的本机请求使用用户身份。项目工作区和本机资源的进程级访问由操作系统和原生 Agent 权限控制。
 
 
 Agent 注册、上线和本机配置示例见 [Agent 配置](agents.md)。
+
+
+## 迁移到本机 HTTP
+
+升级时先用旧版停止旧服务，保留同一个 `REIND_HOME`，再用新版本启动。新版使用 `daemon-http.json` 记录实际回环地址，原有项目、会话和运行记录继续使用。双 Socket 迁移到 HTTP 时应一起更新 CLI 和 reind。新版启动后用 `rein daemon status` 验证地址，用 `rein context --json` 查看当前身份。对于直接 HTTP 调用，标准资源表示支持已映射的 Agent 查询与写入。其余操作通过 CLI 兼容表示提交，未经映射的带令牌请求会被拒绝。
+
+## 权限、审计与工作跟进
+
+```sh
+rein context --full --json
+rein agent permission get NAME --json
+rein doctor permissions --json
+rein audit list --agent NAME --limit 20 --json
+rein audit get ID --json
+rein spec chat SPEC --text TEXT --request-id UUID
+rein spec session list SPEC --json
+rein spec session get SPEC SESSION --json
+rein todo chat TODO --run RUN --text TEXT --request-id UUID
+rein todo wait TODO --timeout 15 --json
+rein run wait RUN --timeout 15 --json
+rein todo sync retry MESSAGE_ID
+rein chat mentions --requirement ID --json
+rein chat forks SESSION --json
+```
+
+审计按本轮 Agent 记录操作、资源、范围和结果，省略请求正文与令牌。审计查询仅供本机用户。等待最长 120 秒，返回 `timed_out`，遇到等待审批或输入的状态也会返回。群协调者可等待范围内的 Todo，Spec 主 Agent 可读当前 Spec 会话。本机用户负责发送 Spec 用户消息、对已结束的任务续聊、等待任意运行及读取私聊分叉。

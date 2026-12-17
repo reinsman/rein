@@ -30,6 +30,9 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Commands {
+    /// Inspect Agent platform activity
+    #[command(subcommand)]
+    Audit(AuditOps),
     /// Inspect the local platform or diagnose a subsystem
     Doctor {
         #[command(subcommand)]
@@ -423,11 +426,12 @@ fn parse_cli() -> (Cli, rein::output::Options) {
         } else {
             None
         },
-        limit: leaf
-            .try_get_one::<u32>("limit")
-            .ok()
-            .flatten()
-            .map(|n| *n as usize),
+        limit: list_kind(&path).and_then(|_| {
+            leaf.try_get_one::<u32>("limit")
+                .ok()
+                .flatten()
+                .map(|n| *n as usize)
+        }),
         cursor: value("cursor"),
         count: leaf
             .try_get_one::<bool>("count")
@@ -472,6 +476,7 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
     let json = cli.json;
     let platform = |operation| Request::Platform { operation };
     let request = match cli.command {
+        Commands::Audit(op) => platform(Operation::Audit(op)),
         Commands::Chat(op) => platform(Operation::Chat(op)),
         Commands::Run(op) => platform(Operation::Run(op)),
         Commands::Doctor { target } => platform(Operation::Doctor(target)),
@@ -766,6 +771,10 @@ fn print_console() -> Result<()> {
 }
 
 fn manage_daemon(command: DaemonCommand) -> Result<()> {
+    anyhow::ensure!(
+        rein::validate_agent_environment()?.is_none(),
+        "daemon lifecycle requires a local user"
+    );
     let pid = daemon_pid()?;
     match command {
         DaemonCommand::Status => match pid {
@@ -826,6 +835,20 @@ fn manage_daemon(command: DaemonCommand) -> Result<()> {
             }
             if !matches!(send_request(&Request::Stop)?, Response::Stopping) {
                 bail!("unexpected daemon stop response");
+            }
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let lock = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(runtime_dir()?.join("daemon.lock"))?;
+            loop {
+                match lock.try_lock() {
+                    Ok(()) => break,
+                    Err(std::fs::TryLockError::WouldBlock) => {}
+                    Err(std::fs::TryLockError::Error(err)) => return Err(err.into()),
+                }
+                anyhow::ensure!(Instant::now() < deadline, "reind shutdown timed out");
+                thread::sleep(Duration::from_millis(50));
             }
             println!("reind stopped");
         }

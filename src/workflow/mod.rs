@@ -564,7 +564,7 @@ impl Workflow {
         })
         .await
     }
-    fn spec_dir(&self, spec: &Spec) -> PathBuf {
+    pub(crate) fn spec_dir(&self, spec: &Spec) -> PathBuf {
         self.local.directory.join("specs").join(&spec.directory)
     }
     fn task_dir(&self, task: &QueueTask) -> PathBuf {

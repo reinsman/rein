@@ -66,13 +66,20 @@ export function GroupChat({
     const controller = new AbortController()
     let after: number | undefined
     let fetching = false
+    let pending = false
     async function load() {
-      if (fetching || controller.signal.aborted) return
+      if (controller.signal.aborted) return
+      if (fetching) {
+        pending = true
+        return
+      }
       fetching = true
+      pending = false
       try {
         const page = await workflowService.groupHistory(requirementId, { after }, controller.signal)
         if (controller.signal.aborted) return
         if (after === undefined) setBefore(page.next_cursor)
+        else if (page.messages.length === 50) pending = true
         after = page.messages.at(-1)?.sequence ?? after ?? 0
         if (page.messages.length) setMessages((previous) => [...previous, ...page.messages])
         setExecutions(page.executions)
@@ -84,14 +91,21 @@ export function GroupChat({
           setError(failure instanceof Error ? failure.message : '无法读取群聊')
       } finally {
         fetching = false
+        if (pending && !controller.signal.aborted) void load()
       }
     }
     refresh.current = load
-    void load()
-    const timer = window.setInterval(() => void load(), 600)
+    const source = new EventSource(
+      `/api/requirements/${encodeURIComponent(requirementId)}/chat/events`,
+    )
+    source.addEventListener('revision', () => void load())
+    source.addEventListener('resource-error', (event) =>
+      setError(JSON.parse(event.data).error),
+    )
+    source.onerror = () => setError('群聊实时连接已断开，正在重连…')
     return () => {
+      source.close()
       controller.abort()
-      window.clearInterval(timer)
     }
   }, [requirementId])
 

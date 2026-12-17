@@ -13,6 +13,7 @@ use uuid::Uuid;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Operation {
+    Audit(AuditOps),
     Agent(AgentOps),
     Memory(MemoryOps),
     Chat(ChatOps),
@@ -34,7 +35,23 @@ pub enum Operation {
 }
 
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum AuditOps {
+    /// List recent Agent operations
+    List {
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long, default_value_t=20,value_parser=clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+    },
+    /// Inspect an Agent operation receipt
+    Get { id: i64 },
+}
+
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum AgentOps {
+    /// Inspect effective execution permissions
+    #[command(subcommand)]
+    Permission(PermissionOps),
     /// Update model or reasoning effort. Use "default" to clear an override
     Update {
         name: String,
@@ -49,6 +66,11 @@ pub enum AgentOps {
     /// Inspect configured models or change one Agent
     #[command(subcommand)]
     Model(ModelOps),
+}
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum PermissionOps {
+    /// Show configured and effective native permissions
+    Get { name: String },
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum SkillOps {
@@ -117,6 +139,13 @@ pub enum MemoryOps {
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum ChatOps {
+    /// List branches attached to a private session
+    Forks { session: String },
+    /// List mentions in a requirement
+    Mentions {
+        #[arg(long)]
+        requirement: Option<String>,
+    },
     /// List private sessions for an Agent
     List {
         #[arg(long)]
@@ -172,6 +201,12 @@ pub enum ChatOps {
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum RunOps {
+    /// Wait for a run to stop or need user input
+    Wait {
+        id: String,
+        #[arg(long, default_value_t=30,value_parser=clap::value_parser!(u32).range(1..=120))]
+        timeout: u32,
+    },
     /// List up to 100 recent runs
     List {
         #[arg(long)]
@@ -196,6 +231,19 @@ pub enum RunOps {
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum SpecOps {
+    /// Send a user message to an existing Spec planning session
+    Chat {
+        id: String,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        request_id: String,
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// Read Spec planning sessions
+    #[command(subcommand)]
+    Session(SpecSessionOps),
     /// Confirm the reviewed requirements or design revision
     Approve {
         id: String,
@@ -223,6 +271,18 @@ pub enum SpecOps {
     Task(PlanTaskOps),
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum SpecSessionOps {
+    List {
+        id: String,
+    },
+    Get {
+        id: String,
+        session: String,
+        #[arg(long, default_value = "")]
+        before: String,
+    },
+}
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum PlanTaskOps {
     /// Queue a plan item by its checklist ID
     Submit {
@@ -233,6 +293,25 @@ pub enum PlanTaskOps {
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum TodoOps {
+    /// Continue a stopped Todo conversation
+    Chat {
+        id: String,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        request_id: String,
+    },
+    /// Wait for a Todo attempt to finish or need user input
+    Wait {
+        id: String,
+        #[arg(long, default_value_t=30,value_parser=clap::value_parser!(u32).range(1..=120))]
+        timeout: u32,
+    },
+    /// Recover a failed progress document update
+    #[command(subcommand)]
+    Sync(SyncOps),
     /// Delete a stopped Todo subject to plan rules
     Delete { id: String },
     /// Read the task handoff index
@@ -251,6 +330,10 @@ pub enum TodoOps {
     /// Report acceptance results from the bound Review task
     #[command(subcommand)]
     Review(Submission),
+}
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum SyncOps {
+    Retry { message: String },
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum Submission {
@@ -273,6 +356,8 @@ pub struct Report {
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum Diagnostic {
+    /// Show the local trust model and native permissions
+    Permissions,
     /// Check configuration, executable and skills
     Agent { name: String },
     /// Check the OpenViking connection
@@ -288,6 +373,12 @@ impl Operation {
     pub(crate) fn permission(&self, ctx: &AgentContext) -> Option<&'static str> {
         use Operation::*;
         Some(match self {
+            Agent(AgentOps::Permission(_)) => "agent.permission.get",
+            Doctor(Some(Diagnostic::Permissions)) => "doctor.permissions",
+            Spec(SpecOps::Session(_)) => "spec.session.read",
+            Chat(ChatOps::Mentions { .. }) => "chat.mentions",
+            Todo(TodoOps::Wait { .. }) => "todo.wait",
+            Todo(TodoOps::Sync(_)) => "todo.sync.retry",
             Agent(AgentOps::Update { .. }) => "agent.update",
             Agent(AgentOps::Skill(SkillOps::List { .. })) => "agent.skill.list",
             Agent(AgentOps::Skill(SkillOps::Enable { .. })) => "agent.skill.enable",
@@ -343,6 +434,19 @@ pub(crate) async fn execute(
     use Operation::*;
     let local = &workflow.local;
     match op {
+        Audit(op) => crate::audit::read(local, op).await,
+        Agent(AgentOps::Permission(PermissionOps::Get { name })) => {
+            permission_view(local, &name).await
+        }
+        Doctor(Some(Diagnostic::Permissions)) => {
+            let mut agents = Vec::new();
+            for config in local.agents.list()? {
+                agents.push(permission_view(local, &config.name).await?);
+            }
+            Ok(
+                json!({"agents":agents,"transport":"loopback_http","agent_authorization":"run_token","process_isolation":"provider","main_agent":local.main_agent()}),
+            )
+        }
         Agent(op) => agent_operation(local, op, view.brief).await,
         Memory(MemoryOps::List { agent }) if view.brief || view.counting() => {
             let entries = local
@@ -499,6 +603,15 @@ async fn health(local: &LocalRuntime) -> Result<Value> {
     })
 }
 
+pub(crate) async fn permission_view(local: &LocalRuntime, name: &str) -> Result<Value> {
+    let config = local.agents.get(name)?;
+    let default = local.agents.default_permissions(config.provider)?;
+    Ok(
+        json!({"agent":name,"provider":config.provider,"configured_permissions":config.permissions,
+        "effective_permissions":config.permissions.unwrap_or(default),"main_agent":local.main_agent().as_deref()==Some(name)}),
+    )
+}
+
 async fn agent_operation(local: &LocalRuntime, op: AgentOps, brief: bool) -> Result<Value> {
     match op {
         AgentOps::Skill(SkillOps::List { name }) => Ok(json!(skills::status(
@@ -644,6 +757,33 @@ async fn spec_operation(
     let (id, action) = match op {
         Approve { id, revision } => return workflow.confirm_document(&id, &revision, false).await,
         Build { id, revision } => return workflow.confirm_document(&id, &revision, true).await,
+        Chat {
+            id,
+            text,
+            request_id,
+            session,
+        } => {
+            return Ok(
+                json!({"run":workflow.chat_with_options(&id,text,request_id,Default::default(),session.as_deref()).await?}),
+            );
+        }
+        Session(op) => {
+            let (id, session, before, list) = match op {
+                SpecSessionOps::List { id } => (id, String::new(), String::new(), true),
+                SpecSessionOps::Get {
+                    id,
+                    session,
+                    before,
+                } => (id, session, before, false),
+            };
+            visible_spec(workflow, ctx, &id).await?;
+            let history = workflow.spec_history(&id, &session, &before).await?;
+            return if list {
+                Ok(json!({"sessions":history["sessions"]}))
+            } else {
+                Ok(history)
+            };
+        }
         Task(PlanTaskOps::Submit { id, item }) => {
             visible_spec(workflow, ctx, &id).await?;
             return Ok(json!({"task":workflow.submit_spec_task(&id,&item).await?}));
@@ -670,6 +810,46 @@ async fn todo_operation(
 ) -> Result<Value> {
     use TodoOps::*;
     match op {
+        Chat {
+            id,
+            run,
+            text,
+            request_id,
+        } => Ok(json!({"run":workflow.task_chat(&id,&run,text,request_id).await?})),
+        Sync(SyncOps::Retry { message }) => {
+            let task_id = workflow
+                .read(|state| {
+                    state
+                        .messages
+                        .iter()
+                        .find(|m| m.id == message)
+                        .map(|m| m.task_id.clone())
+                })
+                .await
+                .context("task message not found")?;
+            visible_task(workflow, ctx, &task_id).await?;
+            workflow.retry_task_update(&message).await?;
+            Ok(json!({"retried":message}))
+        }
+        Wait { id, timeout } => {
+            let deadline = wait_deadline(timeout)?;
+            loop {
+                let task = visible_task(workflow, ctx, &id).await?;
+                let state = task.execution_state.as_deref().unwrap_or_default();
+                let ready = task.status == crate::local::TaskStatus::Done
+                    || task.error.is_some()
+                    || task.paused
+                    || wait_state(state);
+                if ready || tokio::time::Instant::now() >= deadline {
+                    return Ok(json!({"task":task,"timed_out":!ready}));
+                }
+                tokio::time::sleep_until(
+                    (tokio::time::Instant::now() + std::time::Duration::from_millis(200))
+                        .min(deadline),
+                )
+                .await;
+            }
+        }
         Delete { id } => {
             workflow.delete_task(&id).await?;
             Ok(json!({"deleted":id}))
@@ -724,9 +904,43 @@ async fn todo_operation(
     }
 }
 
+fn wait_deadline(timeout: u32) -> Result<tokio::time::Instant> {
+    ensure!(
+        (1..=120).contains(&timeout),
+        "timeout must be between 1 and 120 seconds"
+    );
+    Ok(tokio::time::Instant::now() + std::time::Duration::from_secs(timeout.into()))
+}
+fn wait_state(state: &str) -> bool {
+    matches!(
+        state,
+        "completed" | "failed" | "cancelled" | "waiting_input" | "waiting_approval"
+    )
+}
+
 async fn run_operation(local: &LocalRuntime, op: RunOps) -> Result<Value> {
     use rein_proto::hub::v1::{self as pb, control_command::Payload};
     let (id, key, payload) = match op {
+        RunOps::Wait { id, timeout } => {
+            let deadline = wait_deadline(timeout)?;
+            loop {
+                let snapshot: String =
+                    sqlx::query_scalar("SELECT snapshot FROM local_runs WHERE id=?")
+                        .bind(&id)
+                        .fetch_one(&local.store.pool)
+                        .await?;
+                let run: Value = serde_json::from_str(&snapshot)?;
+                let ready = wait_state(run["state"].as_str().unwrap_or_default());
+                if ready || tokio::time::Instant::now() >= deadline {
+                    return Ok(json!({"run":run,"timed_out":!ready}));
+                }
+                tokio::time::sleep_until(
+                    (tokio::time::Instant::now() + std::time::Duration::from_millis(200))
+                        .min(deadline),
+                )
+                .await;
+            }
+        }
         RunOps::List { .. } => unreachable!("list handled by query path"),
         RunOps::Get { id } => return Ok(json!(local.get(&id, 0).await?)),
         RunOps::Stop { id, command_id } => (
@@ -758,6 +972,14 @@ async fn chat_operation(
 ) -> Result<Value> {
     let local = &workflow.local;
     let (explicit, recipients, text, request_id) = match op {
+        ChatOps::Forks { session } => {
+            return Ok(json!({"forks":local.chat_forks(&session).await?}));
+        }
+        ChatOps::Mentions { requirement } => {
+            let id = requirement_id(ctx, requirement.as_deref())?;
+            return crate::web::mention_view(local, workflow, id, ctx.map(|c| c.agent_id.as_str()))
+                .await;
+        }
         ChatOps::List { agent } => {
             return local.session_list(&agent, view).await;
         }

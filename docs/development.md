@@ -14,7 +14,7 @@
 
 Console 在当前浏览器记住最近选择的需求、Agent 或 Spec，以及 Spec 标签页、任务详情页签和移动端面板；刷新后根据最新数据恢复，已删除的对象回退到可用页面。未保存的输入草稿不在恢复范围内。
 
-默认仅监听 `127.0.0.1:8920`。可在启动前用 `REIND_HTTP_ADDR=127.0.0.1:端口` 修改；端口 `0` 自动分配，`daemon start/status` 输出实际地址。只接受 loopback 和同源请求。
+默认仅监听 `127.0.0.1:8920`。可在启动前用 `REIND_HTTP_ADDR=127.0.0.1:端口` 修改；端口 `0` 自动分配，`daemon start/status` 输出实际地址。reind 将地址写入 `REIND_HOME/daemon-http.json`，CLI 从这里发现当前实例。Console 请求须通过同源检查。
 
 ```sh
 rein daemon start
@@ -47,4 +47,4 @@ npm run typecheck --prefix console
 npm run test:e2e --prefix console
 ```
 
-集成测试使用确定性的 Pi/Codex 子进程，验证协议、续聊、审批、取消、持久化、配置编辑和来源校验，不调用付费模型。
+集成测试使用确定性的 Pi/Codex 子进程，覆盖 HTTP 凭证、角色切换、续聊、审批、取消、持久化和来源校验。浏览器测试验证空闲 Spec 和群聊无需重复请求，以及直接写文件和收到群聊消息时能够刷新。测试无须调用付费模型。

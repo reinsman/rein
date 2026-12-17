@@ -34,6 +34,8 @@ pub(crate) struct AgentContext {
     pub source_message_id: Option<String>,
     #[serde(skip)]
     pub memory_enabled: bool,
+    #[serde(skip)]
+    pub native_permissions: crate::agents::Permissions,
 }
 
 impl AgentContext {
@@ -75,6 +77,10 @@ impl AgentContext {
                 "spec.resume",
                 "spec.verify",
                 "spec.task.submit",
+                "spec.session.read",
+                "chat.mentions",
+                "todo.wait",
+                "todo.sync.retry",
                 "todo.instruct",
                 "chat.send",
                 "chat.mention",
@@ -92,8 +98,13 @@ impl AgentContext {
         match self.role {
             RunRole::Coding => actions.push("todo.result.submit"),
             RunRole::Review => actions.push("todo.review.submit"),
-            RunRole::Group => actions.push("chat.history"),
-            RunRole::Spec => actions.extend(["spec.document.update", "chat.history"]),
+            RunRole::Group => actions.extend(["chat.history", "chat.mentions"]),
+            RunRole::Spec => actions.extend([
+                "spec.document.update",
+                "chat.history",
+                "spec.session.read",
+                "chat.mentions",
+            ]),
             _ => {}
         }
         if self.role != RunRole::Chat {
@@ -114,6 +125,8 @@ impl AgentContext {
                 "doctor",
                 "doctor.agent",
                 "doctor.memory",
+                "doctor.permissions",
+                "agent.permission.get",
                 "agent.update",
                 "agent.skill.list",
                 "agent.skill.enable",
