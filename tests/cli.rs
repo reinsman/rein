@@ -1191,7 +1191,10 @@ fn agents_default_to_rein_skills_and_can_opt_into_native_compatibility() {
         config["memory"] = json!({"provider": "disabled"});
         h.api("PUT", &agent_endpoint, config);
         let status = h.api("GET", &endpoint, Value::Null);
-        assert_eq!(status["names"], json!(["native-only", "project-only"]));
+        assert_eq!(
+            status["names"],
+            json!(["native-only", "project-only", "rein-platform"])
+        );
         let run = h.start(provider, "fixture-platform-memory", None);
         let disabled = json_agent_reply(&h.wait(&run, &["completed", "failed"]));
         assert_eq!(disabled["context"]["allowed_actions"], json!(["context"]));

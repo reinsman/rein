@@ -185,7 +185,7 @@ impl AgentConfig {
                 .skill_directories
                 .insert(0, directory.join("skills"));
         }
-        if self.skill_source == SkillSource::Native && self.memory_enabled() {
+        if self.skill_source == SkillSource::Native {
             let root = skills::platform_skill_directory(directory).canonicalize()?;
             if !options
                 .skill_directories

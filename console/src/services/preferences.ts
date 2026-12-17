@@ -154,4 +154,11 @@ export const preferencesService = {
   setDetailRatio(value: number) {
     storage.write('rein.detailRatio', value)
   },
+  userName(): string {
+    const value = storage.read('rein.userName')
+    return typeof value === 'string' && value.trim() ? value.trim() : 'Haibin'
+  },
+  setUserName(value: string) {
+    storage.write('rein.userName', value.trim() || 'Haibin')
+  },
 }

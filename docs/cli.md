@@ -7,9 +7,10 @@ rein daemon start
 rein daemon status
 rein daemon stop
 rein daemon restart
+rein daemon prune --days 30 --json
 ```
 
-`run.sh` / `stop.sh` 等价于 daemon start / stop。start 提供并打印地址，不自动启动浏览器。队列任务默认要求 Agent 无窗口运行浏览器测试和截图，不连接用户正在使用的浏览器；只有用户明确要求时才打开窗口。这个约束写在任务指令中，不改变原生 Agent 的权限或工具配置。
+`run.sh` / `stop.sh` 等价于 daemon start / stop。`daemon status` 与 `daemon stop` 在 `daemon-http.json` 缺失时也会检测 `daemon.lock`（及旧版 `reind.sock`），避免误报已停止。`daemon prune --days N` 清理超过指定天数的已结束运行记录、事件与审计日志。start 提供并打印地址，不自动启动浏览器。队列任务默认要求 Agent 无窗口运行浏览器测试和截图，不连接用户正在使用的浏览器；只有用户明确要求时才打开窗口。这个约束写在任务指令中，不改变原生 Agent 的权限或工具配置。
 
 
 ## 输出、分页和统计
@@ -74,13 +75,15 @@ rein project list --json
 rein project create --name 商城 --directory "$PWD" --json
 rein project get "$PROJECT_ID" --json
 rein project update "$PROJECT_ID" --description '管理订单和退款' --json
+rein project delete "$PROJECT_ID" --json
 rein requirement list --project "$PROJECT_ID" --json
 rein requirement create --project "$PROJECT_ID" --title 退款 --json
 rein requirement get "$REQUIREMENT_ID" --json
 rein requirement update "$REQUIREMENT_ID" --title 退款进度 --description '展示最新退款状态' --json
+rein requirement delete "$REQUIREMENT_ID" --json
 ```
 
-项目可更新 `--name` 和 `--description`，需求可更新 `--title` 和 `--description`。同一项目内需求标题唯一。项目工作目录由用户在 Console 中配置，或在本机创建项目时重复传入 `--directory` 指定绝对路径，第一个目录为默认目录。主 Agent 可以创建空目录列表的项目。
+项目可更新 `--name` 和 `--description`，需求可更新 `--title` 和 `--description`。同一项目内需求标题唯一。项目工作目录由用户在 Console 中配置，或在本机创建项目时重复传入 `--directory` 指定绝对路径，第一个目录为默认目录。主 Agent 可以创建空目录列表的项目。`project delete`、`requirement delete`、`spec delete` 仅限本机用户执行，要求目标下没有活跃中的运行或群聊回复。
 
 ## Spec 规划与文档
 
@@ -92,6 +95,7 @@ rein spec get "$SPEC_ID" --json
 rein spec document get "$SPEC_ID" requirements.md --json
 rein spec plan get "$SPEC_ID" --json
 rein spec plan diff "$SPEC_ID" --json
+rein spec delete "$SPEC_ID" --json
 ```
 
 `create` 创建 Spec，默认类型为 `feature`。`start` 发起首次规划对话，启动失败时复用原 Spec ID 重试。主 Agent 忙碌时需等该轮结束。文档可选 `requirements.md`、`design.md`、`tasks.md`。`plan get` 在规划期读取草稿，构建后返回当前执行计划。`plan diff` 预览待应用变更，确认和应用见 [Spec 工作流](spec-workflow.md)。

@@ -28,6 +28,7 @@ export function EntityDialog({
   editor,
   onClose,
   onSaved,
+  onDeleted,
 }: {
   editor: EntityEditor
   onClose: () => void
@@ -37,6 +38,7 @@ export function EntityDialog({
     projectId: string
     name: string
   }) => void
+  onDeleted?: (result: { kind: 'project' | 'requirement'; id: string }) => void
 }) {
   const [name, setName] = useState(
     editor.kind === 'spec' ? '' : (editor.project?.name ?? editor.requirement?.title ?? ''),
@@ -377,6 +379,42 @@ export function EntityDialog({
           className={project ? 'settings-status project-config-actions' : 'entity-actions'}
         >
           {project && <span>配置保存在本机 · 工作目录用于任务执行</span>}
+          {editing && (editor.kind === 'project' || editor.kind === 'requirement') && (
+            <Button
+              variant="outlined"
+              color="error"
+              disabled={saving}
+              onClick={async () => {
+                const targetName =
+                  editor.kind === 'project' ? editor.project!.name : editor.requirement!.title
+                const label = editor.kind === 'project' ? '项目' : '需求'
+                if (
+                  !window.confirm(
+                    `确定删除${label}「${targetName}」及其关联的 Spec 和任务吗？此操作不可撤销。`,
+                  )
+                )
+                  return
+                setSaving(true)
+                setError('')
+                try {
+                  if (editor.kind === 'project') {
+                    await reinService.deleteProject(editor.project!.id)
+                    onDeleted?.({ kind: 'project', id: editor.project!.id })
+                  } else {
+                    await reinService.deleteRequirement(editor.requirement!.id)
+                    onDeleted?.({ kind: 'requirement', id: editor.requirement!.id })
+                  }
+                  onClose()
+                } catch (failure) {
+                  setError(failure instanceof Error ? failure.message : `删除${label}失败`)
+                } finally {
+                  setSaving(false)
+                }
+              }}
+            >
+              删除{editor.kind === 'project' ? '项目' : '需求'}
+            </Button>
+          )}
           <Button variant="outlined" disabled={saving} onClick={onClose}>
             取消
           </Button>

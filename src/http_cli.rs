@@ -121,6 +121,27 @@ pub(crate) async fn respond(
                 local.remove_agent(&name).await?;
                 Response::AgentRemoved { name }
             }
+            Request::ProjectDelete { id } => {
+                workflow.delete_project(&id).await?;
+                Response::Data {
+                    data: serde_json::json!({"deleted": id}),
+                }
+            }
+            Request::RequirementDelete { id } => {
+                workflow.delete_requirement(&id).await?;
+                Response::Data {
+                    data: serde_json::json!({"deleted": id}),
+                }
+            }
+            Request::SpecDelete { id } => {
+                workflow.delete_spec(&id).await?;
+                Response::Data {
+                    data: serde_json::json!({"deleted": id}),
+                }
+            }
+            Request::PruneHistory { days } => Response::Data {
+                data: local.prune_history(days).await?,
+            },
             request => Response::Data {
                 data: agent_access::workflow_command(workflow, agent, request, &view).await?,
             },
@@ -199,14 +220,18 @@ pub(crate) fn route(request: &Request) -> Result<Route> {
         SearchAgentMemory { name, .. } => (POST, format!("{}/memory/search", agent(name)?)),
         ProjectList => (GET, "/api/projects".into()),
         ProjectGet { id } => (GET, format!("/api/projects/{}", segment(id)?)),
+        ProjectDelete { id } => (DELETE, format!("/api/projects/{}", segment(id)?)),
         ProjectCreate { .. } | ProjectUpdate { .. } => (POST, "/api/projects".into()),
         RequirementList { .. } => (GET, "/api/requirements".into()),
         RequirementCreate { .. } => (POST, "/api/requirements".into()),
         RequirementGet { id } => (GET, format!("/api/requirements/{}", segment(id)?)),
+        RequirementDelete { id } => (DELETE, format!("/api/requirements/{}", segment(id)?)),
         RequirementUpdate { id, .. } => (PATCH, format!("/api/requirements/{}", segment(id)?)),
         SpecList { .. } => (GET, "/api/specs".into()),
         SpecCreate { .. } => (POST, "/api/specs".into()),
         SpecGet { id } => (GET, spec(id)?),
+        SpecDelete { id } => (DELETE, spec(id)?),
+        PruneHistory { .. } => (POST, "/api/maintenance/prune".into()),
         SpecStart { id } => (POST, format!("{}/start", spec(id)?)),
         SpecDocument { id, name } | TaskHandoff { id, file: name } => (GET, artifact(id, name)?),
         SpecPlan { id } => (GET, format!("{}/plan", spec(id)?)),

@@ -1,0 +1,43 @@
+# Changelog
+
+本文件记录 Rein 的重要功能演进、性能优化、缺陷修复与工程改进。
+
+## [Unreleased] - 2026-12-18
+
+### 性能与存储优化
+- **SQLite 并发与写入优化**（`src/store.rs`、`migrations/0004_local.sql`）：
+  - WAL 模式下将同步策略由 `SqliteSynchronous::Full` 调整为 `SqliteSynchronous::Normal`，并增加 `busy_timeout(5s)` 与 4 连接读/写池，消除流式输出期间逐增量 `fsync` 导致的单连接阻塞。
+  - 为 `local_runs` 新增活跃运行部分索引 `local_runs_active`，避免后台调度与 SSE 高频查询退化为全表 JSON 解析扫描。
+- **工作流轮询去重**（`src/workflow/mod.rs`、`src/workflow/spec_runtime.rs`、`src/workflow/task_runtime.rs`）：
+  - 为 `Snapshot` 及相关状态结构实现 `PartialEq`，用内存结构比对替代 `edit` / `spec_tick` / `task_tick` 中每 400ms 的双次全量 `serde_json::to_vec` 序列化比对。
+  - `spec_tick` 跳过无活跃会话且无错误的 `Phase::Complete` 历史 Spec，空列表时直接早退。
+
+### 缺陷修复与升级兼容
+- **修复原生技能来源丢失 `rein-platform` 技能**（`src/agents/mod.rs`、`src/agents/skills.rs`）：
+  - 移除 `SkillSource::Native` 下对 `memory_enabled()` 的多余限制，未启用 OpenViking 的原生模式 Agent 也可正常发现和启用 `rein-platform` 统一技能。
+- **修复 `daemon status` / `daemon stop` 忽略 `daemon.lock` 误报已停止**（`src/lib.rs`、`src/bin/rein.rs`）：
+  - 当 `daemon-http.json` 缺失或不可达时额外检测 `daemon.lock` 与旧版 `reind.sock`，明确提示旧版实例或锁冲突，防止升级或异常状态下误报“已停止”。
+- **支持内置技能摘要追踪与原生 `rein-spec` 更新**（`src/agents/skills.rs`、`console/src/components/AgentSettings.tsx`）：
+  - 在 `~/.reind/skills/.bundled-digests.json` 追踪未改动的内置技能摘要，自动升级未自定义的内置技能并保留用户修改。
+  - `SkillStatus` 新增 `rein_spec_outdated` 字段，支持在 Console Agent 设置中一键更新原生目录中过期的 `rein-spec`。
+
+### 工作流并发与对象生命周期管理
+- **工作目录读写锁分级**（`src/execution/mod.rs`、`src/local.rs`、`src/workflow/task_runtime.rs`）：
+  - 引入 `DirectoryLockMode::Shared`（共享读）与 `DirectoryLockMode::Exclusive`（独占写）。`ReadOnly` Agent、`Review` 验收与 `Spec` 规划对话使用共享读锁可彼此并发，`Coding` 等写入执行继续持有独占写锁保护工作区。
+- **补齐 Project / Requirement / Spec 删除与历史数据清理**（`src/workflow/mod.rs`、`src/local.rs`、`src/web.rs`、`src/http_cli.rs`、`src/bin/rein.rs`）：
+  - 新增本机用户专属接口与 CLI：`DELETE /api/projects/{id}`（`rein project delete`）、`DELETE /api/requirements/{id}`（`rein requirement delete`）、`DELETE /api/specs/{id}`（`rein spec delete`），删除前校验无活跃执行与群聊回复。
+  - 新增维护接口与 CLI：`GET /api/maintenance/info`、`POST /api/maintenance/prune`（`rein daemon prune --days N`），支持查看数据目录及库/日志体积并按天数清理历史运行、事件和审计记录。
+
+### Console 产品闭环与清理
+- **补齐浏览器端管理能力**（`console/src/components/AgentSettings.tsx`、`EntityDialog.tsx`、`SpecPanel.tsx`）：
+  - 在 Agent 设置中新增在线/下线切换开关与删除 Agent 操作；在项目/需求编辑弹窗及 Spec 工作区新增删除入口。
+- **接入真实浏览器桌面通知与提示音**（`console/src/components/Settings.tsx`、`console/src/components/NodeStatus.tsx`）：
+  - 「通知」设置改为调用真实浏览器 `Notification.requestPermission()`，任务或 Spec 出现等待回复、异常或完成时按偏好推送桌面通知与提示音。
+- **清理早期 Demo 残留**（`console/src/App.tsx`、`Settings.tsx`、`reinService.ts`、`preferences.ts`）：
+  - 移除单机模式下无意义的假登录页（`Login.tsx`）与“退出登录”菜单，持久化本机用户昵称。
+  - 更新过时的“帮助”弹窗文案；将“数据与隐私”改造为展示真实 `REIND_HOME` 路径、SQLite/日志大小及真实过期记录清理，移除 `reinService` 中未使用的演示死代码。
+
+### 工程化与构建
+- **优化 `build.rs` 与新增 GitHub Actions CI**（`build.rs`、`.github/workflows/ci.yml`）：
+  - `build.rs` 基于 `console/package-lock.json` 内容印记自动触发 `npm ci`，并支持 `REIN_SKIP_CONSOLE_BUILD=1` 加速后端开发编译。
+  - 新增 `.github/workflows/ci.yml`，覆盖 Console lint/typecheck/build 及可选全量 Rust/Playwright E2E 检查。

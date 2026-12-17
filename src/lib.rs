@@ -125,10 +125,16 @@ pub enum Request {
     ProjectGet {
         id: String,
     },
+    ProjectDelete {
+        id: String,
+    },
     RequirementList {
         project_id: Option<String>,
     },
     RequirementGet {
+        id: String,
+    },
+    RequirementDelete {
         id: String,
     },
     SpecList {
@@ -136,6 +142,12 @@ pub enum Request {
     },
     SpecGet {
         id: String,
+    },
+    SpecDelete {
+        id: String,
+    },
+    PruneHistory {
+        days: u32,
     },
     TaskList {
         requirement_id: Option<String>,
@@ -306,6 +318,24 @@ struct WireRef<'a> {
     #[serde(flatten)]
     request: &'a Request,
     output: &'a output::Options,
+}
+
+pub fn daemon_lock_held() -> Result<bool> {
+    let path = runtime_path()?.join("daemon.lock");
+    let file = match fs::OpenOptions::new().read(true).write(true).open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(false),
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+pub fn legacy_socket_exists() -> Result<bool> {
+    Ok(runtime_path()?.join("reind.sock").exists())
 }
 
 pub fn daemon_pid() -> Result<Option<u32>> {

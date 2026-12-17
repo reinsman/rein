@@ -30,6 +30,7 @@ export interface AgentSkills {
   names: string[]
   entries: { name: string; path: string; enabled: boolean }[]
   rein_spec_installed: boolean
+  rein_spec_outdated?: boolean
   install_path: string | null
   source_path: string
   error: string | null

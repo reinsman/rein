@@ -39,10 +39,22 @@ fn main() {
     ] {
         println!("cargo:rerun-if-changed={path}");
     }
-    if !Path::new("console/node_modules").exists() {
-        npm(&["ci", "--no-audit", "--no-fund"]);
+    println!("cargo:rerun-if-env-changed=REIN_SKIP_CONSOLE_BUILD");
+    let skip_build = env::var("REIN_SKIP_CONSOLE_BUILD").as_deref() == Ok("1")
+        && Path::new("console/dist/index.html").is_file();
+    if !skip_build {
+        let lock_bytes = fs::read("console/package-lock.json").unwrap_or_default();
+        let stamp_path = Path::new("console/node_modules/.rein-lock-stamp");
+        let has_modules = Path::new("console/node_modules/.bin").is_dir();
+        let stamp_matches = fs::read(stamp_path).ok().as_deref() == Some(lock_bytes.as_slice());
+        if !has_modules || (stamp_path.exists() && !stamp_matches) {
+            npm(&["ci", "--no-audit", "--no-fund"]);
+            let _ = fs::write(stamp_path, &lock_bytes);
+        } else if !stamp_path.exists() {
+            let _ = fs::write(stamp_path, &lock_bytes);
+        }
+        npm(&["run", "build"]);
     }
-    npm(&["run", "build"]);
     let root = fs::canonicalize("console/dist").unwrap();
     let mut assets = Vec::new();
     files(&root, &mut assets);

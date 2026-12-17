@@ -35,6 +35,7 @@ export function SpecPanel({
   onSettings,
   notify,
   onDirtyChange,
+  onDeleted,
 }: {
   spec: Spec
   agentRunning: boolean
@@ -43,6 +44,7 @@ export function SpecPanel({
   onSettings: () => void
   notify: (message: string) => void
   onDirtyChange: (dirty: boolean) => void
+  onDeleted?: (id: string) => void
 }) {
   const [progress, setProgress] = useState<{
     phase: Spec['phase']
@@ -393,6 +395,28 @@ export function SpecPanel({
           {planning ? ` · ${planningStatus}` : ''}
           {spec.paused ? ' · 已暂停' : ''}
         </span>
+        <Button
+          size="small"
+          color="error"
+          disabled={saving || agentRunning}
+          onClick={async () => {
+            if (!window.confirm(`确定删除 Spec「${spec.title}」及其关联任务和文档吗？`)) return
+            setSaving(true)
+            setError('')
+            try {
+              await reinService.deleteSpec(spec.id)
+              onDirtyChange(false)
+              onDeleted?.(spec.id)
+              notify('Spec 已删除')
+            } catch (failure) {
+              setError(failure instanceof Error ? failure.message : '删除 Spec 失败')
+            } finally {
+              setSaving(false)
+            }
+          }}
+        >
+          删除
+        </Button>
         <Action label="Agent 角色配置" icon="settings" onClick={onSettings} />
       </header>
       {pendingPlan && (

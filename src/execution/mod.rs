@@ -60,8 +60,14 @@ pub struct LocalEvent {
 }
 
 // Project directories can overlap even when the two primary directories differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectoryLockMode {
+    Shared,
+    Exclusive,
+}
+
 #[derive(Clone, Default)]
-pub struct ExecutionManager(Arc<Mutex<HashMap<String, Vec<PathBuf>>>>);
+pub struct ExecutionManager(Arc<Mutex<HashMap<String, (Vec<PathBuf>, DirectoryLockMode)>>>);
 pub struct ExecutionPermit {
     manager: ExecutionManager,
     id: String,
@@ -73,35 +79,49 @@ impl Drop for ExecutionPermit {
 }
 impl ExecutionManager {
     fn blocker(
-        active: &HashMap<String, Vec<PathBuf>>,
+        active: &HashMap<String, (Vec<PathBuf>, DirectoryLockMode)>,
         directories: &[PathBuf],
+        mode: DirectoryLockMode,
     ) -> Option<&'static str> {
         if active.len() >= 4 {
             return Some("CAPACITY_REACHED");
         }
-        if active.values().flatten().any(|locked| {
-            directories
-                .iter()
-                .any(|path| path.starts_with(locked) || locked.starts_with(path))
+        if active.values().any(|(locked_dirs, locked_mode)| {
+            if mode == DirectoryLockMode::Shared && *locked_mode == DirectoryLockMode::Shared {
+                return false;
+            }
+            locked_dirs.iter().any(|locked| {
+                directories
+                    .iter()
+                    .any(|path| path.starts_with(locked) || locked.starts_with(path))
+            })
         }) {
             return Some("DIRECTORY_BUSY");
         }
         None
     }
 
-    pub(crate) fn pickup_blocker(&self, directories: &[PathBuf]) -> Option<&'static str> {
-        Self::blocker(&self.0.lock().unwrap(), directories)
+    pub(crate) fn pickup_blocker(
+        &self,
+        directories: &[PathBuf],
+        mode: DirectoryLockMode,
+    ) -> Option<&'static str> {
+        Self::blocker(&self.0.lock().unwrap(), directories, mode)
     }
 
-    pub fn reserve(&self, directories: Vec<PathBuf>) -> Result<ExecutionPermit> {
+    pub fn reserve(
+        &self,
+        directories: Vec<PathBuf>,
+        mode: DirectoryLockMode,
+    ) -> Result<ExecutionPermit> {
         let mut active = self.0.lock().unwrap();
-        match Self::blocker(&active, &directories) {
+        match Self::blocker(&active, &directories, mode) {
             Some("CAPACITY_REACHED") => anyhow::bail!("execution capacity reached"),
             Some(_) => anyhow::bail!("directory already has an active execution"),
             None => {}
         }
         let id = Uuid::new_v4().to_string();
-        active.insert(id.clone(), directories);
+        active.insert(id.clone(), (directories, mode));
         Ok(ExecutionPermit {
             manager: self.clone(),
             id,

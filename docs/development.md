@@ -10,7 +10,7 @@
 # Console: http://127.0.0.1:8920
 ```
 
-打开输出地址即可使用 Console。Rust 构建会自动安装 `console/` 的 npm 依赖、构建前端并将资源编入二进制，运行时无需 Node 或单独的静态服务器。`rein` 与 `reind` 需放在同一目录。也可 `cargo install --path . --locked`。
+打开输出地址即可使用 Console。Rust 构建（`build.rs`）会自动检测 `console/package-lock.json` 变化并安装依赖、构建前端并将资源编入二进制，运行时无需 Node 或单独的静态服务器。后端纯开发迭代时如已有 `console/dist/index.html`，可设置 `REIN_SKIP_CONSOLE_BUILD=1` 跳过重复前端构建。`rein` 与 `reind` 需放在同一目录。也可 `cargo install --path . --locked`。仓库内置 `.github/workflows/ci.yml` 用于 Console 与可选全量 Rust/E2E 回归检查。
 
 Console 在当前浏览器记住最近选择的需求、Agent 或 Spec，以及 Spec 标签页、任务详情页签和移动端面板；刷新后根据最新数据恢复，已删除的对象回退到可用页面。未保存的输入草稿不在恢复范围内。
 

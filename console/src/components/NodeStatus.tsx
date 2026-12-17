@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
@@ -137,20 +138,82 @@ const NoticeContext = createContext<{
   dismiss: (key: string) => void
 } | null>(null)
 
+function playNotificationSound() {
+  try {
+    const AudioContextClass =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AudioContextClass) return
+    const ctx = new AudioContextClass()
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    osc.type = 'sine'
+    osc.frequency.value = 660
+    gain.gain.value = 0.06
+    osc.connect(gain)
+    gain.connect(ctx.destination)
+    osc.start()
+    osc.stop(ctx.currentTime + 0.14)
+    osc.onended = () => void ctx.close()
+  } catch {
+    // Ignore audio context autoplay restrictions.
+  }
+}
+
 export function NodeStatusProvider({
   data,
   userName,
   viewedTaskId,
   viewedSpecId,
+  notifications,
   children,
 }: {
   data: AppData
   userName: string
   viewedTaskId?: string | null
   viewedSpecId?: string
+  notifications?: {
+    replyNotification: boolean
+    doneNotification: boolean
+    errorNotification: boolean
+    sound: boolean
+  }
   children: ReactNode
 }) {
   const { byScope, keys } = useMemo(() => collectNotices(data), [data])
+  const notifiedKeys = useRef<Set<string> | null>(null)
+  useEffect(() => {
+    if (!data.workflow?.spec_index || !data.workflow.task_index) return
+    if (notifiedKeys.current === null) {
+      notifiedKeys.current = new Set(keys)
+      return
+    }
+    if (!notifications) return
+    const fresh: Notice[] = []
+    for (const list of byScope.values()) {
+      for (const notice of list) {
+        if (notifiedKeys.current.has(notice.key)) continue
+        notifiedKeys.current.add(notice.key)
+        const enabled =
+          (notice.status === 'waiting' && notifications.replyNotification) ||
+          (notice.status === 'failed' && notifications.errorNotification) ||
+          (notice.status === 'completed' && notifications.doneNotification)
+        if (enabled) fresh.push(notice)
+      }
+    }
+    if (!fresh.length) return
+    if (notifications.sound) playNotificationSound()
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      const first = fresh[0]
+      const title = `Rein · ${statusDisplay[first.status].label}`
+      const body = first.detail || `有 ${fresh.length} 条新的任务或 Spec 状态更新。`
+      try {
+        new Notification(title, { body })
+      } catch {
+        // Ignore browser notification errors in restricted contexts.
+      }
+    }
+  }, [byScope, data.workflow, keys, notifications])
   const [seen, setSeen] = useState(
     () =>
       new Set(

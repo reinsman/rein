@@ -5,10 +5,8 @@ import {
   Button,
   CircularProgress,
   Dialog,
-  DialogActions,
   DialogContent,
   DialogTitle,
-  Divider,
   Drawer,
   Menu,
   MenuItem,
@@ -31,7 +29,6 @@ import { AgentChat } from './components/AgentChat'
 import { TaskDetails } from './components/TaskDetails'
 import { Settings } from './components/Settings'
 import { AgentSettings } from './components/AgentSettings'
-import { Login } from './components/Login'
 import { Action, AgentAvatar, Icon } from './components/shared'
 import { minimumPaneWidth, statusLabels } from './constants'
 import type { QueueRole } from './services/workflow'
@@ -69,13 +66,11 @@ export default function App() {
   const [accountAnchor, setAccountAnchor] = useState<HTMLElement | null>(null)
   const [settings, setSettings] = useState(false)
   const [configuredAgent, setConfiguredAgent] = useState<Agent | 'new' | null>(null)
-  const [logout, setLogout] = useState(false)
-  const [loggedIn, setLoggedIn] = useState(true)
   const [preferences, setPreferences] = useState(preferencesService.load)
   const [notice, setNotice] = useState('')
   const [info, setInfo] = useState<'help' | 'profile' | 'members' | null>(null)
-  const [userName, setUserName] = useState('Haibin')
-  const [nameDraft, setNameDraft] = useState('Haibin')
+  const [userName, setUserName] = useState(preferencesService.userName)
+  const [nameDraft, setNameDraft] = useState(preferencesService.userName)
   const [createStatus, setCreateStatus] = useState<TaskStatus | null>(null)
   const [taskTitle, setTaskTitle] = useState('')
   const [taskRole, setTaskRole] = useState<QueueRole>('coding')
@@ -280,19 +275,6 @@ export default function App() {
       </Alert>
     </Snackbar>
   )
-  if (!loggedIn)
-    return (
-      <>
-        <Login
-          onLogin={() => {
-            setLoggedIn(true)
-            notify('已进入 Rein')
-          }}
-          notify={notify}
-        />
-        {snackbar}
-      </>
-    )
   if (!data || (!navigationReady && !data.projectError && !data.workflowError && !data.agentError))
     return (
       <div className="app-loading">
@@ -492,6 +474,20 @@ export default function App() {
                 if (dirty) dirtySpec.current = selectedSpec.id
                 else if (dirtySpec.current === selectedSpec.id) dirtySpec.current = undefined
               }}
+              onDeleted={() => {
+                const req = data.requirements.find((r) => r.id === selectedSpec.requirement_id)
+                if (req) {
+                  changeScope({
+                    id: req.id,
+                    title: req.title,
+                    label: '当前需求',
+                    projectId: req.projectId,
+                    requirementId: req.id,
+                  })
+                } else {
+                  changeScope(defaultScope)
+                }
+              }}
             />
           ) : (
             <TaskPanel
@@ -588,16 +584,6 @@ export default function App() {
             {item.label}
           </MenuItem>
         ))}
-        <Divider />
-        <MenuItem
-          onClick={() => {
-            setAccountAnchor(null)
-            setLogout(true)
-          }}
-        >
-          <Icon name="logout" />
-          退出登录
-        </MenuItem>
       </Menu>
       <Settings
         open={settings}
@@ -609,37 +595,6 @@ export default function App() {
         }}
         notify={notify}
       />
-      <Dialog
-        open={logout}
-        onClose={() => setLogout(false)}
-        className="logout-dialog"
-        slotProps={{
-          paper: { sx: { width: 440, height: 220, maxWidth: 'calc(100vw - 32px)', margin: 2 } },
-        }}
-      >
-        <DialogTitle>退出登录？</DialogTitle>
-        <DialogContent>
-          <p>确定要退出 Rein 吗？下次使用时需要重新登录。</p>
-        </DialogContent>
-        <DialogActions>
-          <Button variant="outlined" onClick={() => setLogout(false)}>
-            取消
-          </Button>
-          <Button
-            variant="contained"
-            color="error"
-            onClick={() => {
-              setLogout(false)
-              setSelectedTask(null)
-              setSettings(false)
-              setMobileNav(false)
-              setLoggedIn(false)
-            }}
-          >
-            退出登录
-          </Button>
-        </DialogActions>
-      </Dialog>
       <Dialog open={!!info} onClose={() => setInfo(null)} fullWidth maxWidth="sm">
         <DialogTitle className="dialog-title">
           {info === 'profile' ? '个人' : info === 'members' ? '群聊成员' : '帮助'}
@@ -661,7 +616,9 @@ export default function App() {
               className="profile-form"
               onSubmit={(e) => {
                 e.preventDefault()
-                setUserName(nameDraft.trim())
+                const savedName = nameDraft.trim()
+                setUserName(savedName)
+                preferencesService.setUserName(savedName)
                 setInfo(null)
                 notify('个人资料已更新')
               }}
@@ -683,12 +640,16 @@ export default function App() {
             <div className="help-content">
               <h3>Rein</h3>
               <p>
-                在左侧切换项目与需求，群聊和任务栏会展示对应范围。拖动中间分隔线调整宽度，也可聚焦分隔线后使用左右方向键。
+                在左侧切换项目、需求、Spec 或 Agent。拖动中间分隔线可调整宽度，也可聚焦分隔线后使用左右方向键；按 ⌘K / Ctrl+K 可快速搜索项目与需求。
               </p>
-              <p>点击任务打开详情，切换活动、CLI 和结果；接管输入后可以向模拟终端发送命令。</p>
-              <p>Enter 发送消息，Shift + Enter 换行。配置入口位于个人头像菜单中。</p>
+              <p>
+                在 Spec 工作区与主 Agent 审阅需求、设计与任务计划；点击 Todo 任务可打开详情查看 Agent 会话、实时文件变更与交接产物。
+              </p>
+              <p>
+                Enter 发送消息，Shift + Enter 换行；Agent 运行中可使用 Ctrl / ⌘ + Enter 立即发送指导（Steer）。
+              </p>
               <Alert severity="info">
-                独立 Agent 对话连接本机 reind；Memory、任务终端和结果页中的示意内容仍为界面占位。
+                所有项目、Spec、Todo、会话历史与 OpenViking 记忆均由本机 reind 持久化管理，并可通过 rein CLI 与 Console 同步操作。
               </Alert>
             </div>
           )}
@@ -791,6 +752,17 @@ export default function App() {
               `${result.kind === 'project' ? '项目' : result.kind === 'spec' ? 'Spec' : '需求'}已${editing ? '更新' : '创建'}`,
             )
           }}
+          onDeleted={(result) => {
+            if (
+              (result.kind === 'project' &&
+                (scope.projectId === result.id || currentProjectId === result.id)) ||
+              (result.kind === 'requirement' &&
+                (scope.requirementId === result.id || currentRequirementId === result.id))
+            ) {
+              changeScope(defaultScope)
+            }
+            notify(`${result.kind === 'project' ? '项目' : '需求'}已删除`)
+          }}
         />
       )}
       {configuredAgent && (
@@ -804,8 +776,12 @@ export default function App() {
             )
             if (configuredAgent === 'new') {
               setConfiguredAgent(null)
-              notify(`Agent 已保存，请使用 rein agent up ${agent.name} 上线`)
+              notify(`Agent 已保存，可在 Agent 设置中上线或使用 rein agent up ${agent.name}`)
             }
+          }}
+          onDeleted={(name) => {
+            if (scope.agentId === name) changeScope(defaultScope)
+            notify(`Agent「${name}」已删除`)
           }}
         />
       )}
@@ -820,6 +796,7 @@ export default function App() {
       userName={userName}
       viewedTaskId={selectedTask}
       viewedSpecId={specVisible ? selectedSpec?.id : undefined}
+      notifications={preferences}
     >
       {workspace}
     </NodeStatusProvider>

@@ -22,6 +22,7 @@ pub struct SkillStatus {
     pub names: Vec<String>,
     pub entries: Vec<SkillEntry>,
     pub rein_spec_installed: bool,
+    pub rein_spec_outdated: bool,
     pub install_path: Option<PathBuf>,
     pub source_path: PathBuf,
     pub error: Option<String>,
@@ -50,20 +51,27 @@ pub fn prepare_source(directory: &Path) -> Result<()> {
             "skill source directories must not be symlinks"
         );
     }
+    let digests_path = root.join(".bundled-digests.json");
+    let mut tracked_digests: BTreeMap<String, String> = fs::read(&digests_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let mut digests_changed = false;
     for (name, contents) in [
         ("rein-spec/references/design-feature.md", FEATURE_DESIGN),
         ("rein-spec/references/design-bugfix.md", BUGFIX_DESIGN),
         ("rein-spec/SKILL.md", REIN_SPEC),
         ("rein-platform/SKILL.md", REIN_PLATFORM),
     ] {
+        let bundled_digest = format!("{:x}", Sha256::digest(contents.as_bytes()));
         let path = root.join(name);
         if !path.try_exists()? {
             publish(&path, contents.as_bytes())?;
-        } else if name.ends_with("/SKILL.md") && fs::symlink_metadata(&path)?.is_file() {
-            // Upgrade only known bundled versions of each skill.
-            let digest = Sha256::digest(fs::read(&path)?);
-            let digest = format!("{digest:x}");
-            if (name == "rein-spec/SKILL.md"
+        } else if fs::symlink_metadata(&path)?.is_file() {
+            // Upgrade unmodified bundled versions without clobbering user customizations.
+            let digest = format!("{:x}", Sha256::digest(fs::read(&path)?));
+            let matches_tracked = tracked_digests.get(name).map(String::as_str) == Some(digest.as_str());
+            let matches_legacy = (name == "rein-spec/SKILL.md"
                 && digest == "d9f6af445a9921b5fb4d205d6178818585ea8582e5468cf63690557d46bbf7e2")
                 || (name == "rein-platform/SKILL.md"
                     && matches!(
@@ -74,11 +82,18 @@ pub fn prepare_source(directory: &Path) -> Result<()> {
                             | "77ff6cc3e05bbc186341df40c39b0cee19eb7137f71e82cf7c39706841e65a79"
                             | "7c224e31aa161ce75117a49c114cbefd872a8045bd7226cde95d898c40b1a1e6"
                             | "86441e9402fa97783fc97cad85f92bcde6adb7bbc4301e9bce75cfa52f83e196"
-                    ))
-            {
+                    ));
+            if digest != bundled_digest && (matches_tracked || matches_legacy) {
                 super::write_file(&path, contents.as_bytes(), true)?;
             }
         }
+        if tracked_digests.get(name).map(String::as_str) != Some(bundled_digest.as_str()) {
+            tracked_digests.insert(name.to_owned(), bundled_digest);
+            digests_changed = true;
+        }
+    }
+    if digests_changed {
+        let _ = super::write_json(&digests_path, &tracked_digests);
     }
     Ok(())
 }
@@ -189,6 +204,32 @@ fn copy_resource(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+fn update_resource(source: &Path, target: &Path) -> Result<()> {
+    let kind = fs::symlink_metadata(source)?.file_type();
+    if kind.is_dir() {
+        fs::create_dir_all(target)?;
+        let meta = fs::symlink_metadata(target)?;
+        ensure!(
+            meta.is_dir() && !meta.file_type().is_symlink(),
+            "技能目标目录不能是符号链接：{}",
+            target.display()
+        );
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            update_resource(&entry.path(), &target.join(entry.file_name()))?;
+        }
+    } else {
+        ensure!(
+            kind.is_file(),
+            "技能资源必须是普通文件或目录：{}",
+            source.display()
+        );
+        let bytes = fs::read(source)?;
+        super::write_file(target, &bytes, true)?;
+    }
+    Ok(())
+}
+
 fn skill_name(path: &Path) -> Result<Option<String>> {
     let contents = fs::read_to_string(path)?;
     let mut lines = contents.lines();
@@ -295,7 +336,7 @@ pub fn discover(config: &AgentConfig, directory: &Path) -> Result<Vec<SkillEntry
     } else {
         roots(config)?
     };
-    if config.skill_source == SkillSource::Native && config.memory_enabled() {
+    if config.skill_source == SkillSource::Native {
         directories.push(platform_skill_directory(directory));
     }
     directories.extend(config.skill_directories.clone());
@@ -332,6 +373,7 @@ pub fn status(config: &AgentConfig, directory: &Path) -> SkillStatus {
         names: vec![],
         entries: vec![],
         rein_spec_installed: false,
+        rein_spec_outdated: false,
         install_path: None,
         source_path: directory.join("skills/rein-spec"),
         error: None,
@@ -354,10 +396,19 @@ pub fn status(config: &AgentConfig, directory: &Path) -> SkillStatus {
             .iter()
             .map(|entry| entry.name.clone())
             .collect();
+        let source_digest = fs::read(status.source_path.join("SKILL.md"))
+            .ok()
+            .map(|bytes| Sha256::digest(bytes));
         for root in roots {
             let manifest = root.join("rein-spec/SKILL.md");
             if manifest.is_file() && skill_name(&manifest)?.as_deref() == Some("rein-spec") {
                 status.rein_spec_installed = true;
+                if let Some(expected) = &source_digest
+                    && let Ok(installed) = fs::read(&manifest)
+                    && &Sha256::digest(installed) != expected
+                {
+                    status.rein_spec_outdated = true;
+                }
             }
         }
         status.names = names.into_iter().collect();
@@ -374,7 +425,7 @@ pub fn install(config: &AgentConfig, directory: &Path) -> Result<SkillStatus> {
     if let Some(error) = current.error {
         bail!("{error}");
     }
-    if current.rein_spec_installed {
+    if current.rein_spec_installed && !current.rein_spec_outdated {
         return Ok(current);
     }
     let contents = fs::read(current.source_path.join("SKILL.md"))
@@ -385,6 +436,19 @@ pub fn install(config: &AgentConfig, directory: &Path) -> Result<SkillStatus> {
     );
     let target = current.install_path.context("无法确定技能安装目录")?;
     fs::create_dir_all(target.parent().context("缺少技能目录")?)?;
+    if current.rein_spec_installed && target.is_dir() {
+        for entry in fs::read_dir(&current.source_path)? {
+            let entry = entry?;
+            let dest = target.join(entry.file_name());
+            if entry.file_name() == "SKILL.md" {
+                super::write_file(&dest, &contents, true)?;
+            } else {
+                update_resource(&entry.path(), &dest)?;
+            }
+        }
+        fs::File::open(&target)?.sync_all()?;
+        return Ok(status(config, directory));
+    }
     fs::create_dir(&target).with_context(|| {
         format!(
             "无法创建 {}；已有目录不会被覆盖，请检查后重试",

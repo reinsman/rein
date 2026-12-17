@@ -6,3 +6,4 @@
 - [命令行](cli.md)与[Agent 配置](agents.md)
 - [OpenViking 记忆](memory.md)
 - [开发与验证](development.md)、[Console 集成](console-integration.md)及[CLI 验证](cli-testing.md)
+- [变更日志 (CHANGELOG)](CHANGELOG.md)

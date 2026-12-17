@@ -20,6 +20,8 @@ Console 通过同源检查，Agent CLI 通过 HTTP Bearer 令牌按轮授权。�
 | `GET /api/requirements/{id}` | `rein requirement get ID` | 返回需求和所属项目摘要 |
 | `POST /api/requirements` | `rein requirement create` | 提交 `project_id`、`title`，可选 `description`。服务端生成 ID |
 | `PATCH /api/requirements/{id}` | `rein requirement update ID` | 只提交改动的 `title` 或 `description`，可用空字符串清空描述 |
+| `DELETE /api/requirements/{id}` | `rein requirement delete ID` | 仅限本机用户，无活跃执行时删除需求及其关联 Spec/任务 |
+| `DELETE /api/projects/{id}` | `rein project delete ID` | 仅限本机用户，无活跃执行时删除项目及下属需求/Spec/任务 |
 
 新增和更新返回 `project_id` 与 `requirement`。找不到项目或需求返回 404，同一项目内标题重复返回 409。需求保存在项目 JSON 中。reind 在锁内读取最新内容并应用变更，不同字段的修改会合并，同一字段以最后一次写入为准。
 
@@ -29,11 +31,12 @@ Console 通过同源检查，Agent CLI 通过 HTTP Bearer 令牌按轮授权。�
 
 | HTTP | 用途 |
 | --- | --- |
-| `GET /api/specs?requirement_id=ID`、`GET /api/specs/{id}` | 查询 Spec 列表或单项详情，包含阶段、计划、可否进入下一阶段和计划变更标志 |
+| `GET /api/specs?requirement_id=ID`、`GET /api/specs/{id}`、`DELETE /api/specs/{id}` | 查询 Spec 列表/详情，或在无活跃执行时删除 Spec |
 | `GET /api/tasks?requirement_id=ID`、`GET /api/tasks/{id}` | 查询 Todo 列表或单项详情。列表附带对应的任务消息、文档同步结果和会话关联 |
 | `GET /api/agents/roles`、`POST /api/agents/roles` | 读取或保存角色配置。单一主 Agent 兼任系统管理和 Spec 规划 |
 | `GET /api/requirements/{id}/chat/mentions` | 查询该需求的群聊提及和已读标记 |
 | `POST /api/requirements/{id}/chat/mentions/read` | 每次提交最多 128 个属于该需求的提及键 |
+| `GET /api/maintenance/info`、`POST /api/maintenance/prune` | 查看本机数据目录与 SQLite/日志体积，或按保留天数清理历史运行、事件和审计记录 |
 
 打开需求时，Console 按需求加载 Spec 和 Todo。Agent 记忆页通过 `agent_id` 限定关联记录。Todo 默认隐藏已被替代且不再运行的任务，可用 `include_superseded=true` 查询历史。任务续聊通过单项详情确认当前执行。
 

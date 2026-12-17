@@ -146,13 +146,16 @@ pub fn router(
         .route("/api/runs/{id}/reply", post(reply))
         .route("/api/runs/{id}/instruction", post(instruction))
         .route("/api/projects", get(projects).post(save_project))
+        .route("/api/projects/{id}", axum::routing::delete(delete_project))
         .route(
             "/api/requirements",
             get(requirements).post(create_requirement),
         )
         .route(
             "/api/requirements/{id}",
-            get(get_requirement).patch(update_requirement),
+            get(get_requirement)
+                .patch(update_requirement)
+                .delete(delete_requirement),
         )
         // The static path also matches an existing Agent named "roles".
         .route(
@@ -171,7 +174,10 @@ pub fn router(
             get(requirement_mentions),
         )
         .route("/api/specs", get(specs).post(create_spec))
-        .route("/api/specs/{id}", get(get_spec))
+        .route(
+            "/api/specs/{id}",
+            get(get_spec).delete(delete_spec),
+        )
         .route("/api/specs/{id}/events", get(spec_events))
         .route("/api/specs/{id}/action", post(spec_action))
         .route("/api/specs/{id}/chat", post(spec_chat))
@@ -204,6 +210,8 @@ pub fn router(
         .route("/api/tasks/{id}/action", post(task_action))
         .route("/api/tasks/{id}/chat", post(task_chat))
         .route("/api/task-messages/{id}/retry", post(retry_task_update))
+        .route("/api/maintenance/info", get(maintenance_info))
+        .route("/api/maintenance/prune", post(prune_history))
         .fallback(asset)
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), same_origin))
@@ -767,6 +775,29 @@ struct TaskAction {
 async fn delete_task(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
     s.workflow.delete_task(&id).await?;
     Ok(Json(json!({"ok":true})))
+}
+async fn delete_spec(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    s.workflow.delete_spec(&id).await?;
+    Ok(Json(json!({"deleted":id})))
+}
+async fn delete_requirement(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    s.workflow.delete_requirement(&id).await?;
+    Ok(Json(json!({"deleted":id})))
+}
+async fn delete_project(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    s.workflow.delete_project(&id).await?;
+    Ok(Json(json!({"deleted":id})))
+}
+async fn maintenance_info(State(s): State<WebState>) -> ApiResult {
+    Ok(Json(s.local.maintenance_info()))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PruneRequest {
+    days: u32,
+}
+async fn prune_history(State(s): State<WebState>, Json(body): Json<PruneRequest>) -> ApiResult {
+    Ok(Json(s.local.prune_history(body.days).await?))
 }
 async fn task_action(
     State(s): State<WebState>,

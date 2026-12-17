@@ -22,11 +22,11 @@ add 只保存配置，初始下线；执行 `rein agent up <名称>` 上线后�
 
 系统配置的「Agent 配置」可按类型切换配置来源。开启独立配置后可查看和编辑共享文件。「Agent 角色」负责角色与调度。每个 Agent 的「模型与思考」可覆盖当前类型配置的默认值。
 
-侧栏每个 Agent 的齿轮打开独立配置弹窗，沿用系统配置样式。可保存权限、模型 ID、思考强度、默认技能来源、附加技能目录和技能启停，也可修改本地运行参数；运行中的 Agent 拒绝修改。保存写入本机 Agent JSON，下次运行时读取，包括续聊。名称关联历史，不能通过编辑改名。
+侧栏每个 Agent 的齿轮打开独立配置弹窗，沿用系统配置样式。可在「基本设置」直接切换 Agent 上线/下线状态或删除空闲 Agent，并保存权限、模型 ID、思考强度、默认技能来源、附加技能目录和技能启停，也可修改本地运行参数；运行中的 Agent 拒绝修改或下线。保存写入本机 Agent JSON，下次运行时读取，包括续聊。名称关联历史，不能通过编辑改名。
 
 系统配置的「Agent 配置」可设置 Codex 的默认权限模式。请求审批（`workspace_write`，也接受 `ask_for_approval`）使用工作区写入沙箱，需要额外权限时由用户审批。帮我审批（`approve_for_me`）使用同样的沙箱和 `on-request` 策略，由 Codex 自动审查符合条件的请求。完全访问（`full_access`）使用 `danger-full-access` 和 `never`，也是 Rein 的初始默认值。已有的 `read_only` 配置继续使用只读沙箱，直到用户更改模式。Agent JSON 中省略 `permissions` 即继承类型默认值，显式填写则覆盖。有效权限在下一轮执行时应用。Pi 固定显示完全访问，按启动账户和运行环境的权限执行。模型和 `reasoning_effort` 留空时沿用 CLI 配置，具体组合由原生 CLI 校验。
 
-技能默认使用 Rein 管理的 `<REIND_HOME>/skills`（通常为 `~/.reind/skills`），不自动加载原生用户或项目技能目录；Agent 设置的 SKILL 配置显示来源选项和只读的实际默认目录。`skill_source` 默认为 `rein`，保存时可省略；选择 `native` 可恢复原生用户／项目目录发现，兼容不支持指定目录的 CLI。`skill_directories` 只保存附加绝对目录，默认留空，运行时添加管理目录不会写回该字段。`disabled_skills` 为禁用技能的绝对 `SKILL.md` 路径，仅对当前 Agent 的执行生效，不修改共享技能文件或用户级 CLI 配置。默认模式下 Pi 只显式加载已启用的文件技能，Codex 通过额外目录发现和会话级技能配置筛选。Pi 筛选覆盖发现的文件技能，包和扩展技能需通过原生配置管理。
+技能默认使用 Rein 管理的 `<REIND_HOME>/skills`（通常为 `~/.reind/skills`），不自动加载原生用户或项目技能目录；Agent 设置的 SKILL 配置显示来源选项和只读的实际默认目录。`skill_source` 默认为 `rein`，保存时可省略；选择 `native` 可恢复原生用户／项目目录发现，同时仍会自动发现 Rein 提供的统一平台技能 `rein-platform`。`skill_directories` 只保存附加绝对目录，默认留空，运行时添加管理目录不会写回该字段。`disabled_skills` 为禁用技能的绝对 `SKILL.md` 路径，仅对当前 Agent 的执行生效，不修改共享技能文件或用户级 CLI 配置。默认模式下 Pi 只显式加载已启用的文件技能，Codex 通过额外目录发现和会话级技能配置筛选。Pi 筛选覆盖发现的文件技能，包和扩展技能需通过原生配置管理。
 
 ```sh
 rein agent add pi helper --directory "$PWD" \
@@ -78,6 +78,6 @@ Agent 配置示例：
 
 ## Spec Skill
 
-选择主 Agent 时，reind 按该 Agent 的默认来源及附加目录检查已启用的 `rein-spec`；Rein 管理目录中已启用时无需复制到原生目录。原生兼容模式缺少该技能时，Console 保留来源、安装目标和确认弹窗；Agent 设置另提供「原生目录备用安装」。只有点击“允许安装”才将 `~/.reind/skills/rein-spec/` 的完整内容复制到原生默认技能目录：Pi 使用 `~/.pi/agent/skills/`（跟随 `native_config` 或 `PI_CODING_AGENT_DIR`），Codex 使用 `~/.agents/skills/`。`REIND_HOME` 会改变技能源目录。首次启动从随程序分发的技能初始化源文件，保留已有源文件和原生技能，不自动覆盖更新。共用技能目录的 Agent 会共享安装结果，下次原生执行时发现技能。
+选择主 Agent 时，reind 按该 Agent 的默认来源及附加目录检查已启用的 `rein-spec`；Rein 管理目录中已启用时无需复制到原生目录。原生兼容模式缺少该技能或已安装版本低于当前内置版本（`rein_spec_outdated`）时，Console 保留来源、安装目标和确认弹窗，并支持在 Agent 设置的「原生目录备用安装」中一键安装或更新。只有点击“允许安装”或“更新 rein-spec”才将 `~/.reind/skills/rein-spec/` 的内容写入原生默认技能目录：Pi 使用 `~/.pi/agent/skills/`（跟随 `native_config` 或 `PI_CODING_AGENT_DIR`），Codex 使用 `~/.agents/skills/`。`REIND_HOME` 会改变技能源目录。reind 通过 `.bundled-digests.json` 追踪未改动的内置技能摘要，自动升级未修改的内置源文件并保留用户自定义编辑。共用技能目录的 Agent 会共享安装结果，下次原生执行时发现技能。
 
 技能标签来自所选来源及附加目录中的技能文件，表示已发现；是否启用以该 Agent 的技能开关为准，不代表原生 CLI 的完整技能清单，也不包含插件技能。检查使用 reind 的用户环境，不执行 `prepare`；若 `prepare` 改写 HOME 或技能目录，需自行核对原生实际加载位置。

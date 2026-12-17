@@ -309,30 +309,6 @@ export const reinService = {
       }
     }
   },
-  async login(email: string, password: string) {
-    if (!email.includes('@') || password.length < 4)
-      throw new Error('请输入有效邮箱和至少 4 位演示密码。')
-    return { name: 'Haibin', mode: 'demo' as const }
-  },
-  async sendMessage(scopeId: string, content: string) {
-    const requirement = data.requirements.find((r) => r.id === scopeId)
-    if (!requirement) throw new Error('请选择需求。')
-    const task = content.match(/^(?:请)?(?:添加|新建)(?:一个)?任务[：:\s]*([\s\S]+)/)
-    if (task) {
-      await workflowService.createTask(scopeId, task[1].trim().slice(0, 80), content)
-      await loadResource('tasks')
-    } else if (!data.workflow?.settings.main_agent)
-      throw new Error('请在系统配置中设置主 Agent，或使用“添加任务：任务内容”。')
-    else throw new Error('需求页可用“添加任务：任务内容”创建任务；Spec 技术讨论请进入对应 Spec。')
-    data.messages.push({
-      id: crypto.randomUUID(),
-      scopeId,
-      authorId: 'user',
-      time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
-      content,
-    })
-    publish()
-  },
   async updateTask(id: string, patch: Partial<Pick<Task, 'status' | 'execution' | 'statusText'>>) {
     const task = data.tasks.find((t) => t.id === id)
     if (!task) throw new Error('任务不存在。')
@@ -366,8 +342,30 @@ export const reinService = {
       { todo: '移至待开始', running: '开始任务', done: '确认完成任务' }[status],
     )
   },
-  async command(_taskId: string, _agentId: string, _command: string) {
-    throw new Error('任务终端尚未连接，请在 Agent 对话中发送消息。')
+  async deleteProject(id: string) {
+    await localService.deleteProject(id)
+    if (projectRefresh) await projectRefresh
+    await refreshProjects()
+  },
+  async deleteRequirement(id: string) {
+    await localService.deleteRequirement(id)
+    if (projectRefresh) await projectRefresh
+    await refreshProjects()
+  },
+  async deleteSpec(id: string) {
+    await localService.deleteSpec(id)
+    await loadResource('specs')
+    await loadResource('tasks')
+  },
+  async setAgentAvailability(name: string, enabled: boolean) {
+    await localService.setAgentAvailability(name, enabled)
+    if (refresh) await refresh
+    await refreshAgents()
+  },
+  async removeAgent(name: string) {
+    await localService.removeAgent(name)
+    if (refresh) await refresh
+    await refreshAgents()
   },
   async createTask(requirementId: string, title: string, role: QueueRole = 'coding') {
     const previous = projects.find((p) => p.requirements.some((r) => r.id === requirementId))
@@ -462,9 +460,8 @@ export const reinService = {
   async exportData() {
     return JSON.stringify({ mode: 'local', ...data }, null, 2)
   },
-  async reset() {
-    await refreshAgents()
-  },
+  maintenanceInfo: () => localService.maintenanceInfo(),
+  pruneHistory: (days: number) => localService.pruneHistory(days),
 }
 export const defaultScope: ChatScope = { id: 'overview', title: '选择需求或 Agent', label: '项目' }
 export function tasksInScope(data: AppData, scope: ChatScope) {

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Alert,
   Button,
@@ -64,8 +64,30 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
   const [status, setStatus] = useState('更改自动保存')
   const [hasDraft, setHasDraft] = useState(false)
   const [showDraftWarning, setShowDraftWarning] = useState(false)
+  const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
+  )
+  const [maintenance, setMaintenance] = useState<{
+    data_dir: string
+    db_size_bytes: number
+    log_size_bytes: number
+  } | null>(null)
+  const [pruning, setPruning] = useState(false)
   const activeCategory = categories[category]
   const memorySettings = activeCategory === memoryCategory
+  useEffect(() => {
+    if (!open || category !== 5) return
+    let active = true
+    void reinService
+      .maintenanceInfo()
+      .then((info) => {
+        if (active) setMaintenance(info)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [open, category])
   function updateDraft(dirty: boolean) {
     setHasDraft(dirty)
     if (!dirty) setShowDraftWarning(false)
@@ -112,11 +134,47 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = 'rein-demo-data.json'
+    a.download = 'rein-local-data.json'
     a.click()
     URL.revokeObjectURL(url)
-    notify('模拟数据已导出')
+    notify('本机数据已导出')
   }
+  async function requestDesktopNotification() {
+    if (typeof Notification === 'undefined') {
+      notify('当前浏览器不支持桌面通知')
+      return
+    }
+    const result = await Notification.requestPermission()
+    setPermission(result)
+    notify(
+      result === 'granted'
+        ? '已开启浏览器桌面通知'
+        : result === 'denied'
+          ? '浏览器通知权限已被拒绝，请在浏览器地址栏设置中允许'
+          : '未授予桌面通知权限',
+    )
+  }
+  async function pruneHistory() {
+    const days = Number.parseInt(value.retention, 10) || 30
+    if (!window.confirm(`确定清理超过 ${days} 天的已结束运行记录、事件和审计日志吗？`)) return
+    setPruning(true)
+    try {
+      const result = await reinService.pruneHistory(days)
+      const info = await reinService.maintenanceInfo().catch(() => null)
+      if (info) setMaintenance(info)
+      notify(
+        `已清理 ${result.deleted_runs} 条运行记录、${result.deleted_events} 条事件、${result.deleted_audit} 条审计日志`,
+      )
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '清理历史记录失败')
+    } finally {
+      setPruning(false)
+    }
+  }
+  const formatBytes = (bytes: number) =>
+    bytes >= 1024 * 1024
+      ? `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+      : `${(bytes / 1024).toFixed(1)} KiB`
   return (
     <>
       <Dialog
@@ -200,43 +258,65 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
                   <Row label="提示音" description="通知到达时播放声音。">
                     {toggle('sound', '提示音')}
                   </Row>
-                  <Row label="浏览器通知" description="通知偏好将在接入任务服务后生效。">
+                  <Row
+                    label="浏览器通知"
+                    description={
+                      permission === 'granted'
+                        ? '已授予桌面通知权限，任务需要回复、完成或异常时会推送提醒。'
+                        : permission === 'denied'
+                          ? '桌面通知权限已被浏览器拒绝，请在站点设置中重新允许。'
+                          : '授权后可在任务等待审批/输入、完成或异常时发送系统通知。'
+                    }
+                  >
                     <Button
                       variant="outlined"
-                      onClick={() => notify('已模拟允许桌面通知，未请求浏览器权限')}
+                      disabled={permission === 'granted' || permission === 'unsupported'}
+                      onClick={() => void requestDesktopNotification()}
                     >
-                      允许桌面通知
+                      {permission === 'granted'
+                        ? '已允许桌面通知'
+                        : permission === 'unsupported'
+                          ? '浏览器不支持'
+                          : '允许桌面通知'}
                     </Button>
                   </Row>
                 </>
               )}
               {category === 5 && (
                 <>
-                  <Row label="操作日志保留时间" description="保留 Agent 的执行记录，便于回溯。">
+                  <Row
+                    label="操作日志保留时间"
+                    description="选择清理已结束运行记录、事件与审计日志的保留天数。"
+                  >
                     {select('retention', '操作日志保留时间', ['7 天', '30 天', '90 天'])}
                   </Row>
-                  <Row label="导出数据" description="导出当前演示的任务、会话和聊天记录。">
+                  <Row label="导出数据" description="导出当前本机的项目、需求、Spec 和任务快照。">
                     <Button variant="outlined" onClick={() => void exportData()}>
                       导出
                     </Button>
                   </Row>
-                  <Row label="本地数据目录" description="查看日志与会话记录的保存位置。">
-                    <Button
-                      variant="outlined"
-                      onClick={() => notify('本演示数据存放于浏览器内存中，没有本地文件目录')}
-                    >
-                      打开目录
-                    </Button>
+                  <Row
+                    label="本地数据目录"
+                    description={
+                      maintenance
+                        ? `SQLite ${formatBytes(maintenance.db_size_bytes)} · 日志 ${formatBytes(maintenance.log_size_bytes)}`
+                        : '正在读取本机数据目录…'
+                    }
+                  >
+                    <code className="skill-default-path">
+                      {maintenance?.data_dir ?? '~/.reind'}
+                    </code>
                   </Row>
-                  <Row label="缓存" description="重置本次演示的模拟数据，保留界面偏好。">
+                  <Row
+                    label="清理过期记录"
+                    description={`删除超过 ${value.retention} 的已结束运行记录、执行事件和审计日志。`}
+                  >
                     <Button
                       variant="outlined"
-                      onClick={async () => {
-                        await reinService.reset()
-                        notify('模拟数据已重置，界面偏好已保留')
-                      }}
+                      disabled={pruning}
+                      onClick={() => void pruneHistory()}
                     >
-                      清理缓存
+                      {pruning ? '正在清理…' : '立即清理'}
                     </Button>
                   </Row>
                 </>

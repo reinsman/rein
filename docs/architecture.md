@@ -50,4 +50,4 @@ Console 通过全局 SSE 接收侧栏资源摘要。打开 Spec 或需求群聊�
 
 Spec 的正文和审批草稿以文件保存。SQLite 中的 `workflow_state` 保存已应用的计划、阶段、按文档版本记录的审批、队列和结果。Rein 校验交接物与进程状态，再将任务进度同步到 Markdown。Spec 和需求 Todo 使用同一份任务记录。具体流转见 [Spec 与 Todo](spec-workflow.md)。
 
-Pi 和 Codex 通过 `a2alinker::native` 按需启动。全局最多四个原生执行，同一个 Agent 或工作目录重叠的执行会串行。会话引用和历史跨重启保存。关闭服务时会取消活动执行，异常中断的任务须显式重试。
+Pi 和 Codex 通过 `a2alinker::native` 按需启动。全局最多四个原生执行；工作目录锁区分共享读（`ReadOnly` Agent、`Review` 验收与 `Spec` 规划对话可并发）与独占写（`Coding` 等写入执行与重叠目录互斥）。SQLite 使用 WAL 模式（`synchronous=NORMAL`、4 连接池及活跃运行部分索引）降低流式写入与状态轮询争用。会话引用和历史跨重启保存。关闭服务时会取消活动执行，异常中断的任务须显式重试。

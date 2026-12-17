@@ -23,7 +23,7 @@ use std::{
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub main_agent: Option<String>,
@@ -119,7 +119,7 @@ pub struct Plan {
     pub criteria: Vec<Criterion>,
     pub tasks: Vec<PlanTask>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approval {
     pub document: String,
     pub revision: String,
@@ -127,7 +127,7 @@ pub struct Approval {
     pub run_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spec {
     pub id: String,
     pub project_id: String,
@@ -165,14 +165,14 @@ impl Spec {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handoff {
     pub kind: String,
     pub file: String,
     pub agent_id: String,
     pub run_id: Option<String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskResult {
     pub outcome: String,
@@ -181,7 +181,7 @@ pub struct TaskResult {
     #[serde(default)]
     pub responsible_task_id: Option<String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueueTask {
     pub id: String,
     pub requirement_id: String,
@@ -246,7 +246,7 @@ impl QueueTask {
         }
     }
 }
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     #[serde(deserialize_with = "restore_settings")]
     pub settings: Settings,
@@ -257,7 +257,7 @@ pub struct Snapshot {
     #[serde(default)]
     pub messages: Vec<TaskMessage>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskMessage {
     pub id: String,
     pub event_key: String,
@@ -278,7 +278,7 @@ pub struct TaskMessage {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     memory_sessions: Vec<String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conversation {
     pub id: String,
     pub requirement_id: String,
@@ -409,7 +409,7 @@ impl Workflow {
         let mut guard = self.state.lock().await;
         let mut next = guard.clone();
         let result = apply(&mut next)?;
-        if serde_json::to_vec(&*guard)? != serde_json::to_vec(&next)? {
+        if *guard != next {
             self.commit(&next).await?;
             *guard = next;
         }
@@ -932,6 +932,219 @@ impl Workflow {
         *guard = next;
         Ok(task)
     }
+    pub async fn delete_spec(&self, id: &str) -> Result<()> {
+        let mut guard = self.state.lock().await;
+        let mut next = guard.clone();
+        let index = next
+            .specs
+            .iter()
+            .position(|spec| spec.id == id)
+            .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "Spec not found"))?;
+        let spec = &next.specs[index];
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                 SELECT 1 FROM local_runs r LEFT JOIN local_sessions s ON s.id=r.session_id
+                 WHERE json_extract(r.snapshot,'$.state') NOT IN ('completed','failed','cancelled')
+                   AND (r.session_id=? OR json_extract(s.chat_context,'$.spec_id')=?)
+             )",
+        )
+        .bind(&spec.session_id)
+        .bind(id)
+        .fetch_one(&self.local.store.pool)
+        .await?;
+        ensure!(!active, "Spec 规划对话仍在运行，请停止后再删除。");
+        for task in next
+            .tasks
+            .iter()
+            .filter(|task| task.spec_id.as_deref() == Some(id))
+        {
+            let task_active: bool = sqlx::query_scalar(
+                "SELECT EXISTS(
+                     SELECT 1 FROM local_runs
+                     WHERE (id IN (?,?) OR request_id=?)
+                       AND json_extract(snapshot,'$.state') NOT IN ('completed','failed','cancelled')
+                 )",
+            )
+            .bind(&task.run_id)
+            .bind(&task.last_run_id)
+            .bind(&task.request_id)
+            .fetch_one(&self.local.store.pool)
+            .await?;
+            ensure!(!task_active, "Spec 关联的任务仍在运行，请停止后再删除。");
+        }
+        let removed = next.specs.remove(index);
+        next.tasks.retain(|task| task.spec_id.as_deref() != Some(id));
+        next.messages
+            .retain(|message| message.spec_id.as_deref() != Some(id));
+        self.commit(&next).await?;
+        *guard = next;
+        let _ = fs::remove_dir_all(self.spec_dir(&removed));
+        Ok(())
+    }
+
+    pub async fn delete_requirement(&self, id: &str) -> Result<()> {
+        let mut guard = self.state.lock().await;
+        self.requirement(id)?;
+        let mut next = guard.clone();
+        let active_group: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                 SELECT 1 FROM group_dispatches d
+                 JOIN group_messages m ON m.id=d.message_id
+                 WHERE m.requirement_id=? AND d.done=0
+             )",
+        )
+        .bind(id)
+        .fetch_one(&self.local.store.pool)
+        .await?;
+        ensure!(!active_group, "需求群聊中仍有进行中的回复，请停止后再删除。");
+        for spec in next.specs.iter().filter(|s| s.requirement_id == id) {
+            let active: bool = sqlx::query_scalar(
+                "SELECT EXISTS(
+                     SELECT 1 FROM local_runs r LEFT JOIN local_sessions s ON s.id=r.session_id
+                     WHERE json_extract(r.snapshot,'$.state') NOT IN ('completed','failed','cancelled')
+                       AND (r.session_id=? OR json_extract(s.chat_context,'$.spec_id')=?)
+                 )",
+            )
+            .bind(&spec.session_id)
+            .bind(&spec.id)
+            .fetch_one(&self.local.store.pool)
+            .await?;
+            ensure!(!active, "需求下仍有运行中的 Spec，请停止后再删除。");
+        }
+        for task in next.tasks.iter().filter(|t| t.requirement_id == id) {
+            let active: bool = sqlx::query_scalar(
+                "SELECT EXISTS(
+                     SELECT 1 FROM local_runs
+                     WHERE (id IN (?,?) OR request_id=?)
+                       AND json_extract(snapshot,'$.state') NOT IN ('completed','failed','cancelled')
+                 )",
+            )
+            .bind(&task.run_id)
+            .bind(&task.last_run_id)
+            .bind(&task.request_id)
+            .fetch_one(&self.local.store.pool)
+            .await?;
+            ensure!(!active, "需求下仍有运行中的任务，请停止后再删除。");
+        }
+        self.local.delete_requirement_file(id).await?;
+        let removed_specs: Vec<_> = next
+            .specs
+            .iter()
+            .filter(|s| s.requirement_id == id)
+            .cloned()
+            .collect();
+        let removed_tasks: Vec<_> = next
+            .tasks
+            .iter()
+            .filter(|t| t.requirement_id == id && t.spec_id.is_none())
+            .cloned()
+            .collect();
+        next.specs.retain(|s| s.requirement_id != id);
+        next.tasks.retain(|t| t.requirement_id != id);
+        next.conversations.retain(|c| c.requirement_id != id);
+        next.messages.retain(|m| m.requirement_id != id);
+        self.commit(&next).await?;
+        *guard = next;
+        for spec in removed_specs {
+            let _ = fs::remove_dir_all(self.spec_dir(&spec));
+        }
+        for task in removed_tasks {
+            let _ = fs::remove_dir_all(self.task_dir(&task));
+        }
+        Ok(())
+    }
+
+    pub async fn delete_project(&self, id: &str) -> Result<()> {
+        let mut guard = self.state.lock().await;
+        let project = self
+            .local
+            .projects()?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "project not found"))?;
+        let req_ids: HashSet<String> = project.requirements.iter().map(|r| r.id.clone()).collect();
+        let mut next = guard.clone();
+        for req_id in &req_ids {
+            let active_group: bool = sqlx::query_scalar(
+                "SELECT EXISTS(
+                     SELECT 1 FROM group_dispatches d
+                     JOIN group_messages m ON m.id=d.message_id
+                     WHERE m.requirement_id=? AND d.done=0
+                 )",
+            )
+            .bind(req_id)
+            .fetch_one(&self.local.store.pool)
+            .await?;
+            ensure!(!active_group, "项目需求群聊中仍有进行中的回复，请停止后再删除。");
+        }
+        for spec in next
+            .specs
+            .iter()
+            .filter(|s| s.project_id == id || req_ids.contains(&s.requirement_id))
+        {
+            let active: bool = sqlx::query_scalar(
+                "SELECT EXISTS(
+                     SELECT 1 FROM local_runs r LEFT JOIN local_sessions s ON s.id=r.session_id
+                     WHERE json_extract(r.snapshot,'$.state') NOT IN ('completed','failed','cancelled')
+                       AND (r.session_id=? OR json_extract(s.chat_context,'$.spec_id')=?)
+                 )",
+            )
+            .bind(&spec.session_id)
+            .bind(&spec.id)
+            .fetch_one(&self.local.store.pool)
+            .await?;
+            ensure!(!active, "项目下仍有运行中的 Spec，请停止后再删除。");
+        }
+        for task in next
+            .tasks
+            .iter()
+            .filter(|t| req_ids.contains(&t.requirement_id))
+        {
+            let active: bool = sqlx::query_scalar(
+                "SELECT EXISTS(
+                     SELECT 1 FROM local_runs
+                     WHERE (id IN (?,?) OR request_id=?)
+                       AND json_extract(snapshot,'$.state') NOT IN ('completed','failed','cancelled')
+                 )",
+            )
+            .bind(&task.run_id)
+            .bind(&task.last_run_id)
+            .bind(&task.request_id)
+            .fetch_one(&self.local.store.pool)
+            .await?;
+            ensure!(!active, "项目下仍有运行中的任务，请停止后再删除。");
+        }
+        self.local.delete_project_file(id).await?;
+        let removed_specs: Vec<_> = next
+            .specs
+            .iter()
+            .filter(|s| s.project_id == id || req_ids.contains(&s.requirement_id))
+            .cloned()
+            .collect();
+        let removed_tasks: Vec<_> = next
+            .tasks
+            .iter()
+            .filter(|t| req_ids.contains(&t.requirement_id) && t.spec_id.is_none())
+            .cloned()
+            .collect();
+        next.specs
+            .retain(|s| s.project_id != id && !req_ids.contains(&s.requirement_id));
+        next.tasks.retain(|t| !req_ids.contains(&t.requirement_id));
+        next.conversations
+            .retain(|c| !req_ids.contains(&c.requirement_id));
+        next.messages
+            .retain(|m| !req_ids.contains(&m.requirement_id));
+        self.commit(&next).await?;
+        *guard = next;
+        for spec in removed_specs {
+            let _ = fs::remove_dir_all(self.spec_dir(&spec));
+        }
+        for task in removed_tasks {
+            let _ = fs::remove_dir_all(self.task_dir(&task));
+        }
+        Ok(())
+    }
+
     pub async fn delete_task(&self, id: &str) -> Result<()> {
         // Hold the dispatch lock until deletion is durable, so an idle task cannot start midway.
         let mut guard = self.state.lock().await;

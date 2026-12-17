@@ -105,6 +105,8 @@ enum ProjectCommand {
     List,
     /// Show project details and visible requirements
     Get { id: String },
+    /// Delete an idle project and its requirements/Specs
+    Delete { id: String },
 }
 #[derive(Subcommand)]
 enum RequirementCommand {
@@ -133,6 +135,8 @@ enum RequirementCommand {
     },
     /// Show requirement details and its project
     Get { id: String },
+    /// Delete an idle requirement and its Specs/tasks
+    Delete { id: String },
 }
 #[derive(Subcommand)]
 enum SpecDocumentCommand {
@@ -194,6 +198,8 @@ enum SpecCommand {
     },
     /// Show a Spec's phase, status and recorded plan
     Get { id: String },
+    /// Delete an idle Spec and its associated tasks
+    Delete { id: String },
 }
 #[derive(Subcommand)]
 enum TodoCommand {
@@ -320,6 +326,11 @@ enum DaemonCommand {
     Status,
     Stop,
     Restart,
+    /// Prune completed runs, events and audit logs older than the specified number of days
+    Prune {
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=3650))]
+        days: u32,
+    },
 }
 fn list_kind(path: &str) -> Option<rein::output::List> {
     use rein::output::List::*;
@@ -505,6 +516,7 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
             },
             ProjectCommand::List => Request::ProjectList,
             ProjectCommand::Get { id } => Request::ProjectGet { id },
+            ProjectCommand::Delete { id } => Request::ProjectDelete { id },
         },
         Commands::Requirement { command } => match command {
             RequirementCommand::Create {
@@ -529,6 +541,7 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                 project_id: project,
             },
             RequirementCommand::Get { id } => Request::RequirementGet { id },
+            RequirementCommand::Delete { id } => Request::RequirementDelete { id },
         },
         Commands::Spec { command } => match command {
             SpecCommand::Operations(op) => platform(Operation::Spec(op)),
@@ -576,6 +589,7 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                 requirement_id: requirement,
             },
             SpecCommand::Get { id } => Request::SpecGet { id },
+            SpecCommand::Delete { id } => Request::SpecDelete { id },
         },
         Commands::Todo { command } => match command {
             TodoCommand::Update { id, description } => Request::TaskAction {
@@ -638,6 +652,9 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                 }
             }
         },
+        Commands::Daemon {
+            command: DaemonCommand::Prune { days },
+        } => Request::PruneHistory { days },
         Commands::Daemon {
             command: DaemonCommand::Restart,
         } => {
@@ -782,6 +799,17 @@ fn manage_daemon(command: DaemonCommand) -> Result<()> {
                 println!("reind is running (pid {pid})");
                 print_console()?;
             }
+            None if rein::daemon_lock_held()? => {
+                if rein::legacy_socket_exists()? {
+                    println!(
+                        "reind is running (legacy Unix socket instance; stop it before starting the HTTP daemon)"
+                    );
+                } else {
+                    println!(
+                        "reind lock is held, but HTTP endpoint is unavailable; check daemon.log"
+                    );
+                }
+            }
             None => println!("reind is stopped"),
         },
         DaemonCommand::Start => {
@@ -827,9 +855,19 @@ fn manage_daemon(command: DaemonCommand) -> Result<()> {
                 thread::sleep(Duration::from_millis(50));
             }
         }
-        DaemonCommand::Restart => unreachable!(),
+        DaemonCommand::Restart | DaemonCommand::Prune { .. } => unreachable!(),
         DaemonCommand::Stop => {
             if pid.is_none() {
+                if rein::daemon_lock_held()? {
+                    if rein::legacy_socket_exists()? {
+                        bail!(
+                            "legacy reind is still holding daemon.lock (reind.sock exists); stop the old process before starting HTTP reind"
+                        );
+                    }
+                    bail!(
+                        "reind is holding daemon.lock, but daemon-http.json is missing or unreachable; stop the process manually"
+                    );
+                }
                 println!("reind is already stopped");
                 return Ok(());
             }

@@ -107,7 +107,7 @@ impl Workflow {
                         .iter()
                         .find(|p| p.requirements.iter().any(|r| r.id == task.requirement_id));
                     match project {
-                        Some(project) => self.directory_blocker(project, agent),
+                        Some(project) => self.directory_blocker(project, agent, task.role),
                         None => Some("REQUIREMENT_UNAVAILABLE"),
                     }
                 }
@@ -126,6 +126,7 @@ impl Workflow {
         &self,
         project: &crate::local::Project,
         agent: &crate::agents::AgentConfig,
+        role: Role,
     ) -> Option<&'static str> {
         let Some(main) = project
             .preferred_directory
@@ -146,7 +147,14 @@ impl Workflow {
                 paths.push(canonical);
             }
         }
-        self.local.execution.pickup_blocker(&paths)
+        let mode = if agent.permissions == Some(crate::agents::Permissions::ReadOnly)
+            || role == Role::Review
+        {
+            crate::execution::DirectoryLockMode::Shared
+        } else {
+            crate::execution::DirectoryLockMode::Exclusive
+        };
+        self.local.execution.pickup_blocker(&paths, mode)
     }
 
     pub async fn task_chat(
@@ -216,8 +224,10 @@ impl Workflow {
     }
     async fn task_tick(&self) -> Result<()> {
         let mut guard = self.state.lock().await;
+        if guard.tasks.is_empty() {
+            return Ok(());
+        }
         let mut next = guard.clone();
-        let before = serde_json::to_vec(&next)?;
         let mut messages = Vec::new();
         for task in &mut next.tasks {
             if task.status != TaskStatus::Running {
@@ -366,7 +376,7 @@ impl Workflow {
         for message in messages {
             Self::publish_task_message(&mut next, message);
         }
-        if serde_json::to_vec(&next)? != before {
+        if *guard != next {
             self.commit(&next).await?;
             *guard = next.clone();
         }

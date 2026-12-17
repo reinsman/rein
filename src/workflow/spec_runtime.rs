@@ -36,8 +36,25 @@ impl Workflow {
     }
     async fn spec_tick(&self) -> Result<()> {
         let mut guard = self.state.lock().await;
+        if guard.specs.is_empty() {
+            return Ok(());
+        }
+        let active_sessions: HashSet<String> = sqlx::query_scalar(
+            "SELECT DISTINCT session_id FROM local_runs WHERE json_extract(snapshot,'$.state') NOT IN ('completed','failed','cancelled')",
+        )
+        .fetch_all(&self.local.store.pool)
+        .await?
+        .into_iter()
+        .collect();
         let mut state = guard.clone();
         for index in 0..state.specs.len() {
+            let phase = state.specs[index].phase;
+            if phase == Phase::Complete
+                && state.specs[index].error.is_none()
+                && !active_sessions.contains(&state.specs[index].session_id)
+            {
+                continue;
+            }
             let head = self.latest_spec_chat(&state.specs[index]).await?;
             if !self.reconcile_spec_chat(&mut state, index, &head)? {
                 continue;
@@ -51,7 +68,7 @@ impl Workflow {
                 state.specs[index].error = Some(format!("{error:#}"));
             }
         }
-        if serde_json::to_vec(&*guard)? != serde_json::to_vec(&state)? {
+        if *guard != state {
             self.commit(&state).await?;
             *guard = state;
         }

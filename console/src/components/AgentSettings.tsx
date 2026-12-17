@@ -57,12 +57,17 @@ export function AgentSettings({
   agent,
   onClose,
   onSaved,
+  onDeleted,
 }: {
   agent?: Agent
   onClose: () => void
   onSaved: (agent: Agent) => void
+  onDeleted?: (name: string) => void
 }) {
   const creating = !agent
+  const [online, setOnline] = useState(Boolean(agent?.online))
+  const [toggling, setToggling] = useState(false)
+  const [removing, setRemoving] = useState(false)
   const [legacyPersonalization] = useState(() =>
     agent && agent.personalization === undefined
       ? preferencesService.legacyAgentPersonalization(agent.id)
@@ -330,6 +335,66 @@ export function AgentSettings({
                       }),
                   )}
                 </Row>
+                {!creating && agent && (
+                  <>
+                    <Row
+                      label="在线状态"
+                      description="上线后接受新消息与任务调度；下线需等待当前执行结束。"
+                    >
+                      <ButtonBase
+                        role="switch"
+                        aria-label="切换 Agent 在线状态"
+                        aria-checked={online}
+                        className="setting-switch"
+                        disabled={saving || toggling || removing}
+                        onClick={async () => {
+                          setToggling(true)
+                          setError('')
+                          try {
+                            await reinService.setAgentAvailability(agent.name, !online)
+                            setOnline(!online)
+                          } catch (failure) {
+                            setError(failure instanceof Error ? failure.message : '更新状态失败')
+                          } finally {
+                            setToggling(false)
+                          }
+                        }}
+                      >
+                        <img
+                          src={`/icons/switch-MuiSwitchSmall${online ? 'On' : 'Off'}.svg`}
+                          alt=""
+                        />
+                      </ButtonBase>
+                    </Row>
+                    <Row
+                      label="删除 Agent"
+                      description="仅移除配置，保留历史对话记录；执行中或担任主 Agent 时需先解除。"
+                    >
+                      <Button
+                        variant="outlined"
+                        color="error"
+                        disabled={saving || toggling || removing}
+                        onClick={async () => {
+                          if (!window.confirm(`确定删除 Agent「${agent.name}」吗？历史对话会保留。`))
+                            return
+                          setRemoving(true)
+                          setError('')
+                          try {
+                            await reinService.removeAgent(agent.name)
+                            onDeleted?.(agent.name)
+                            onClose()
+                          } catch (failure) {
+                            setError(failure instanceof Error ? failure.message : '删除 Agent 失败')
+                          } finally {
+                            setRemoving(false)
+                          }
+                        }}
+                      >
+                        {removing ? '正在删除…' : '删除 Agent'}
+                      </Button>
+                    </Row>
+                  </>
+                )}
               </>
             )}
             {category === 1 && (
@@ -537,21 +602,28 @@ export function AgentSettings({
                       label="原生目录备用安装"
                       description={
                         skills?.rein_spec_installed
-                          ? '已安装在原生用户技能目录；兼容模式可使用，已有文件不会被覆盖。'
+                          ? skills?.rein_spec_outdated
+                            ? '原生目录中的 rein-spec 低于当前内置版本，可点击更新。'
+                            : '已安装在原生用户技能目录；兼容模式可使用，已有文件不会被覆盖。'
                           : '安装到原生用户技能目录，同一配置目录的其他 Agent 也可发现；不覆盖已有文件。'
                       }
                     >
                       <Button
                         variant="outlined"
                         disabled={
-                          installing || loadingSkills || dirty || skills?.rein_spec_installed
+                          installing ||
+                          loadingSkills ||
+                          dirty ||
+                          (skills?.rein_spec_installed && !skills?.rein_spec_outdated)
                         }
                         onClick={() => void refreshSkills(true)}
                       >
                         {installing
                           ? '正在安装…'
                           : skills?.rein_spec_installed
-                            ? '已安装'
+                            ? skills?.rein_spec_outdated
+                              ? '更新 rein-spec'
+                              : '已安装'
                             : '安装 rein-spec'}
                       </Button>
                     </Row>
@@ -669,7 +741,7 @@ export function AgentSettings({
           <div className="settings-status" role="status">
             <span>
               {creating
-                ? '创建后使用 rein agent up 上线'
+                ? '创建后可在设置中上线，或使用 rein agent up'
                 : hasChanges
                   ? '更改待保存'
                   : '配置保存到本机'}

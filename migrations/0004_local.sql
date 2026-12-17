@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS local_runs (
 );
 CREATE INDEX IF NOT EXISTS local_runs_agent ON local_runs(agent_id, created_at);
 CREATE INDEX IF NOT EXISTS local_runs_session ON local_runs(session_id);
+CREATE INDEX IF NOT EXISTS local_runs_active
+    ON local_runs(agent_id, session_id)
+    WHERE json_extract(snapshot,'$.state') NOT IN ('completed','failed','cancelled');
 CREATE TABLE IF NOT EXISTS local_session_deletions (
     session_id TEXT PRIMARY KEY NOT NULL,
     agent_id TEXT NOT NULL

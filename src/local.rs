@@ -1020,8 +1020,15 @@ impl LocalRuntime {
         backend.restore_native_id(native_id);
         backend.prepare(attempt);
         let control = backend.control_handle();
+        let lock_mode = if config.permissions == Some(Permissions::ReadOnly)
+            || matches!(role, RunRole::Review | RunRole::Spec)
+        {
+            crate::execution::DirectoryLockMode::Shared
+        } else {
+            crate::execution::DirectoryLockMode::Exclusive
+        };
         writable_directories.push(directory.clone());
-        let permit = self.execution.reserve(writable_directories)?;
+        let permit = self.execution.reserve(writable_directories, lock_mode)?;
         run.working_directory = Some(directory);
         let mut tx = self.store.pool.begin().await?;
         let chat_context = context
@@ -1781,6 +1788,96 @@ impl LocalRuntime {
         );
         self.write_project(&project)?;
         Ok(project)
+    }
+
+    pub(crate) async fn delete_requirement_file(&self, id: &str) -> Result<Project> {
+        let _guard = self.operations.lock().await;
+        let (mut project, index) = self.requirement_location(id)?;
+        project.requirements.remove(index);
+        self.write_project(&project)?;
+        Ok(project)
+    }
+
+    pub(crate) async fn delete_project_file(&self, id: &str) -> Result<Project> {
+        let _guard = self.operations.lock().await;
+        let project = self
+            .projects()?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "project not found"))?;
+        fs::remove_file(
+            self.directory
+                .join("projects")
+                .join(format!("{}.json", project.id)),
+        )?;
+        Ok(project)
+    }
+
+    pub(crate) async fn prune_history(&self, days: u32) -> Result<Value> {
+        ensure!(
+            (1..=3650).contains(&days),
+            "retention days must be between 1 and 3650"
+        );
+        let cutoff = format!("-{days} days");
+        let mut tx = self.store.pool.begin().await?;
+        let deleted_events = sqlx::query(
+            "DELETE FROM local_events WHERE run_id IN (
+                 SELECT id FROM local_runs
+                 WHERE json_extract(snapshot,'$.state') IN ('completed','failed','cancelled')
+                   AND datetime(created_at) < datetime('now', ?)
+             )",
+        )
+        .bind(&cutoff)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        let _ = sqlx::query(
+            "DELETE FROM local_commands WHERE run_id IN (
+                 SELECT id FROM local_runs
+                 WHERE json_extract(snapshot,'$.state') IN ('completed','failed','cancelled')
+                   AND datetime(created_at) < datetime('now', ?)
+             )",
+        )
+        .bind(&cutoff)
+        .execute(&mut *tx)
+        .await?;
+        let deleted_runs = sqlx::query(
+            "DELETE FROM local_runs
+             WHERE json_extract(snapshot,'$.state') IN ('completed','failed','cancelled')
+               AND datetime(created_at) < datetime('now', ?)",
+        )
+        .bind(&cutoff)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        let deleted_audit = sqlx::query(
+            "DELETE FROM agent_audit WHERE datetime(created_at) < datetime('now', ?)",
+        )
+        .bind(&cutoff)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+        Ok(json!({
+            "days": days,
+            "deleted_runs": deleted_runs,
+            "deleted_events": deleted_events,
+            "deleted_audit": deleted_audit,
+        }))
+    }
+
+    pub(crate) fn maintenance_info(&self) -> Value {
+        let db_size = fs::metadata(self.directory.join("reind.sqlite"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let log_size = fs::metadata(self.directory.join("daemon.log"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        json!({
+            "data_dir": self.directory,
+            "db_size_bytes": db_size,
+            "log_size_bytes": log_size,
+        })
     }
 
     fn write_project(&self, project: &Project) -> Result<()> {

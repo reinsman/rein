@@ -379,6 +379,39 @@ export const localService = {
       })
     ).project
   },
+  deleteProject: (id: string) =>
+    request<{ deleted: string }>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  deleteRequirement: (id: string) =>
+    request<{ deleted: string }>(`/api/requirements/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  deleteSpec: (id: string) =>
+    request<{ deleted: string }>(`/api/specs/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  setAgentAvailability: (name: string, enabled: boolean) =>
+    request<{ agent: AgentConfig }>(`/api/agents/${encodeURIComponent(name)}/availability`, {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+  removeAgent: (name: string) =>
+    request<{ removed: string }>(`/api/agents/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    }),
+  maintenanceInfo: () =>
+    request<{ data_dir: string; db_size_bytes: number; log_size_bytes: number }>(
+      '/api/maintenance/info',
+    ),
+  pruneHistory: (days: number) =>
+    request<{ days: number; deleted_runs: number; deleted_events: number; deleted_audit: number }>(
+      '/api/maintenance/prune',
+      {
+        method: 'POST',
+        body: JSON.stringify({ days }),
+      },
+    ),
 }
 export async function waitUntil(
   check: (signal: AbortSignal) => Promise<boolean>,
