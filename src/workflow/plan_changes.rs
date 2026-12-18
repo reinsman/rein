@@ -434,6 +434,7 @@ impl Workflow {
             let spec = &mut state.specs[index];
             self.record_execution_plan(spec, draft)?;
             spec.phase = Phase::Building;
+            spec.auto_repair_count = 0;
             spec.error = None;
             if let Some(approvals) = &spec.document_approvals {
                 for (document, revision) in approvals {
@@ -447,7 +448,7 @@ impl Workflow {
             }
             self.record_plan_application(spec)?;
         }
-        self.commit(&state).await?;
+        self.commit(&guard, &state).await?;
         *guard = state;
         Ok(())
     }

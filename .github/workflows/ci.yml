@@ -27,16 +27,12 @@ jobs:
   rust-and-e2e:
     name: Rust clippy, test & Playwright E2E
     runs-on: ubuntu-latest
-    # Requires sibling checkouts ../proto and ../a2alinker if private repos are configured.
+    # Requires sibling checkout ../a2alinker if private repos are configured.
     if: vars.ENABLE_FULL_CI == 'true'
     steps:
       - uses: actions/checkout@v4
         with:
           path: rein
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ github.repository_owner }}/proto
-          path: proto
       - uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/a2alinker

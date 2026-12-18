@@ -23,18 +23,29 @@ impl Workflow {
                 _ = upload => {}
             }
         });
+        let mut local_rx = self.local.subscribe();
+        let mut workflow_rx = self.subscribe();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_millis(400));
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                tokio::select! {_=stop.cancelled()=>break,_=tick.tick()=>{
-                    if let Err(error)=runtime.spec_tick().await {eprintln!("reind: spec runtime: {error:#}");}
-                    if let Err(error)=runtime.update_task_documents().await {eprintln!("reind: task document update: {error:#}");}
-                }}
+                tokio::select! {
+                    _ = stop.cancelled() => break,
+                    _ = tick.tick() => {}
+                    Ok(()) = local_rx.changed() => {}
+                    Ok(()) = workflow_rx.changed() => {}
+                }
+                if let Err(error) = runtime.spec_tick().await {
+                    eprintln!("reind: spec runtime: {error:#}");
+                }
+                if let Err(error) = runtime.update_task_documents().await {
+                    eprintln!("reind: task document update: {error:#}");
+                }
             }
             let _ = memory.await;
         })
     }
-    async fn spec_tick(&self) -> Result<()> {
+    pub(super) async fn spec_tick(&self) -> Result<()> {
         let mut guard = self.state.lock().await;
         if guard.specs.is_empty() {
             return Ok(());
@@ -69,7 +80,7 @@ impl Workflow {
             }
         }
         if *guard != state {
-            self.commit(&state).await?;
+            self.commit(&guard, &state).await?;
             *guard = state;
         }
         Ok(())
@@ -289,9 +300,12 @@ impl Workflow {
                         result.evidence,
                         failed.handoffs.last().map_or("", |h| h.file.as_str())
                     );
+                    let next_repair_count = state.specs[spec_index].auto_repair_count + 1;
+                    let limit = state.settings.max_repair_rounds.max(1);
+                    let circuit_broken = next_repair_count > limit;
                     write_text(&self.spec_dir(spec).join(&filename), &content)?;
                     repair.status = TaskStatus::Todo;
-                    repair.paused = false;
+                    repair.paused = circuit_broken;
                     repair.manual = false;
                     repair.error = None;
                     repair.result = None;
@@ -312,7 +326,25 @@ impl Workflow {
                     } else {
                         state.tasks.push(repair);
                     }
+                    state.specs[spec_index].auto_repair_count = next_repair_count;
                     state.specs[spec_index].phase = Phase::Repairing;
+                    if circuit_broken {
+                        let reason = format!(
+                            "自动返修已连续未通过 {limit} 轮，流程已自动暂停；请检查问题后点击继续流程或修订计划。"
+                        );
+                        state.specs[spec_index].paused = true;
+                        state.specs[spec_index].error = Some(reason.clone());
+                        let mut notice = TaskMessage::new(
+                            &failed,
+                            "repair_paused",
+                            &format!("r{}", spec.round),
+                            format!("@用户，Spec「{}」{reason}", spec.title),
+                        );
+                        notice.agent_id = "rein-system".into();
+                        notice.run_id = None;
+                        notice.handoff = None;
+                        Self::publish_task_message(state, notice);
+                    }
                 } else if reviews.iter().any(|t| t.status != TaskStatus::Done) {
                     return Ok(());
                 } else if let Some(criterion) = spec.plan.criteria.iter().find(|c| {

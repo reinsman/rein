@@ -320,6 +320,20 @@ struct WireRef<'a> {
     output: &'a output::Options,
 }
 
+pub const DAEMON_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+pub fn rotate_daemon_log(dir: &std::path::Path) -> Result<bool> {
+    let log_path = dir.join("daemon.log");
+    let Ok(meta) = fs::metadata(&log_path) else {
+        return Ok(false);
+    };
+    if meta.len() <= DAEMON_LOG_MAX_BYTES {
+        return Ok(false);
+    }
+    fs::rename(&log_path, dir.join("daemon.log.1"))?;
+    Ok(true)
+}
+
 pub fn daemon_lock_held() -> Result<bool> {
     let path = runtime_path()?.join("daemon.lock");
     let file = match fs::OpenOptions::new().read(true).write(true).open(&path) {
@@ -353,5 +367,30 @@ pub fn daemon_pid() -> Result<Option<u32>> {
             Ok(None)
         }
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotate_daemon_log_rotates_only_above_threshold() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(!rotate_daemon_log(temp.path()).unwrap());
+
+        let log = temp.path().join("daemon.log");
+        let rotated = temp.path().join("daemon.log.1");
+        let file = fs::File::create(&log).unwrap();
+        file.set_len(DAEMON_LOG_MAX_BYTES).unwrap();
+        assert!(!rotate_daemon_log(temp.path()).unwrap());
+        assert!(log.exists());
+        assert!(!rotated.exists());
+
+        file.set_len(DAEMON_LOG_MAX_BYTES + 1).unwrap();
+        drop(file);
+        assert!(rotate_daemon_log(temp.path()).unwrap());
+        assert!(!log.exists());
+        assert_eq!(fs::metadata(&rotated).unwrap().len(), DAEMON_LOG_MAX_BYTES + 1);
     }
 }

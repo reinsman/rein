@@ -8,6 +8,7 @@ export interface WorkflowSettings {
   coding_agents: string[]
   review_agents: string[]
   automatic: boolean
+  max_repair_rounds?: number
 }
 export interface PlanCriterion {
   id: string

@@ -23,13 +23,40 @@ use std::{
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub const DEFAULT_MAX_REPAIR_ROUNDS: u32 = 3;
+fn default_max_repair_rounds() -> u32 {
+    DEFAULT_MAX_REPAIR_ROUNDS
+}
+fn is_default_max_repair_rounds(value: &u32) -> bool {
+    *value == DEFAULT_MAX_REPAIR_ROUNDS
+}
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub main_agent: Option<String>,
     pub coding_agents: Vec<String>,
     pub review_agents: Vec<String>,
     pub automatic: bool,
+    #[serde(
+        default = "default_max_repair_rounds",
+        skip_serializing_if = "is_default_max_repair_rounds"
+    )]
+    pub max_repair_rounds: u32,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            main_agent: None,
+            coding_agents: Vec::new(),
+            review_agents: Vec::new(),
+            automatic: false,
+            max_repair_rounds: DEFAULT_MAX_REPAIR_ROUNDS,
+        }
+    }
 }
 // Only persisted snapshots may contain the former independent assignment.
 fn restore_settings<'de, D: serde::Deserializer<'de>>(
@@ -70,6 +97,7 @@ pub struct SettingsPatch {
     pub coding_agents: Option<Vec<String>>,
     pub review_agents: Option<Vec<String>>,
     pub automatic: Option<bool>,
+    pub max_repair_rounds: Option<u32>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
@@ -140,6 +168,8 @@ pub struct Spec {
     pub phase: Phase,
     pub paused: bool,
     pub round: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub auto_repair_count: u32,
     pub session_id: String,
     pub agent_id: Option<String>,
     pub plan: Plan,
@@ -289,6 +319,7 @@ pub struct Conversation {
 pub struct Workflow {
     pub local: LocalRuntime,
     state: Arc<Mutex<Snapshot>>,
+    notify: tokio::sync::watch::Sender<u64>,
 }
 pub fn bounded(text: &str, max: usize) -> Result<()> {
     ensure!(
@@ -336,21 +367,74 @@ impl Plan {
 }
 impl Workflow {
     pub async fn new(local: LocalRuntime) -> Result<Self> {
-        sqlx::query("CREATE TABLE IF NOT EXISTS workflow_state (id INTEGER PRIMARY KEY CHECK(id=1), snapshot TEXT NOT NULL)").execute(&local.store.pool).await?;
-        let saved: Option<String> =
-            sqlx::query_scalar("SELECT snapshot FROM workflow_state WHERE id=1")
+        sqlx::query("CREATE TABLE IF NOT EXISTS workflow_state (id INTEGER PRIMARY KEY CHECK(id=1), snapshot TEXT NOT NULL)")
+            .execute(&local.store.pool)
+            .await?;
+        let normalized_settings: Option<String> =
+            sqlx::query_scalar("SELECT data FROM workflow_settings WHERE id=1")
                 .fetch_optional(&local.store.pool)
                 .await?;
-        let state = saved
-            .map(|v| serde_json::from_str(&v))
-            .transpose()?
-            .unwrap_or(Snapshot {
-                settings: Settings {
-                    automatic: true,
-                    ..Default::default()
+        let (state, needs_migration) = if let Some(settings_json) = normalized_settings {
+            let settings: Settings = serde_json::from_str(&settings_json)?;
+            let specs = sqlx::query_scalar::<_, String>(
+                "SELECT data FROM workflow_specs ORDER BY position",
+            )
+            .fetch_all(&local.store.pool)
+            .await?
+            .into_iter()
+            .map(|row| serde_json::from_str(&row))
+            .collect::<std::result::Result<Vec<Spec>, _>>()?;
+            let tasks = sqlx::query_scalar::<_, String>(
+                "SELECT data FROM workflow_tasks ORDER BY position",
+            )
+            .fetch_all(&local.store.pool)
+            .await?
+            .into_iter()
+            .map(|row| serde_json::from_str(&row))
+            .collect::<std::result::Result<Vec<QueueTask>, _>>()?;
+            let conversations = sqlx::query_scalar::<_, String>(
+                "SELECT data FROM workflow_conversations ORDER BY position",
+            )
+            .fetch_all(&local.store.pool)
+            .await?
+            .into_iter()
+            .map(|row| serde_json::from_str(&row))
+            .collect::<std::result::Result<Vec<Conversation>, _>>()?;
+            let messages = sqlx::query_scalar::<_, String>(
+                "SELECT data FROM workflow_messages ORDER BY position",
+            )
+            .fetch_all(&local.store.pool)
+            .await?
+            .into_iter()
+            .map(|row| serde_json::from_str(&row))
+            .collect::<std::result::Result<Vec<TaskMessage>, _>>()?;
+            (
+                Snapshot {
+                    settings,
+                    specs,
+                    tasks,
+                    conversations,
+                    messages,
                 },
-                ..Default::default()
-            });
+                false,
+            )
+        } else {
+            let saved: Option<String> =
+                sqlx::query_scalar("SELECT snapshot FROM workflow_state WHERE id=1")
+                    .fetch_optional(&local.store.pool)
+                    .await?;
+            let state = saved
+                .map(|v| serde_json::from_str(&v))
+                .transpose()?
+                .unwrap_or(Snapshot {
+                    settings: Settings {
+                        automatic: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            (state, true)
+        };
         for child in ["specs", "tasks"] {
             let dir = local.directory.join(child);
             fs::create_dir_all(&dir)?;
@@ -360,9 +444,19 @@ impl Workflow {
         let workflow = Self {
             local,
             state: Arc::new(Mutex::new(state)),
+            notify: tokio::sync::watch::channel(0).0,
         };
         workflow.backfill_chat_contexts().await?;
         workflow.migrate_group_history().await?;
+        if needs_migration {
+            let initial = workflow.snapshot().await;
+            let mut tx = workflow.local.store.pool.begin().await?;
+            Self::write_diff(&mut tx, None, &initial).await?;
+            sqlx::query("DELETE FROM workflow_state")
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+        }
         workflow.backfill_task_message_sessions().await?;
         workflow
             .edit(|state| {
@@ -393,24 +487,236 @@ impl Workflow {
             .await?;
         Ok(workflow)
     }
-    async fn commit(&self, state: &Snapshot) -> Result<()> {
+    pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.notify.subscribe()
+    }
+    pub(crate) fn touch(&self) {
+        self.notify.send_modify(|v| *v = v.wrapping_add(1));
+    }
+    async fn commit(&self, prev: &Snapshot, state: &Snapshot) -> Result<()> {
         let mut tx = self.local.store.pool.begin().await?;
-        Self::write_snapshot(&mut tx, state).await?;
+        Self::write_diff(&mut tx, Some(prev), state).await?;
         tx.commit().await?;
+        self.touch();
         Ok(())
     }
-    async fn write_snapshot(db: &mut sqlx::SqliteConnection, state: &Snapshot) -> Result<()> {
-        let snapshot = serde_json::to_string(state)?;
-        sqlx::query("INSERT INTO workflow_state(id,snapshot) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot")
-            .bind(&snapshot).execute(&mut *db).await?;
-        Self::append_group_task_messages(db, &snapshot).await
+    async fn write_diff(
+        db: &mut sqlx::SqliteConnection,
+        prev: Option<&Snapshot>,
+        state: &Snapshot,
+    ) -> Result<()> {
+        if prev.is_none_or(|p| p.settings != state.settings) {
+            sqlx::query(
+                "INSERT INTO workflow_settings(id,data) VALUES(1,?)
+                 ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+            )
+            .bind(serde_json::to_string(&state.settings)?)
+            .execute(&mut *db)
+            .await?;
+        }
+
+        if let Some(p) = prev {
+            let next_ids: HashSet<&str> = state.specs.iter().map(|s| s.id.as_str()).collect();
+            for old in &p.specs {
+                if !next_ids.contains(old.id.as_str()) {
+                    sqlx::query("DELETE FROM workflow_specs WHERE id=?")
+                        .bind(&old.id)
+                        .execute(&mut *db)
+                        .await?;
+                }
+            }
+        }
+        for (pos, spec) in state.specs.iter().enumerate() {
+            let old_pos = prev.and_then(|p| p.specs.iter().position(|s| s.id == spec.id));
+            match old_pos {
+                Some(i) if i == pos && &prev.unwrap().specs[i] == spec => {}
+                Some(_) => {
+                    sqlx::query(
+                        "UPDATE workflow_specs SET position=?,requirement_id=?,data=? WHERE id=?",
+                    )
+                    .bind(pos as i64)
+                    .bind(&spec.requirement_id)
+                    .bind(serde_json::to_string(spec)?)
+                    .bind(&spec.id)
+                    .execute(&mut *db)
+                    .await?;
+                }
+                None => {
+                    sqlx::query(
+                        "INSERT INTO workflow_specs(position,id,requirement_id,data) VALUES(?,?,?,?)
+                         ON CONFLICT(id) DO UPDATE SET position=excluded.position,requirement_id=excluded.requirement_id,data=excluded.data",
+                    )
+                    .bind(pos as i64)
+                    .bind(&spec.id)
+                    .bind(&spec.requirement_id)
+                    .bind(serde_json::to_string(spec)?)
+                    .execute(&mut *db)
+                    .await?;
+                }
+            }
+        }
+
+        if let Some(p) = prev {
+            let next_ids: HashSet<&str> = state.tasks.iter().map(|t| t.id.as_str()).collect();
+            for old in &p.tasks {
+                if !next_ids.contains(old.id.as_str()) {
+                    sqlx::query("DELETE FROM workflow_tasks WHERE id=?")
+                        .bind(&old.id)
+                        .execute(&mut *db)
+                        .await?;
+                }
+            }
+        }
+        for (pos, task) in state.tasks.iter().enumerate() {
+            let old_pos = prev.and_then(|p| p.tasks.iter().position(|t| t.id == task.id));
+            match old_pos {
+                Some(i) if i == pos && &prev.unwrap().tasks[i] == task => {}
+                Some(_) => {
+                    sqlx::query(
+                        "UPDATE workflow_tasks
+                         SET position=?,requirement_id=?,spec_id=?,superseded=?,run_id=?,data=?
+                         WHERE id=?",
+                    )
+                    .bind(pos as i64)
+                    .bind(&task.requirement_id)
+                    .bind(&task.spec_id)
+                    .bind(task.superseded)
+                    .bind(&task.run_id)
+                    .bind(serde_json::to_string(task)?)
+                    .bind(&task.id)
+                    .execute(&mut *db)
+                    .await?;
+                }
+                None => {
+                    sqlx::query(
+                        "INSERT INTO workflow_tasks(position,id,requirement_id,spec_id,superseded,run_id,data)
+                         VALUES(?,?,?,?,?,?,?)
+                         ON CONFLICT(id) DO UPDATE SET position=excluded.position,requirement_id=excluded.requirement_id,
+                             spec_id=excluded.spec_id,superseded=excluded.superseded,run_id=excluded.run_id,data=excluded.data",
+                    )
+                    .bind(pos as i64)
+                    .bind(&task.id)
+                    .bind(&task.requirement_id)
+                    .bind(&task.spec_id)
+                    .bind(task.superseded)
+                    .bind(&task.run_id)
+                    .bind(serde_json::to_string(task)?)
+                    .execute(&mut *db)
+                    .await?;
+                }
+            }
+        }
+
+        if let Some(p) = prev {
+            let next_ids: HashSet<&str> =
+                state.conversations.iter().map(|c| c.id.as_str()).collect();
+            for old in &p.conversations {
+                if !next_ids.contains(old.id.as_str()) {
+                    sqlx::query("DELETE FROM workflow_conversations WHERE id=?")
+                        .bind(&old.id)
+                        .execute(&mut *db)
+                        .await?;
+                }
+            }
+        }
+        for (pos, conv) in state.conversations.iter().enumerate() {
+            let old_pos = prev.and_then(|p| p.conversations.iter().position(|c| c.id == conv.id));
+            match old_pos {
+                Some(i) if i == pos && &prev.unwrap().conversations[i] == conv => {}
+                Some(_) => {
+                    sqlx::query(
+                        "UPDATE workflow_conversations SET position=?,requirement_id=?,data=? WHERE id=?",
+                    )
+                    .bind(pos as i64)
+                    .bind(&conv.requirement_id)
+                    .bind(serde_json::to_string(conv)?)
+                    .bind(&conv.id)
+                    .execute(&mut *db)
+                    .await?;
+                }
+                None => {
+                    sqlx::query(
+                        "INSERT INTO workflow_conversations(position,id,requirement_id,data) VALUES(?,?,?,?)
+                         ON CONFLICT(id) DO UPDATE SET position=excluded.position,requirement_id=excluded.requirement_id,data=excluded.data",
+                    )
+                    .bind(pos as i64)
+                    .bind(&conv.id)
+                    .bind(&conv.requirement_id)
+                    .bind(serde_json::to_string(conv)?)
+                    .execute(&mut *db)
+                    .await?;
+                }
+            }
+        }
+
+        if let Some(p) = prev {
+            let next_ids: HashSet<&str> = state.messages.iter().map(|m| m.id.as_str()).collect();
+            for old in &p.messages {
+                if !next_ids.contains(old.id.as_str()) {
+                    sqlx::query("DELETE FROM workflow_messages WHERE id=?")
+                        .bind(&old.id)
+                        .execute(&mut *db)
+                        .await?;
+                }
+            }
+        }
+        for (pos, msg) in state.messages.iter().enumerate() {
+            let old_pos = prev.and_then(|p| p.messages.iter().position(|m| m.id == msg.id));
+            match old_pos {
+                Some(i) if i == pos && &prev.unwrap().messages[i] == msg => {}
+                Some(_) => {
+                    sqlx::query(
+                        "UPDATE workflow_messages
+                         SET position=?,requirement_id=?,spec_id=?,task_id=?,created_at=?,data=?
+                         WHERE id=?",
+                    )
+                    .bind(pos as i64)
+                    .bind(&msg.requirement_id)
+                    .bind(&msg.spec_id)
+                    .bind(&msg.task_id)
+                    .bind(msg.created_at as i64)
+                    .bind(serde_json::to_string(msg)?)
+                    .bind(&msg.id)
+                    .execute(&mut *db)
+                    .await?;
+                }
+                None => {
+                    sqlx::query(
+                        "INSERT INTO workflow_messages(position,id,requirement_id,spec_id,task_id,created_at,data)
+                         VALUES(?,?,?,?,?,?,?)
+                         ON CONFLICT(id) DO UPDATE SET position=excluded.position,data=excluded.data",
+                    )
+                    .bind(pos as i64)
+                    .bind(&msg.id)
+                    .bind(&msg.requirement_id)
+                    .bind(&msg.spec_id)
+                    .bind(&msg.task_id)
+                    .bind(msg.created_at as i64)
+                    .bind(serde_json::to_string(msg)?)
+                    .execute(&mut *db)
+                    .await?;
+                    sqlx::query(
+                        "INSERT OR IGNORE INTO group_messages(id,requirement_id,kind,agent_id,peer_id,content,created_at)
+                         VALUES(?,?,'system',?,'rein-system',?,?)",
+                    )
+                    .bind(&msg.id)
+                    .bind(&msg.requirement_id)
+                    .bind(&msg.agent_id)
+                    .bind(&msg.content)
+                    .bind(msg.created_at as i64)
+                    .execute(&mut *db)
+                    .await?;
+                }
+            }
+        }
+        Ok(())
     }
     async fn edit<T>(&self, apply: impl FnOnce(&mut Snapshot) -> Result<T>) -> Result<T> {
         let mut guard = self.state.lock().await;
         let mut next = guard.clone();
         let result = apply(&mut next)?;
         if *guard != next {
-            self.commit(&next).await?;
+            self.commit(&guard, &next).await?;
             *guard = next;
         }
         Ok(result)
@@ -441,7 +747,7 @@ impl Workflow {
         self.validate_settings(&settings)?;
         let mut next = state.clone();
         next.settings = settings;
-        self.commit(&next).await?;
+        self.commit(&state, &next).await?;
         self.local.set_main_agent(next.settings.main_agent.clone());
         *state = next;
         Ok(())
@@ -468,6 +774,10 @@ impl Workflow {
                 .as_ref()
                 .is_none_or(|name| names.contains(name.as_str())),
             "unknown main agent"
+        );
+        ensure!(
+            (1..=20).contains(&settings.max_repair_rounds),
+            "max_repair_rounds must be between 1 and 20"
         );
         if let Some(name) = &settings.main_agent {
             self.local.agents.get(name)?.ensure_native()?;
@@ -496,6 +806,9 @@ impl Workflow {
             }
             if let Some(automatic) = changes.automatic {
                 state.settings.automatic = automatic;
+            }
+            if let Some(max_repair_rounds) = changes.max_repair_rounds {
+                state.settings.max_repair_rounds = max_repair_rounds;
             }
             self.validate_settings(&state.settings)?;
             Ok(state.settings.clone())
@@ -534,6 +847,7 @@ impl Workflow {
             phase: Phase::Requirements,
             paused: false,
             round: 0,
+            auto_repair_count: 0,
             session_id: Uuid::new_v4().to_string(),
             agent_id: None,
             plan: Plan::default(),
@@ -623,7 +937,9 @@ impl Workflow {
             }
             Ok(())
         })
-        .await
+        .await?;
+        self.touch();
+        Ok(())
     }
     fn approve_document(&self, spec: &mut Spec, name: &str, content: &str) {
         spec.document_approvals
@@ -784,6 +1100,7 @@ impl Workflow {
                     "finish all coding tasks first"
                 );
                 spec.round += 1;
+                spec.auto_repair_count = 0;
                 spec.phase = Phase::Verifying;
                 spec.paused = false;
             }
@@ -807,6 +1124,7 @@ impl Workflow {
             "resume" => {
                 spec.paused = false;
                 spec.error = None;
+                spec.auto_repair_count = 0;
                 for t in state.tasks.iter_mut().filter(|t| {
                     t.spec_id.as_deref() == Some(id)
                         && !t.superseded
@@ -917,7 +1235,7 @@ impl Workflow {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
         let mut next = guard.clone();
         next.tasks.push(task.clone());
-        Self::write_snapshot(&mut tx, &next).await?;
+        Self::write_diff(&mut tx, Some(&guard), &next).await?;
         if let Some(key) = receipt_key {
             sqlx::query(
                 "INSERT INTO task_creation_receipts(key, payload, response) VALUES(?, ?, ?)",
@@ -930,6 +1248,7 @@ impl Workflow {
         }
         tx.commit().await?;
         *guard = next;
+        self.touch();
         Ok(task)
     }
     pub async fn delete_spec(&self, id: &str) -> Result<()> {
@@ -976,7 +1295,7 @@ impl Workflow {
         next.tasks.retain(|task| task.spec_id.as_deref() != Some(id));
         next.messages
             .retain(|message| message.spec_id.as_deref() != Some(id));
-        self.commit(&next).await?;
+        self.commit(&guard, &next).await?;
         *guard = next;
         let _ = fs::remove_dir_all(self.spec_dir(&removed));
         Ok(())
@@ -1043,7 +1362,7 @@ impl Workflow {
         next.tasks.retain(|t| t.requirement_id != id);
         next.conversations.retain(|c| c.requirement_id != id);
         next.messages.retain(|m| m.requirement_id != id);
-        self.commit(&next).await?;
+        self.commit(&guard, &next).await?;
         *guard = next;
         for spec in removed_specs {
             let _ = fs::remove_dir_all(self.spec_dir(&spec));
@@ -1134,7 +1453,7 @@ impl Workflow {
             .retain(|c| !req_ids.contains(&c.requirement_id));
         next.messages
             .retain(|m| !req_ids.contains(&m.requirement_id));
-        self.commit(&next).await?;
+        self.commit(&guard, &next).await?;
         *guard = next;
         for spec in removed_specs {
             let _ = fs::remove_dir_all(self.spec_dir(&spec));
@@ -1182,9 +1501,51 @@ impl Workflow {
                     .into(),
             );
         }
-        self.commit(&next).await?;
+        self.commit(&guard, &next).await?;
         *guard = next;
         Ok(())
+    }
+
+    pub async fn prune_history(&self, days: u32) -> Result<serde_json::Value> {
+        let mut summary = self.local.prune_history(days).await?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let cutoff_ms = now_ms.saturating_sub(u64::from(days) * 86_400_000);
+        let (deleted_messages, deleted_superseded_tasks) = self
+            .edit(|state| {
+                let before_msgs = state.messages.len();
+                state.messages.retain(|m| {
+                    let pending_sync =
+                        m.update_request_id.is_some() && !m.update_done;
+                    pending_sync || m.created_at >= cutoff_ms
+                });
+                let remaining_task_refs: HashSet<&str> =
+                    state.messages.iter().map(|m| m.task_id.as_str()).collect();
+                let before_tasks = state.tasks.len();
+                let mut removed_dirs = Vec::new();
+                state.tasks.retain(|t| {
+                    let can_prune = t.superseded
+                        && t.status != TaskStatus::Running
+                        && !remaining_task_refs.contains(t.id.as_str());
+                    if can_prune && t.spec_id.is_none() {
+                        removed_dirs.push(self.task_dir(t));
+                    }
+                    !can_prune
+                });
+                for dir in removed_dirs {
+                    let _ = fs::remove_dir_all(dir);
+                }
+                Ok((
+                    before_msgs - state.messages.len(),
+                    before_tasks - state.tasks.len(),
+                ))
+            })
+            .await?;
+        summary["deleted_workflow_messages"] = serde_json::json!(deleted_messages);
+        summary["deleted_superseded_tasks"] = serde_json::json!(deleted_superseded_tasks);
+        Ok(summary)
     }
     pub async fn task_action(
         &self,
@@ -1283,8 +1644,8 @@ impl Workflow {
                     &run.run_id,
                     run.attempt_id.clone(),
                     command_id,
-                    rein_proto::hub::v1::control_command::Payload::Cancel(
-                        rein_proto::hub::v1::CancelCommand {
+                    crate::execution::proto::control_command::Payload::Cancel(
+                        crate::execution::proto::CancelCommand {
                             reason: "Task paused".into(),
                         },
                     ),
@@ -1397,6 +1758,7 @@ mod deletion_tests {
                 last_sequence: 0,
                 finished_at: None,
                 error: None,
+                usage: None,
             };
             sqlx::query("INSERT INTO local_runs(id,request_id,agent_id,session_id,prompt,snapshot) VALUES(?,?,'agent','session','',?)")
                 .bind(&run.run_id).bind(&task.request_id).bind(serde_json::to_string(&run).unwrap())
@@ -1444,5 +1806,243 @@ mod deletion_tests {
             }
         }
         assert!(workflow.delete_task("missing").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn migrates_legacy_workflow_state_and_prunes_normalized_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let db_path = directory.path().join("test.sqlite");
+        let store = crate::store::LocalStore::open(db_path.clone())
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS workflow_state (
+                 id INTEGER PRIMARY KEY CHECK(id=1),
+                 snapshot TEXT NOT NULL
+             )",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        let active_task = QueueTask::new(
+            "req-1".into(),
+            None,
+            "active".into(),
+            "".into(),
+            Role::Coding,
+            "task-active".into(),
+        );
+        let mut old_superseded = QueueTask::new(
+            "req-1".into(),
+            None,
+            "superseded".into(),
+            "".into(),
+            Role::Coding,
+            "task-superseded".into(),
+        );
+        old_superseded.superseded = true;
+
+        let mut done_msg =
+            TaskMessage::new(&old_superseded, "completed", "done-1", "旧历史通知".into());
+        done_msg.created_at = 1_000;
+        done_msg.update_done = true;
+
+        let mut pending_msg =
+            TaskMessage::new(&active_task, "completed", "pending-1", "待同步通知".into());
+        pending_msg.created_at = 1_000;
+        pending_msg.update_request_id = Some(Uuid::new_v4().to_string());
+        pending_msg.update_done = false;
+
+        let legacy = Snapshot {
+            settings: Settings {
+                main_agent: Some("planner".into()),
+                coding_agents: vec!["coder".into()],
+                review_agents: vec!["reviewer".into()],
+                automatic: false,
+                max_repair_rounds: 2,
+            },
+            specs: Vec::new(),
+            tasks: vec![active_task.clone(), old_superseded],
+            conversations: Vec::new(),
+            messages: vec![done_msg, pending_msg.clone()],
+        };
+        sqlx::query("INSERT INTO workflow_state(id, snapshot) VALUES(1, ?)")
+            .bind(serde_json::to_string(&legacy).unwrap())
+            .execute(&store.pool)
+            .await
+            .unwrap();
+
+        let local = LocalRuntime::new(directory.path().to_path_buf(), store)
+            .await
+            .unwrap();
+        let workflow = Workflow::new(local).await.unwrap();
+
+        let legacy_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_state")
+            .fetch_one(&workflow.local.store.pool)
+            .await
+            .unwrap();
+        assert_eq!(legacy_rows, 0);
+
+        let summary = workflow.prune_history(30).await.unwrap();
+        assert_eq!(summary["deleted_workflow_messages"], 1);
+        assert_eq!(summary["deleted_superseded_tasks"], 1);
+
+        let reloaded = Workflow::new(workflow.local.clone()).await.unwrap();
+        let state = reloaded.snapshot().await;
+        assert_eq!(state.settings.max_repair_rounds, 2);
+        assert_eq!(state.tasks.len(), 1);
+        assert_eq!(state.tasks[0].id, active_task.id);
+        assert_eq!(state.messages.len(), 1);
+        assert_eq!(state.messages[0].id, pending_msg.id);
+    }
+
+    #[tokio::test]
+    async fn auto_repair_circuit_breaker_pauses_after_limit_and_resets_on_resume() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::store::LocalStore::open(directory.path().join("test.sqlite"))
+            .await
+            .unwrap();
+        let local = LocalRuntime::new(directory.path().to_path_buf(), store)
+            .await
+            .unwrap();
+        let workflow = Workflow::new(local).await.unwrap();
+
+        let spec_dir_name = "202612180000-spec";
+        let spec_dir = directory.path().join("specs").join(spec_dir_name);
+        fs::create_dir_all(&spec_dir).unwrap();
+
+        let spec = Spec {
+            id: Uuid::new_v4().to_string(),
+            project_id: "proj-1".into(),
+            requirement_id: "req-1".into(),
+            title: "测试返修熔断".into(),
+            description: "验证上限暂停".into(),
+            kind: SpecKind::Feature,
+            directory: spec_dir_name.into(),
+            phase: Phase::Verifying,
+            paused: false,
+            round: 1,
+            auto_repair_count: 0,
+            session_id: Uuid::new_v4().to_string(),
+            agent_id: None,
+            plan: Plan {
+                criteria: vec![Criterion {
+                    id: "AC-01".into(),
+                    text: "必须通过".into(),
+                }],
+                tasks: vec![PlanTask {
+                    id: "T-01".into(),
+                    title: "实现功能".into(),
+                    description: String::new(),
+                    acceptance_ids: vec!["AC-01".into()],
+                }],
+            },
+            document_revision: None,
+            execution_revision: None,
+            document_approvals: Some(HashMap::new()),
+            document_run_id: None,
+            approvals: Vec::new(),
+            error: None,
+        };
+        let spec_id = spec.id.clone();
+
+        let mut coding = QueueTask::new(
+            "req-1".into(),
+            Some(&spec),
+            "实现功能".into(),
+            String::new(),
+            Role::Coding,
+            spec.directory.clone(),
+        );
+        coding.plan_id = Some("T-01".into());
+        coding.status = TaskStatus::Done;
+        let coding_id = coding.id.clone();
+
+        workflow
+            .edit(|state| {
+                state.settings.max_repair_rounds = 2;
+                state.specs.push(spec);
+                state.tasks.push(coding);
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        for round in 1..=3 {
+            workflow.spec_tick().await.unwrap();
+            workflow
+                .edit(|state| {
+                    let review = state
+                        .tasks
+                        .iter_mut()
+                        .find(|t| t.role == Role::Review && t.round == round)
+                        .expect("review task created for round");
+                    review.status = TaskStatus::Done;
+                    review.agent_id = Some("reviewer".into());
+                    review.result = Some(TaskResult {
+                        outcome: "failed".into(),
+                        summary: format!("第 {round} 轮失败"),
+                        evidence: "断言未满足".into(),
+                        responsible_task_id: Some("T-01".into()),
+                    });
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            workflow.spec_tick().await.unwrap();
+
+            let state = workflow.snapshot().await;
+            let current_spec = state.specs.iter().find(|s| s.id == spec_id).unwrap();
+            let current_coding = state.tasks.iter().find(|t| t.id == coding_id).unwrap();
+            assert_eq!(current_spec.phase, Phase::Repairing);
+            assert_eq!(current_spec.auto_repair_count, round);
+
+            if round <= 2 {
+                assert!(!current_spec.paused);
+                assert!(!current_coding.paused);
+                workflow
+                    .edit(|state| {
+                        state
+                            .tasks
+                            .iter_mut()
+                            .find(|t| t.id == coding_id)
+                            .unwrap()
+                            .status = TaskStatus::Done;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                workflow.spec_tick().await.unwrap();
+                let next_state = workflow.snapshot().await;
+                let next_spec = next_state.specs.iter().find(|s| s.id == spec_id).unwrap();
+                assert_eq!(next_spec.phase, Phase::Verifying);
+                assert_eq!(next_spec.round, round + 1);
+            } else {
+                assert!(current_spec.paused);
+                assert!(current_coding.paused);
+                assert!(
+                    current_spec
+                        .error
+                        .as_deref()
+                        .is_some_and(|e| e.contains("连续未通过 2 轮"))
+                );
+                assert!(
+                    state
+                        .messages
+                        .iter()
+                        .any(|m| m.kind == "repair_paused" && m.content.contains("@用户"))
+                );
+            }
+        }
+
+        workflow.spec_action(&spec_id, "resume").await.unwrap();
+        let resumed = workflow.snapshot().await;
+        let resumed_spec = resumed.specs.iter().find(|s| s.id == spec_id).unwrap();
+        let resumed_coding = resumed.tasks.iter().find(|t| t.id == coding_id).unwrap();
+        assert!(!resumed_spec.paused);
+        assert_eq!(resumed_spec.auto_repair_count, 0);
+        assert!(resumed_spec.error.is_none());
+        assert!(!resumed_coding.paused);
     }
 }

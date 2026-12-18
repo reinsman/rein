@@ -833,6 +833,8 @@ async fn todo_operation(
         }
         Wait { id, timeout } => {
             let deadline = wait_deadline(timeout)?;
+            let mut local_rx = workflow.local.subscribe();
+            let mut workflow_rx = workflow.subscribe();
             loop {
                 let task = visible_task(workflow, ctx, &id).await?;
                 let state = task.execution_state.as_deref().unwrap_or_default();
@@ -843,11 +845,11 @@ async fn todo_operation(
                 if ready || tokio::time::Instant::now() >= deadline {
                     return Ok(json!({"task":task,"timed_out":!ready}));
                 }
-                tokio::time::sleep_until(
-                    (tokio::time::Instant::now() + std::time::Duration::from_millis(200))
-                        .min(deadline),
-                )
-                .await;
+                tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => {}
+                    Ok(()) = local_rx.changed() => {}
+                    Ok(()) = workflow_rx.changed() => {}
+                }
             }
         }
         Delete { id } => {
@@ -919,10 +921,11 @@ fn wait_state(state: &str) -> bool {
 }
 
 async fn run_operation(local: &LocalRuntime, op: RunOps) -> Result<Value> {
-    use rein_proto::hub::v1::{self as pb, control_command::Payload};
+    use crate::execution::proto::{self as pb, control_command::Payload};
     let (id, key, payload) = match op {
         RunOps::Wait { id, timeout } => {
             let deadline = wait_deadline(timeout)?;
+            let mut local_rx = local.subscribe();
             loop {
                 let snapshot: String =
                     sqlx::query_scalar("SELECT snapshot FROM local_runs WHERE id=?")
@@ -934,11 +937,10 @@ async fn run_operation(local: &LocalRuntime, op: RunOps) -> Result<Value> {
                 if ready || tokio::time::Instant::now() >= deadline {
                     return Ok(json!({"run":run,"timed_out":!ready}));
                 }
-                tokio::time::sleep_until(
-                    (tokio::time::Instant::now() + std::time::Duration::from_millis(200))
-                        .min(deadline),
-                )
-                .await;
+                tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => {}
+                    Ok(()) = local_rx.changed() => {}
+                }
             }
         }
         RunOps::List { .. } => unreachable!("list handled by query path"),

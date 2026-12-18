@@ -124,3 +124,48 @@ CREATE TABLE IF NOT EXISTS agent_audit (
     outcome TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS agent_audit_agent_idx ON agent_audit(agent_id,id);
+
+CREATE TABLE IF NOT EXISTS workflow_settings (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workflow_specs (
+    position INTEGER NOT NULL,
+    id TEXT PRIMARY KEY NOT NULL,
+    requirement_id TEXT NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS workflow_specs_pos ON workflow_specs(position);
+CREATE INDEX IF NOT EXISTS workflow_specs_req ON workflow_specs(requirement_id);
+
+CREATE TABLE IF NOT EXISTS workflow_tasks (
+    position INTEGER NOT NULL,
+    id TEXT PRIMARY KEY NOT NULL,
+    requirement_id TEXT NOT NULL,
+    spec_id TEXT,
+    superseded INTEGER NOT NULL DEFAULT 0,
+    run_id TEXT,
+    data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS workflow_tasks_pos ON workflow_tasks(position);
+CREATE INDEX IF NOT EXISTS workflow_tasks_req ON workflow_tasks(requirement_id);
+
+CREATE TABLE IF NOT EXISTS workflow_conversations (
+    position INTEGER NOT NULL,
+    id TEXT PRIMARY KEY NOT NULL,
+    requirement_id TEXT NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS workflow_conversations_pos ON workflow_conversations(position);
+
+CREATE TABLE IF NOT EXISTS workflow_messages (
+    position INTEGER NOT NULL,
+    id TEXT PRIMARY KEY NOT NULL,
+    requirement_id TEXT NOT NULL,
+    spec_id TEXT,
+    task_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS workflow_messages_pos ON workflow_messages(position);
+CREATE INDEX IF NOT EXISTS workflow_messages_req ON workflow_messages(requirement_id);

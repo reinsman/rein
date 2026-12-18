@@ -145,6 +145,7 @@ impl LocalRuntime {
             .await?;
         persist(&mut transaction).await?;
         transaction.commit().await?;
+        self.touch();
         drop(uploads);
         for fork in forks {
             self.remove_fork_file(&fork);

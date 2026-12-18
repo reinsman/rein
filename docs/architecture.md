@@ -30,7 +30,7 @@ flowchart LR
 
 reind 只监听回环地址。无 Agent 凭证的请求按本机用户处理。Rein 启动的 Agent 使用当前轮次的 Bearer 令牌，服务端检查运行状态、角色和目标资源。令牌在该轮结束、取消或服务重启后失效。进程对文件和网络的访问由操作系统和原生 Agent 运行环境控制。
 
-Console 通过全局 SSE 接收侧栏资源摘要。打开 Spec 或需求群聊时，浏览器再订阅对应资源的 SSE。reind 检查 Spec 文件和运行状态，或查询群聊消息游标和活跃执行。只有收到初始版本或版本变化后，浏览器才读取相应正文或消息。当前变化检测仍在服务端定时运行，详情见 [Console 集成](console-integration.md)。
+Console 通过全局 SSE 接收侧栏资源摘要。打开 Spec 或需求群聊时，浏览器再订阅对应资源的 SSE。`LocalRuntime` 与 `Workflow` 在状态写入后通过内存 `tokio::sync::watch` 通道即时唤醒后台工作流协程、`todo wait` / `run wait` 以及各路 SSE 推送（辅以低频兜底检查文件外部修改）；只有收到初始版本或版本变化后，浏览器才读取相应正文或消息，详情见 [Console 集成](console-integration.md)。
 
 ## 数据布局
 
@@ -46,8 +46,9 @@ Console 通过全局 SSE 接收侧栏资源摘要。打开 Spec 或需求群聊�
   reind.sqlite     会话、执行事件、命令回执、Spec 状态、Todo 和 Agent 操作审计
   daemon.lock      保证同一个数据目录只运行一个 reind
   daemon-http.json 运行实例的回环地址和进程 ID
+  daemon.log       后台守护进程日志（超过 10 MiB 时自动轮转为 daemon.log.1）
 ```
 
-Spec 的正文和审批草稿以文件保存。SQLite 中的 `workflow_state` 保存已应用的计划、阶段、按文档版本记录的审批、队列和结果。Rein 校验交接物与进程状态，再将任务进度同步到 Markdown。Spec 和需求 Todo 使用同一份任务记录。具体流转见 [Spec 与 Todo](spec-workflow.md)。
+Spec 的正文和审批草稿以文件保存。SQLite 中的正规化工作流表（`workflow_settings`、`workflow_specs`、`workflow_tasks`、`workflow_conversations`、`workflow_messages`，启动时自动从旧版单行 `workflow_state` 无损迁移）按行增量保存已应用的计划、阶段、按文档版本记录的审批、队列和结果。Rein 校验交接物与进程状态，再将任务进度同步到 Markdown。Spec 和需求 Todo 使用同一份任务记录。具体流转见 [Spec 与 Todo](spec-workflow.md)。
 
-Pi 和 Codex 通过 `a2alinker::native` 按需启动。全局最多四个原生执行；工作目录锁区分共享读（`ReadOnly` Agent、`Review` 验收与 `Spec` 规划对话可并发）与独占写（`Coding` 等写入执行与重叠目录互斥）。SQLite 使用 WAL 模式（`synchronous=NORMAL`、4 连接池及活跃运行部分索引）降低流式写入与状态轮询争用。会话引用和历史跨重启保存。关闭服务时会取消活动执行，异常中断的任务须显式重试。
+Pi 和 Codex 通过 `a2alinker::native` 按需启动，内部执行协议与事件定义内聚在 [`src/execution/proto.rs`](../src/execution/proto.rs)。全局最多四个原生执行；工作目录锁区分共享读（`ReadOnly` Agent、`Review` 验收与 `Spec` 规划对话可并发）与独占写（`Coding` 等写入执行与重叠目录互斥）。流式 `Text` / `Reasoning` 增量在 120ms（上限 32 KiB）窗口内合并落库并汇总 `LocalRun.usage` Token 统计；SQLite 使用 WAL 模式（`synchronous=NORMAL`、4 连接池及活跃运行部分索引）降低写入争用。会话引用和历史跨重启保存。关闭服务时会取消活动执行，异常中断的任务须显式重试。

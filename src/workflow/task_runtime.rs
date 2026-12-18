@@ -215,10 +215,21 @@ impl Workflow {
 
     pub fn spawn_tasks(&self, stop: CancellationToken) -> tokio::task::JoinHandle<()> {
         let runtime = self.clone();
+        let mut local_rx = self.local.subscribe();
+        let mut workflow_rx = self.subscribe();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_millis(400));
+            let mut tick = tokio::time::interval(Duration::from_millis(1500));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                tokio::select! { _=stop.cancelled()=>break, _=tick.tick()=>if let Err(error)=runtime.task_tick().await {eprintln!("reind: task runtime: {error:#}");} }
+                tokio::select! {
+                    _ = stop.cancelled() => break,
+                    _ = tick.tick() => {}
+                    Ok(()) = local_rx.changed() => {}
+                    Ok(()) = workflow_rx.changed() => {}
+                }
+                if let Err(error) = runtime.task_tick().await {
+                    eprintln!("reind: task runtime: {error:#}");
+                }
             }
         })
     }
@@ -377,7 +388,7 @@ impl Workflow {
             Self::publish_task_message(&mut next, message);
         }
         if *guard != next {
-            self.commit(&next).await?;
+            self.commit(&guard, &next).await?;
             *guard = next.clone();
         }
         let agents = self.local.agents.list()?;
@@ -404,7 +415,7 @@ impl Workflow {
                 t.request_id = Some(Uuid::new_v4().to_string());
                 t.result = None;
                 // Persist the dispatch identity before starting; restart reuses this request ID.
-                self.commit(&next).await?;
+                self.commit(&guard, &next).await?;
                 *guard = next.clone();
             }
             let t = &next.tasks[index];
@@ -422,7 +433,7 @@ impl Workflow {
             } else if t.paused {
                 next.tasks[index].status = TaskStatus::Todo;
                 next.tasks[index].request_id = None;
-                self.commit(&next).await?;
+                self.commit(&guard, &next).await?;
                 *guard = next.clone();
                 continue;
             } else {
@@ -505,7 +516,7 @@ impl Workflow {
                     }
                 }
             }
-            self.commit(&next).await?;
+            self.commit(&guard, &next).await?;
             *guard = next.clone();
         }
         Ok(())
@@ -602,7 +613,9 @@ impl Workflow {
             return Ok(());
         }
         write_text(&dir.join(handoff), body)?;
-        write_text(&receipt, &serde_json::to_string(&report)?)
+        write_text(&receipt, &serde_json::to_string(&report)?)?;
+        self.touch();
+        Ok(())
     }
     fn task_prompt(
         &self,

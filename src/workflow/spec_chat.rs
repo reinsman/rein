@@ -77,7 +77,7 @@ impl Workflow {
         progress.phase = Phase::Requirements;
         progress.blocking = None;
         crate::agents::write_json(&path, &progress)?;
-        if let Err(error) = self.commit(&next).await {
+        if let Err(error) = self.commit(&guard, &next).await {
             write_text(&path, &old)?;
             return Err(error);
         }
@@ -159,7 +159,7 @@ impl Workflow {
             "document changed during confirmation"
         );
         crate::agents::write_json(&path, &progress)?;
-        if let Err(error) = self.commit(&state).await {
+        if let Err(error) = self.commit(&guard, &state).await {
             write_text(&path, &old)?;
             return Err(error);
         }
@@ -606,7 +606,7 @@ impl Workflow {
                 },
             )
             .await?;
-        self.commit(&next).await?;
+        self.commit(&guard, &next).await?;
         *guard = next;
         Ok(run)
     }

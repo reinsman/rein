@@ -106,7 +106,7 @@ impl Workflow {
         }
         spec.session_id.clone_from(&session);
         spec.agent_id = Some(agent);
-        self.commit(&next).await?;
+        self.commit(&guard, &next).await?;
         *guard = next;
         Ok((session, context))
     }
@@ -160,7 +160,7 @@ impl Workflow {
                         .await?;
                     }
                     if changed {
-                        Self::write_snapshot(connection, &next).await?;
+                        Self::write_diff(connection, Some(&guard), &next).await?;
                     }
                     Ok(())
                 },

@@ -208,9 +208,30 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
             />
             空闲 Agent 自动领取待开始任务
           </label>
+          <label>
+            自动返修熔断上限
+            <select
+              aria-label="自动返修熔断上限"
+              value={String(value.max_repair_rounds ?? 3)}
+              disabled={busy}
+              onChange={(event) => {
+                const limit = Number.parseInt(event.target.value, 10) || 3
+                const next = { ...value }
+                if (limit === 3) delete next.max_repair_rounds
+                else next.max_repair_rounds = limit
+                setValue(next)
+              }}
+            >
+              <option value="1">连续未通过 1 轮后暂停</option>
+              <option value="2">连续未通过 2 轮后暂停</option>
+              <option value="3">连续未通过 3 轮后暂停（默认）</option>
+              <option value="5">连续未通过 5 轮后暂停</option>
+              <option value="10">连续未通过 10 轮后暂停</option>
+            </select>
+          </label>
           <p className="muted">
-            关闭自动领取后仍可手动开始任务。每个 Spec 顺序执行；同一工作目录只运行一个
-            Agent，全局最多 4 个执行。
+            关闭自动领取后仍可手动开始任务。自动返修达到上限时会自动暂停并提醒你介入。只读、验收与规划支持目录共享并发，写入任务独占目录，全局最多
+            4 个执行。
           </p>
           <Button variant="contained" disabled={busy} onClick={() => void save()}>
             保存角色配置

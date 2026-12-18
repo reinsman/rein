@@ -1,7 +1,7 @@
 use super::*;
 use crate::{agents::memory, local::terminal};
 use serde_json::{Value, json};
-use sqlx::{Row, SqliteConnection};
+use sqlx::Row;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio_util::sync::CancellationToken;
 
@@ -27,24 +27,6 @@ fn now_ms() -> u64 {
 }
 
 impl Workflow {
-    pub(super) async fn append_group_task_messages(
-        db: &mut SqliteConnection,
-        snapshot: &str,
-    ) -> Result<()> {
-        sqlx::query(
-            "INSERT OR IGNORE INTO group_messages
-             (id,requirement_id,kind,agent_id,peer_id,content,created_at)
-             SELECT value->>'$.id',value->>'$.requirement_id','system',value->>'$.agent_id',
-                    'rein-system',value->>'$.content',value->>'$.created_at'
-             FROM json_each(?,'$.messages')
-             WHERE NOT EXISTS(SELECT 1 FROM group_messages WHERE id=value->>'$.id')",
-        )
-        .bind(snapshot)
-        .execute(db)
-        .await?;
-        Ok(())
-    }
-
     pub(crate) async fn group_history(
         &self,
         id: &str,
@@ -216,7 +198,7 @@ impl Workflow {
             fs::create_dir_all(&dir)?;
             fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
             state.tasks.push(task);
-            Self::write_snapshot(&mut tx, &state).await?;
+            Self::write_diff(&mut tx, Some(&guard), &state).await?;
             next = Some(state);
         }
         let mut recent: Vec<(String, Option<String>, String)> = if recipients.is_empty() {
@@ -281,6 +263,7 @@ impl Workflow {
         if let Some(next) = next {
             *guard = next;
         }
+        self.touch();
         Ok(json!({"message_id":request}))
     }
 
@@ -304,17 +287,20 @@ impl Workflow {
                 }
             }
         });
+        let mut local_rx = self.local.subscribe();
+        let mut workflow_rx = self.subscribe();
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(250));
+            let mut interval = tokio::time::interval(Duration::from_millis(1500));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
                     _ = stop.cancelled() => break,
-                    _ = interval.tick() => {
-                        if let Err(error) = workflow.dispatch_group_chats().await {
-                            eprintln!("reind: group dispatch: {error:#}");
-                        }
-                    }
+                    _ = interval.tick() => {}
+                    Ok(()) = local_rx.changed() => {}
+                    Ok(()) = workflow_rx.changed() => {}
+                }
+                if let Err(error) = workflow.dispatch_group_chats().await {
+                    eprintln!("reind: group dispatch: {error:#}");
                 }
             }
             let _ = memory.await;
@@ -455,6 +441,7 @@ impl Workflow {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        self.touch();
         Ok(())
     }
 
@@ -579,6 +566,7 @@ impl Workflow {
                 .await?;
         }
         tx.commit().await?;
+        self.touch();
         Ok(())
     }
 }

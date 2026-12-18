@@ -1,6 +1,7 @@
 //! 原生 Agent 的执行事件和并发控制。
 pub(crate) mod fork;
 pub mod native;
+pub mod proto;
 
 use std::{
     collections::HashMap,
@@ -10,7 +11,7 @@ use std::{
 
 use anyhow::Result;
 use async_trait::async_trait;
-use rein_proto::hub::v1::{self as pb, execution_event};
+use proto::{self as pb, execution_event};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -26,6 +27,18 @@ pub trait Backend: Send {
         events: mpsc::Sender<pb::ExecutionEvent>,
     ) -> Result<()>;
     async fn control(&mut self, command: &pb::ControlCommand) -> Result<pb::CommandAck>;
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunUsage {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +62,8 @@ pub struct LocalRun {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mentions: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<RunUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,5 +214,60 @@ pub(crate) fn local_event(event: pb::ExecutionEvent) -> LocalEvent {
         attempt_id: attempt.attempt_id,
         sequence: event.sequence,
         event: payload,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_locks_allow_shared_concurrency_and_block_exclusive_overlaps() {
+        let manager = ExecutionManager::default();
+        let repo = PathBuf::from("/workspace/repo");
+        let sub = PathBuf::from("/workspace/repo/sub");
+        let other = PathBuf::from("/workspace/other");
+
+        let shared_a = manager
+            .reserve(vec![repo.clone()], DirectoryLockMode::Shared)
+            .unwrap();
+        let shared_b = manager
+            .reserve(vec![sub.clone()], DirectoryLockMode::Shared)
+            .unwrap();
+
+        assert_eq!(
+            manager.pickup_blocker(std::slice::from_ref(&repo), DirectoryLockMode::Exclusive),
+            Some("DIRECTORY_BUSY")
+        );
+        assert!(
+            manager
+                .reserve(vec![repo.clone()], DirectoryLockMode::Exclusive)
+                .is_err()
+        );
+
+        let exclusive_other = manager
+            .reserve(vec![other], DirectoryLockMode::Exclusive)
+            .unwrap();
+        let shared_c = manager
+            .reserve(vec![repo.clone()], DirectoryLockMode::Shared)
+            .unwrap();
+        assert_eq!(
+            manager.pickup_blocker(
+                &[PathBuf::from("/workspace/fourth")],
+                DirectoryLockMode::Shared
+            ),
+            Some("CAPACITY_REACHED")
+        );
+
+        drop((shared_a, shared_b, shared_c, exclusive_other));
+
+        let exclusive_repo = manager
+            .reserve(vec![repo], DirectoryLockMode::Exclusive)
+            .unwrap();
+        assert_eq!(
+            manager.pickup_blocker(&[sub], DirectoryLockMode::Shared),
+            Some("DIRECTORY_BUSY")
+        );
+        drop(exclusive_repo);
     }
 }

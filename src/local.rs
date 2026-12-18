@@ -21,7 +21,7 @@ use crate::{
     store::LocalStore,
 };
 use anyhow::{Context, Result, ensure};
-use rein_proto::hub::v1::{self as pb, execution_event};
+use crate::execution::proto::{self as pb, execution_event};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -54,6 +54,7 @@ pub struct LocalRuntime {
     memory_uploads: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
     stopping: Arc<AtomicBool>,
     main_agent: Arc<std::sync::RwLock<Option<String>>>,
+    notify: tokio::sync::watch::Sender<u64>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct RunRecord {
@@ -189,6 +190,7 @@ impl LocalRuntime {
             memory_uploads: Default::default(),
             stopping: Default::default(),
             main_agent: Default::default(),
+            notify: tokio::sync::watch::channel(0).0,
         };
         for provider in [AgentType::Codex, AgentType::Pi] {
             if let Err(error) = runtime.agents.initialize_type_config_mode(provider) {
@@ -225,7 +227,14 @@ impl LocalRuntime {
         config.validate()?;
         self.agents.prepare_type_directory(config.provider)?;
         self.agents.add(&config)?;
+        self.touch();
         Ok(config)
+    }
+    pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.notify.subscribe()
+    }
+    pub(crate) fn touch(&self) {
+        self.notify.send_modify(|v| *v = v.wrapping_add(1));
     }
     pub async fn type_configuration(&self, provider: AgentType) -> Result<TypeConfiguration> {
         let _guard = self.operations.lock().await;
@@ -254,6 +263,7 @@ impl LocalRuntime {
         };
         self.agents
             .set_independent_config(provider, independent, source.as_deref())?;
+        self.touch();
         self.agents.type_configuration(provider)
     }
     pub async fn update_type_config(
@@ -279,6 +289,7 @@ impl LocalRuntime {
         drop(active);
         self.agents
             .save_type_file(provider, name, content, previous)?;
+        self.touch();
         Ok(self.agents.type_defaults(provider, true).ok())
     }
     pub async fn set_default_permissions(
@@ -287,7 +298,9 @@ impl LocalRuntime {
         permissions: Permissions,
     ) -> Result<()> {
         let _guard = self.operations.lock().await;
-        self.agents.save_default_permissions(provider, permissions)
+        self.agents.save_default_permissions(provider, permissions)?;
+        self.touch();
+        Ok(())
     }
     pub async fn set_enabled(&self, name: &str, enabled: bool) -> Result<AgentConfig> {
         self.set_enabled_for(name, enabled, None).await
@@ -310,7 +323,9 @@ impl LocalRuntime {
         if !enabled {
             self.ensure_idle(name).await?;
         }
-        self.agents.set_enabled(name, enabled)
+        let updated = self.agents.set_enabled(name, enabled)?;
+        self.touch();
+        Ok(updated)
     }
     pub(crate) async fn edit_agent(
         &self,
@@ -321,13 +336,17 @@ impl LocalRuntime {
         self.ensure_idle(name).await?;
         let mut config = self.agents.get(name)?;
         patch(&mut config)?;
-        self.agents.update(name, config)
+        let updated = self.agents.update(name, config)?;
+        self.touch();
+        Ok(updated)
     }
 
     pub async fn update_agent(&self, name: &str, config: AgentConfig) -> Result<AgentConfig> {
         let _guard = self.operations.lock().await;
         self.ensure_idle(name).await?;
-        self.agents.update(name, config)
+        let updated = self.agents.update(name, config)?;
+        self.touch();
+        Ok(updated)
     }
     pub async fn remove_agent(&self, name: &str) -> Result<()> {
         let _guard = self.operations.lock().await;
@@ -336,7 +355,9 @@ impl LocalRuntime {
             "clear the main Agent assignment in Console first"
         );
         self.ensure_idle(name).await?;
-        self.agents.remove(name)
+        self.agents.remove(name)?;
+        self.touch();
+        Ok(())
     }
     pub(crate) async fn openviking_memory(&self, name: &str) -> Result<Option<Vec<MemoryEntry>>> {
         let _guard = self.operations.lock().await;
@@ -881,6 +902,7 @@ impl LocalRuntime {
             finished_at: None,
             error: None,
             mentions: Default::default(),
+            usage: None,
         };
         let attempt = pb::AttemptRef {
             run_id: run.run_id.clone(),
@@ -1087,6 +1109,7 @@ impl LocalRuntime {
             .await?;
         }
         tx.commit().await?;
+        self.touch();
         let initial = run.clone();
         let memory_turn = match (&config.memory, context.memory_prompt) {
             (Some(MemoryConfig::Openviking { base_path, .. }), Some(text)) => Some(
@@ -1161,6 +1184,7 @@ impl LocalRuntime {
                 let _ = turn.send(());
             }
             runtime.active.lock().await.remove(&run.run_id);
+            runtime.touch();
         });
         active.get_mut(&id).unwrap().task = Some(task);
         Ok(initial)
@@ -1172,6 +1196,7 @@ impl LocalRuntime {
             .bind(&run.run_id)
             .execute(&self.store.pool)
             .await?;
+        self.touch();
         Ok(())
     }
     async fn execute(
@@ -1181,28 +1206,90 @@ impl LocalRuntime {
         control: NativeControl,
         lease: pb::RunLease,
     ) -> Result<()> {
-        let (tx, mut rx) = mpsc::channel(32);
+        const DELTA_FLUSH_INTERVAL: Duration = Duration::from_millis(120);
+        const DELTA_MAX_BYTES: usize = 32 * 1024;
+        let (tx, mut rx) = mpsc::channel(64);
         let execute = backend.execute(&lease, tx);
         tokio::pin!(execute);
         let mut open = true;
         let mut persisted = true;
         let mut failure = None;
         let mut stopped = false;
+        let mut persisted_seq: u64 = 0;
+        let mut pending_delta: Option<pb::ExecutionEvent> = None;
+        let flush_timer = tokio::time::sleep(Duration::from_secs(86400));
+        tokio::pin!(flush_timer);
+
         let result = loop {
             tokio::select! {
-                event = rx.recv(), if open => match event {
-                    Some(event) => {
-                        if let Some(execution_event::Payload::Result(result)) = &event.payload { stopped = result.execution_stopped; }
-                        if persisted && let Err(error) = self.record(run, event, &control).await {
+                _ = &mut flush_timer, if pending_delta.is_some() => {
+                    if let Some(mut delta) = pending_delta.take() {
+                        persisted_seq += 1;
+                        delta.sequence = persisted_seq;
+                        if persisted && let Err(error) = self.record(run, delta, &control).await {
                             persisted = false; failure = Some(error); control.cancel();
+                        }
+                    }
+                },
+                event = rx.recv(), if open => match event {
+                    Some(mut event) => {
+                        if let Some(execution_event::Payload::Result(result)) = &event.payload {
+                            stopped = result.execution_stopped;
+                        }
+                        if can_coalesce_delta(pending_delta.as_ref(), &event, DELTA_MAX_BYTES) {
+                            merge_delta(pending_delta.as_mut().unwrap(), event);
+                            continue;
+                        }
+                        if let Some(mut delta) = pending_delta.take() {
+                            persisted_seq += 1;
+                            delta.sequence = persisted_seq;
+                            if persisted && let Err(error) = self.record(run, delta, &control).await {
+                                persisted = false; failure = Some(error); control.cancel();
+                            }
+                        }
+                        if is_streaming_delta(&event) {
+                            pending_delta = Some(event);
+                            flush_timer.as_mut().reset(tokio::time::Instant::now() + DELTA_FLUSH_INTERVAL);
+                        } else {
+                            persisted_seq += 1;
+                            event.sequence = persisted_seq;
+                            if persisted && let Err(error) = self.record(run, event, &control).await {
+                                persisted = false; failure = Some(error); control.cancel();
+                            }
                         }
                     },
                     None => open = false,
                 },
                 result = &mut execute => {
-                    while let Ok(event) = rx.try_recv() {
-                        if let Some(execution_event::Payload::Result(result)) = &event.payload { stopped = result.execution_stopped; }
-                        if persisted && let Err(error) = self.record(run, event, &control).await {
+                    while let Ok(mut event) = rx.try_recv() {
+                        if let Some(execution_event::Payload::Result(result)) = &event.payload {
+                            stopped = result.execution_stopped;
+                        }
+                        if can_coalesce_delta(pending_delta.as_ref(), &event, DELTA_MAX_BYTES) {
+                            merge_delta(pending_delta.as_mut().unwrap(), event);
+                            continue;
+                        }
+                        if let Some(mut delta) = pending_delta.take() {
+                            persisted_seq += 1;
+                            delta.sequence = persisted_seq;
+                            if persisted && let Err(error) = self.record(run, delta, &control).await {
+                                persisted = false; failure = Some(error); control.cancel();
+                            }
+                        }
+                        if is_streaming_delta(&event) {
+                            pending_delta = Some(event);
+                        } else {
+                            persisted_seq += 1;
+                            event.sequence = persisted_seq;
+                            if persisted && let Err(error) = self.record(run, event, &control).await {
+                                persisted = false; failure = Some(error); control.cancel();
+                            }
+                        }
+                    }
+                    if let Some(mut delta) = pending_delta.take() {
+                        persisted_seq += 1;
+                        delta.sequence = persisted_seq;
+                        if persisted && let Err(error) = self.record(run, delta, &control).await {
                             persisted = false; failure = Some(error); control.cancel();
                         }
                     }
@@ -1246,6 +1333,16 @@ impl LocalRuntime {
         }
         if event.event["type"] == "error" {
             run.error = event.event["message"].as_str().map(String::from);
+        }
+        if event.event["type"] == "usage" {
+            let usage = run.usage.get_or_insert_with(Default::default);
+            if let Some(model) = event.event["model"].as_str().filter(|m| !m.is_empty()) {
+                usage.model = model.to_owned();
+            }
+            usage.input_tokens += event.event["input_tokens"].as_u64().unwrap_or(0);
+            usage.output_tokens += event.event["output_tokens"].as_u64().unwrap_or(0);
+            usage.cache_read_tokens += event.event["cache_read_tokens"].as_u64().unwrap_or(0);
+            usage.cache_write_tokens += event.event["cache_write_tokens"].as_u64().unwrap_or(0);
         }
         if event.event["type"] == "text"
             && event.event["complete"] == true
@@ -1298,6 +1395,7 @@ impl LocalRuntime {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        self.touch();
         Ok(())
     }
     pub async fn get(&self, id: &str, events_after: u64) -> Result<RunRecord> {
@@ -1518,8 +1616,7 @@ impl LocalRuntime {
             }),
             payload: Some(payload),
         };
-        use prost::Message;
-        let fingerprint = format!("{:x}", Sha256::digest(command.encode_to_vec()));
+        let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&command)?));
         if let Some(row) = sqlx::query("SELECT payload,ack FROM local_commands WHERE id=?")
             .bind(&command_id)
             .fetch_optional(&self.store.pool)
@@ -1577,6 +1674,7 @@ impl LocalRuntime {
                 .execute(&self.store.pool)
                 .await?;
         }
+        self.touch();
         Ok(value)
     }
     pub async fn shutdown(&self) {
@@ -1692,6 +1790,7 @@ impl LocalRuntime {
         let requirement = &project.requirements[index];
         Self::validate_requirement(project, requirement)?;
         self.write_project(project)?;
+        self.touch();
         Ok(serde_json::json!({"project_id":project.id,"requirement":requirement}))
     }
 
@@ -1787,6 +1886,7 @@ impl LocalRuntime {
             "preferred directory must be one of the project working directories"
         );
         self.write_project(&project)?;
+        self.touch();
         Ok(project)
     }
 
@@ -1795,6 +1895,7 @@ impl LocalRuntime {
         let (mut project, index) = self.requirement_location(id)?;
         project.requirements.remove(index);
         self.write_project(&project)?;
+        self.touch();
         Ok(project)
     }
 
@@ -1810,6 +1911,7 @@ impl LocalRuntime {
                 .join("projects")
                 .join(format!("{}.json", project.id)),
         )?;
+        self.touch();
         Ok(project)
     }
 
@@ -1858,11 +1960,13 @@ impl LocalRuntime {
         .await?
         .rows_affected();
         tx.commit().await?;
+        let log_rotated = crate::rotate_daemon_log(&self.directory).unwrap_or(false);
         Ok(json!({
             "days": days,
             "deleted_runs": deleted_runs,
             "deleted_events": deleted_events,
             "deleted_audit": deleted_audit,
+            "log_rotated": log_rotated,
         }))
     }
 
@@ -1903,4 +2007,103 @@ fn stamp_finished(run: &mut LocalRun) -> Result<()> {
 
 pub fn terminal(state: &str) -> bool {
     matches!(state, "completed" | "failed" | "cancelled")
+}
+
+pub(crate) fn is_streaming_delta(event: &pb::ExecutionEvent) -> bool {
+    matches!(
+        &event.payload,
+        Some(execution_event::Payload::Text(text)) if !text.complete
+    )
+}
+
+pub(crate) fn can_coalesce_delta(
+    pending: Option<&pb::ExecutionEvent>,
+    incoming: &pb::ExecutionEvent,
+    max_bytes: usize,
+) -> bool {
+    let Some(pending) = pending else {
+        return false;
+    };
+    if pending.attempt != incoming.attempt {
+        return false;
+    }
+    match (&pending.payload, &incoming.payload) {
+        (
+            Some(execution_event::Payload::Text(prev)),
+            Some(execution_event::Payload::Text(next)),
+        ) => {
+            !prev.complete
+                && !next.complete
+                && prev.item_id == next.item_id
+                && prev.reasoning == next.reasoning
+                && prev.text.len() + next.text.len() <= max_bytes
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn merge_delta(pending: &mut pb::ExecutionEvent, incoming: pb::ExecutionEvent) {
+    if let (
+        Some(execution_event::Payload::Text(prev)),
+        Some(execution_event::Payload::Text(next)),
+    ) = (&mut pending.payload, incoming.payload)
+    {
+        prev.text.push_str(&next.text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_event(
+        run_id: &str,
+        item_id: &str,
+        text: &str,
+        complete: bool,
+        reasoning: bool,
+    ) -> pb::ExecutionEvent {
+        pb::ExecutionEvent {
+            attempt: Some(pb::AttemptRef {
+                run_id: run_id.into(),
+                attempt_id: "attempt-1".into(),
+            }),
+            sequence: 1,
+            payload: Some(execution_event::Payload::Text(pb::TextEvent {
+                item_id: item_id.into(),
+                text: text.into(),
+                complete,
+                reasoning,
+            })),
+        }
+    }
+
+    #[test]
+    fn streaming_delta_coalesces_matching_chunks_and_flushes_boundaries() {
+        let mut first = text_event("run-1", "msg-1", "hello", false, false);
+        let second = text_event("run-1", "msg-1", " world", false, false);
+        assert!(is_streaming_delta(&first));
+        assert!(can_coalesce_delta(Some(&first), &second, 64));
+        merge_delta(&mut first, second);
+        let Some(execution_event::Payload::Text(merged)) = &first.payload else {
+            panic!("expected text payload");
+        };
+        assert_eq!(merged.text, "hello world");
+
+        let complete = text_event("run-1", "msg-1", "!", true, false);
+        assert!(!is_streaming_delta(&complete));
+        assert!(!can_coalesce_delta(Some(&first), &complete, 64));
+
+        let reasoning = text_event("run-1", "msg-1", "think", false, true);
+        assert!(!can_coalesce_delta(Some(&first), &reasoning, 64));
+
+        let other_item = text_event("run-1", "msg-2", "next", false, false);
+        assert!(!can_coalesce_delta(Some(&first), &other_item, 64));
+
+        let other_run = text_event("run-2", "msg-1", "next", false, false);
+        assert!(!can_coalesce_delta(Some(&first), &other_run, 64));
+
+        let oversize = text_event("run-1", "msg-1", "0123456789", false, false);
+        assert!(!can_coalesce_delta(Some(&first), &oversize, 16));
+    }
 }

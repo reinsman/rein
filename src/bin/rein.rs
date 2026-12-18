@@ -265,6 +265,9 @@ enum AgentRoleCommand {
         clear_review_agents: bool,
         #[arg(long, action = clap::ArgAction::Set)]
         automatic: Option<bool>,
+        /// Pause automatic repair after this many consecutive failed verification rounds (1-20)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=20))]
+        max_repair_rounds: Option<u32>,
     },
 }
 #[derive(Subcommand)]
@@ -697,6 +700,7 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                     clear_coding_agents,
                     clear_review_agents,
                     automatic,
+                    max_repair_rounds,
                 } => {
                     let changes = rein::workflow::SettingsPatch {
                         coding_agents: (!coding_agent.is_empty() || clear_coding_agents)
@@ -704,6 +708,7 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                         review_agents: (!review_agent.is_empty() || clear_review_agents)
                             .then_some(review_agent),
                         automatic,
+                        max_repair_rounds,
                     };
                     Request::SetWorkflowSettings { changes }
                 }
@@ -819,7 +824,9 @@ fn manage_daemon(command: DaemonCommand) -> Result<()> {
                 return Ok(());
             }
             let executable = std::env::current_exe()?.with_file_name("reind");
-            let log_path = runtime_dir()?.join("daemon.log");
+            let dir = runtime_dir()?;
+            let _ = rein::rotate_daemon_log(&dir);
+            let log_path = dir.join("daemon.log");
             let log = OpenOptions::new()
                 .create(true)
                 .append(true)

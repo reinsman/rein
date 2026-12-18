@@ -4,6 +4,18 @@
 
 ## [Unreleased] - 2026-12-18
 
+### 架构演进与高优稳定性（第二轮 P0）
+- **移除 `rein-proto`（`../proto`）与 `prost` 依赖**（`src/execution/proto.rs`、`Cargo.toml`、`Cargo.lock`、`.github/workflows/ci.yml`）：
+  - 在 `src/execution/proto.rs` 内聚全部原生执行协议数据结构与状态枚举，控制指令序列化改为 JSON，彻底移除对外部并排仓库 `../proto` 及 `prost`/`tonic` 依赖树的编译耦合。
+- **自动返修熔断保护、Token 用量聚合与日志轮转**（`src/workflow/mod.rs`、`src/workflow/spec_runtime.rs`、`src/local.rs`、`src/lib.rs`、`src/bin/rein.rs`、`console/src/components/WorkflowSettings.tsx`）：
+  - 新增 `max_repair_rounds` 自动返修熔断上限（默认 3 轮，范围 `1..=20`，支持 Console「Agent 角色」与 `rein agent role set --max-repair-rounds` 配置）。当同一 Spec 连续验收失败自动返修超过阈值时，自动暂停 Spec 与返修任务并向需求群发送 `@用户` 熔断通知，避免无人值守死循环消耗 Token；点击“继续流程”、重新提交验收或应用计划变更时自动清零计数。
+  - `LocalRun` 新增 `usage`（`RunUsage`）字段，在运行事件落库时自动聚合模型名称与 `input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_write_tokens`。
+  - 新增 `rotate_daemon_log`（10 MiB 阈值），在 `daemon start` 与 `daemon prune` 时自动将超限的 `daemon.log` 轮转为 `daemon.log.1`。
+- **工作流状态正规化拆表、流式增量合并与事件驱动唤醒**（`migrations/0004_local.sql`、`src/workflow/*`、`src/local.rs`、`src/web.rs`、`src/platform.rs`）：
+  - 将单行全量 JSON 表 `workflow_state(id=1)` 拆分为 `workflow_settings`、`workflow_specs`、`workflow_tasks`、`workflow_conversations`、`workflow_messages` 五张正规化表，启动时自动从旧版 `workflow_state` 无损迁移并清理旧表，提交时通过 `Workflow::write_diff` 仅对变更行执行增量 `INSERT`/`UPDATE`/`DELETE`；`daemon prune` 同步清理过期已同步的 `workflow_messages` 及无引用的 `superseded` 旧任务。
+  - `LocalRuntime::execute` 对同一输出项的连续流式 `Text` / `Reasoning` 增量引入 120ms / 32 KiB 窗口合并，保持落库 `sequence` 严格连续并在非增量事件到达时立即刷盘，显著降低高频流式输出时的 SQLite 写入放大。
+  - 为 `LocalRuntime` 与 `Workflow` 引入 `tokio::sync::watch` 状态广播通道，全面接入 `spec_runtime`、`task_runtime`、`group_chat`、`todo wait` / `run wait` 及各路 SSE 端点，实现状态变更即时推送并收敛空闲轮询频率。
+
 ### 性能与存储优化
 - **SQLite 并发与写入优化**（`src/store.rs`、`migrations/0004_local.sql`）：
   - WAL 模式下将同步策略由 `SqliteSynchronous::Full` 调整为 `SqliteSynchronous::Normal`，并增加 `busy_timeout(5s)` 与 4 连接读/写池，消除流式输出期间逐增量 `fsync` 导致的单连接阻塞。

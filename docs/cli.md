@@ -10,7 +10,7 @@ rein daemon restart
 rein daemon prune --days 30 --json
 ```
 
-`run.sh` / `stop.sh` 等价于 daemon start / stop。`daemon status` 与 `daemon stop` 在 `daemon-http.json` 缺失时也会检测 `daemon.lock`（及旧版 `reind.sock`），避免误报已停止。`daemon prune --days N` 清理超过指定天数的已结束运行记录、事件与审计日志。start 提供并打印地址，不自动启动浏览器。队列任务默认要求 Agent 无窗口运行浏览器测试和截图，不连接用户正在使用的浏览器；只有用户明确要求时才打开窗口。这个约束写在任务指令中，不改变原生 Agent 的权限或工具配置。
+`run.sh` / `stop.sh` 等价于 daemon start / stop。`daemon status` 与 `daemon stop` 在 `daemon-http.json` 缺失时也会检测 `daemon.lock`（及旧版 `reind.sock`），避免误报已停止。`daemon start` 与 `daemon prune` 在 `daemon.log` 超过 10 MiB 时自动将其轮转为 `daemon.log.1`。`daemon prune --days N` 清理超过指定天数的已结束运行记录、事件、审计日志、已同步的工作流通知以及无引用的历史已替代（`superseded`）任务。start 提供并打印地址，不自动启动浏览器。队列任务默认要求 Agent 无窗口运行浏览器测试和截图，不连接用户正在使用的浏览器；只有用户明确要求时才打开窗口。这个约束写在任务指令中，不改变原生 Agent 的权限或工具配置。
 
 
 ## 输出、分页和统计
@@ -104,7 +104,7 @@ rein spec delete "$SPEC_ID" --json
 
 ```sh
 rein agent role get --json
-rein agent role set --coding-agent coder --review-agent reviewer --automatic true --json
+rein agent role set --coding-agent coder --review-agent reviewer --automatic true --max-repair-rounds 3 --json
 rein todo status --json
 rein todo list --requirement "$REQUIREMENT_ID" --json
 rein todo create --requirement "$REQUIREMENT_ID" --title 检查退款缓存 --json
@@ -117,7 +117,7 @@ rein todo retry "$TASK_ID" --json
 rein todo handoff "$TASK_ID" "$FILE" --json
 ```
 
-角色池按提供的参数整体替换，同一参数可以重复指定。自动领取开启后任务可能立即开始。手动 `start` 可跳过自动领取开关、Spec 暂停和计划顺序，仍受角色可用性及目录占用限制。`stop` 暂停领取并请求取消运行，`retry` 用于失败或中断的任务。执行状态以 `get` 返回值为准。
+角色池按提供的参数整体替换，同一参数可以重复指定。`--max-repair-rounds`（范围 `1..=20`，默认 `3`）限制同一 Spec 连续自动返修的最大轮数，超限后自动暂停 Spec 与返修任务并通知用户。自动领取开启后任务可能立即开始。手动 `start` 可跳过自动领取开关、Spec 暂停和计划顺序，仍受角色可用性及目录占用限制。`stop` 暂停领取并请求取消运行，`retry` 用于失败或中断的任务。执行状态以 `get` 返回值为准。
 
 `todo create` 在需求下创建独立任务，支持 `--role coding|review`、`--description` 或 `--description-stdin`。Agent 建单必须传 `--request-id`，同一条消息的同一操作重试时复用该 ID 和参数。内容冲突会报错。`update` 只编辑待开始的独立任务说明。修改 Spec 计划项时，在 Spec 中预览和应用变更。
 

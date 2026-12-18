@@ -16,12 +16,12 @@ rein-spec 在生成需求前先审视问题定义、跨领域搜索经典问题�
 
 ## 执行与验收
 
-Spec 工作流（`src/workflow/spec_runtime.rs`）负责 SDD 阶段及顺序提交；Todo 运行时（`task_runtime.rs`）只负责角色分配、执行、停止、结果和交接校验。二者共享 SQLite 的 `workflow_state`，任务只存一份，Spec 列表和需求 Todo 是不同范围的视图。项目和需求配置仍保存在 JSON 中，需求不再包含 `tasks` 字段；Todo 任务统一保存在 SQLite，项目配置接口拒绝写入旧任务字段。
+Spec 工作流（`src/workflow/spec_runtime.rs`）负责 SDD 阶段及顺序提交；Todo 运行时（`task_runtime.rs`）只负责角色分配、执行、停止、结果和交接校验。二者共享 SQLite 的正规化工作流表（`workflow_settings`、`workflow_specs`、`workflow_tasks`、`workflow_messages`），任务只存一份，Spec 列表和需求 Todo 是不同范围的视图。项目和需求配置仍保存在 JSON 中，需求不再包含 `tasks` 字段；Todo 任务统一保存在 SQLite，项目配置接口拒绝写入旧任务字段。
 
 1. 审阅并确认需求、设计后，点击“开始构建”：只把第一个 Coding 任务放入需求 Todo 的待开始。它完成后再提交下一项；暂不进行 DAG 编排。
 2. 所有开发任务完成后，用户可“提交验证”。每条验收标准生成一项 Review 任务，也逐项进入待开始。
 3. 验收未通过时，Review Agent 在结果中分析责任任务。关联成功则将原 Coding 任务退回待开始并附加返修 handoff；找不到同一 Spec 中的关联任务则创建新的修复任务。
-4. 修复完成后自动开始下一轮验收，重新检查全部验收标准。全部通过后由用户“完成验证”。历史 Review 任务和每轮交接仍保留。
+4. 修复完成后自动开始下一轮验收，重新检查全部验收标准。若连续自动返修轮数超过 `max_repair_rounds`（默认 3 轮，可在「Agent 角色」或 CLI 中配置为 1–20 轮），Rein 会自动暂停该 Spec 及对应返修任务，并在需求群聊中发出 `@用户` 熔断告警，避免无人值守下的死循环消耗；人工排查后点击“继续流程”、重新“提交验证”或“应用计划变更”即可重置返修计数。全部通过后由用户“完成验证”。历史 Review 任务和每轮交接仍保留。
 
 ## 应用计划变更
 

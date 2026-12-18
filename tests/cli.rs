@@ -2520,7 +2520,7 @@ fn workflow_stop_finds_execution_even_when_persisting_the_run_link_failed() {
     );
     h.set_spec_phase(&id, "building");
     h.wait_workflow(|s| s["tasks"].as_array().unwrap().len() == 1);
-    h.sql("CREATE TRIGGER fail_task_link BEFORE UPDATE ON workflow_state WHEN json_type(new.snapshot,'$.tasks[0].run_id')='text' BEGIN SELECT RAISE(ABORT,'injected run-link failure'); END");
+    h.sql("CREATE TRIGGER fail_task_link BEFORE UPDATE ON workflow_tasks WHEN new.run_id IS NOT NULL BEGIN SELECT RAISE(ABORT,'injected run-link failure'); END");
     h.api(
         "POST",
         "/api/agents/roles",

@@ -507,6 +507,7 @@ async fn read_chat_mentions(
     .execute(&s.local.store.pool)
     .await
     .map_err(anyhow::Error::from)?;
+    s.workflow.touch();
     Ok(Json(json!({"keys":keys})))
 }
 
@@ -797,7 +798,7 @@ struct PruneRequest {
     days: u32,
 }
 async fn prune_history(State(s): State<WebState>, Json(body): Json<PruneRequest>) -> ApiResult {
-    Ok(Json(s.local.prune_history(body.days).await?))
+    Ok(Json(s.workflow.prune_history(body.days).await?))
 }
 async fn task_action(
     State(s): State<WebState>,
@@ -1498,8 +1499,8 @@ async fn cancel(
                 &id,
                 body.attempt_id,
                 body.command_id,
-                rein_proto::hub::v1::control_command::Payload::Cancel(
-                    rein_proto::hub::v1::CancelCommand {
+                crate::execution::proto::control_command::Payload::Cancel(
+                    crate::execution::proto::CancelCommand {
                         reason: "Console".into(),
                     },
                 ),
@@ -1531,8 +1532,8 @@ async fn instruction(
                 &id,
                 body.attempt_id,
                 body.command_id,
-                rein_proto::hub::v1::control_command::Payload::Instruction(
-                    rein_proto::hub::v1::InstructionCommand {
+                crate::execution::proto::control_command::Payload::Instruction(
+                    crate::execution::proto::InstructionCommand {
                         instruction: body.instruction,
                     },
                 ),
@@ -1552,8 +1553,8 @@ async fn reply(
                 &id,
                 body.attempt_id,
                 body.command_id,
-                rein_proto::hub::v1::control_command::Payload::InteractionReply(
-                    rein_proto::hub::v1::InteractionReplyCommand {
+                crate::execution::proto::control_command::Payload::InteractionReply(
+                    crate::execution::proto::InteractionReplyCommand {
                         interaction_id: body.interaction_id,
                         response_json: bytes,
                     },
@@ -1701,6 +1702,8 @@ fn task_index(state: &crate::workflow::Snapshot) -> Value {
 // closed Specs or copying conversation history into the global SSE index.
 fn resource_events<F, Fut>(
     stop: CancellationToken,
+    mut local_rx: tokio::sync::watch::Receiver<u64>,
+    mut workflow_rx: tokio::sync::watch::Receiver<u64>,
     interval: Duration,
     mut load: F,
 ) -> impl IntoResponse
@@ -1714,7 +1717,13 @@ where
         let mut timer = tokio::time::interval(interval);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tokio::select! { _=stop.cancelled()=>break, _=tx.closed()=>break, _=timer.tick()=>{} }
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                _ = tx.closed() => break,
+                _ = timer.tick() => {}
+                Ok(()) = local_rx.changed() => {}
+                Ok(()) = workflow_rx.changed() => {}
+            }
             let (name, value) = match load().await {
                 Ok(value) => ("revision", value),
                 Err(error) => ("resource-error", json!({"error":error.to_string()})),
@@ -1741,6 +1750,8 @@ async fn spec_events(
     crate::agent_access::visible_spec(&s.workflow, None, &id).await?;
     Ok(resource_events(
         s.stop.clone(),
+        s.local.subscribe(),
+        s.workflow.subscribe(),
         Duration::from_secs(1),
         move || {
             let (s, id) = (s.clone(), id.clone());
@@ -1786,7 +1797,9 @@ async fn group_events(
     s.workflow.requirement(&id)?;
     Ok(resource_events(
         s.stop.clone(),
-        Duration::from_millis(600),
+        s.local.subscribe(),
+        s.workflow.subscribe(),
+        Duration::from_secs(3),
         move || {
             let (s, id) = (s.clone(), id.clone());
             async move {
@@ -1811,11 +1824,20 @@ async fn group_events(
 
 async fn state_events(State(s): State<WebState>) -> impl IntoResponse {
     let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<Event, Infallible>>(8);
+    let mut local_rx = s.local.subscribe();
+    let mut workflow_rx = s.workflow.subscribe();
     tokio::spawn(async move {
         let mut previous = HashMap::new();
         let mut interval = tokio::time::interval(Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tokio::select! { _ = s.stop.cancelled() => break, _ = tx.closed() => break, _ = interval.tick() => {} }
+            tokio::select! {
+                _ = s.stop.cancelled() => break,
+                _ = tx.closed() => break,
+                _ = interval.tick() => {}
+                Ok(()) = local_rx.changed() => {}
+                Ok(()) = workflow_rx.changed() => {}
+            }
             // Include file edits made outside the API, just like the JSON agent list.
             let agents = match agent_views(&s.local) {
                 Ok(agents) => json!({"agents": agents}),
@@ -1854,12 +1876,19 @@ async fn state_events(State(s): State<WebState>) -> impl IntoResponse {
 }
 async fn events(State(s): State<WebState>, Path(name): Path<String>) -> impl IntoResponse {
     let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<Event, Infallible>>(8);
+    let mut local_rx = s.local.subscribe();
     tokio::spawn(async move {
         let mut versions = HashMap::<String, (i64, u64)>::new();
         let mut deleted_cursor = 0i64;
-        let mut interval = tokio::time::interval(Duration::from_millis(350));
+        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tokio::select! { _ = s.stop.cancelled() => break, _ = tx.closed() => break, _ = interval.tick() => {} }
+            tokio::select! {
+                _ = s.stop.cancelled() => break,
+                _ = tx.closed() => break,
+                _ = interval.tick() => {}
+                Ok(()) = local_rx.changed() => {}
+            }
             let result: Result<()> = async {
                 let deleted: Vec<(i64, String)> = sqlx::query_as(
                     "SELECT rowid,session_id FROM local_session_deletions

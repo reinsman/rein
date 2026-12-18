@@ -16,7 +16,7 @@ use a2alinker::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
-use rein_proto::hub::v1::{self as pb, control_command, execution_event};
+use super::proto::{self as pb, control_command, execution_event};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;

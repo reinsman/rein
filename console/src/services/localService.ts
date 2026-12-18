@@ -30,6 +30,13 @@ export type MemoryFileChange = {
   warning: string | null
 }
 
+export type RunUsage = {
+  model?: string
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens?: number
+  cache_write_tokens?: number
+}
 export type AgentRun = {
   id: string
   attemptId: string
@@ -42,6 +49,7 @@ export type AgentRun = {
   state: string
   cancelRequested: boolean
   finishedAt?: number | null
+  usage?: RunUsage
 }
 export type AgentEvent = {
   attempt: { runId: string; attemptId: string }
@@ -123,6 +131,7 @@ interface LocalRun {
   last_sequence: number
   finished_at?: number | null
   error?: string
+  usage?: RunUsage
 }
 interface LocalRecord {
   run: LocalRun
@@ -148,6 +157,7 @@ function toRun(run: LocalRun, agentId: string): AgentRun {
     state: stateName(run.state),
     cancelRequested: run.cancel_requested,
     finishedAt: run.finished_at,
+    usage: run.usage,
   }
 }
 const encode = (value: unknown) =>

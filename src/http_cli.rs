@@ -140,7 +140,7 @@ pub(crate) async fn respond(
                 }
             }
             Request::PruneHistory { days } => Response::Data {
-                data: local.prune_history(days).await?,
+                data: workflow.prune_history(days).await?,
             },
             request => Response::Data {
                 data: agent_access::workflow_command(workflow, agent, request, &view).await?,

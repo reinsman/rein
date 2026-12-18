@@ -96,14 +96,13 @@ impl Workflow {
             return Ok(());
         }
         let pending: Vec<(String, String, String, String)> = sqlx::query_as(
-            "SELECT s.id,s.agent_id,json_extract(message.value,'$.id'),json_extract(message.value,'$.content')
-             FROM workflow_state w, json_each(w.snapshot,'$.messages') message,
-                  json_each(message.value,'$.memory_sessions') target
+            "SELECT s.id,s.agent_id,m.id,json_extract(m.data,'$.content')
+             FROM workflow_messages m, json_each(m.data,'$.memory_sessions') target
              JOIN local_sessions s ON s.id=target.value AND json_extract(s.chat_context,'$.spec_id') IS NOT NULL
              WHERE s.agent_id IN (SELECT value FROM json_each(?))
                AND NOT EXISTS (SELECT 1 FROM local_ov_system_messages sent
-                   WHERE sent.session_id=s.id AND sent.message_id=json_extract(message.value,'$.id'))
-             ORDER BY message.key LIMIT 32",
+                   WHERE sent.session_id=s.id AND sent.message_id=m.id)
+             ORDER BY m.position LIMIT 32",
         ).bind(serde_json::to_string(&agents)?).fetch_all(&self.local.store.pool).await?;
         for (session, agent, message, content) in pending {
             if let Err(error) = self
@@ -200,7 +199,7 @@ impl Workflow {
         report.run_id = None;
         report.handoff = None;
         Self::publish_task_message(&mut state, report);
-        self.commit(&state).await?;
+        self.commit(&guard, &state).await?;
         *guard = state;
         Ok(())
     }

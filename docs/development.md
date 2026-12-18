@@ -2,7 +2,7 @@
 
 ## 构建和本机服务
 
-需要 Rust 1.89+、Node.js 22.12+ 和 npm；开发时并排检出 `../proto`、`../a2alinker`。原生 Agent 的二进制及模型凭据由用户自行安装配置。
+需要 Rust 1.89+、Node.js 22.12+ 和 npm；开发时并排检出 `../a2alinker`。原生 Agent 的二进制及模型凭据由用户自行安装配置。
 
 ```sh
 ./build.sh

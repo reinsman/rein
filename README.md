@@ -10,7 +10,7 @@ Rein 是本机的 Agent 工作台。通过浏览器 Console 管理项目、需�
 
 ## 快速开始
 
-需要 Rust 1.89+、Node.js 22.12+ 和 npm。开发检出需与 `../proto` 和 `../a2alinker` 同级。使用前安装 Pi 或 Codex，并配置对应模型凭据。
+需要 Rust 1.89+、Node.js 22.12+ 和 npm。开发检出需与 `../a2alinker` 同级。使用前安装 Pi 或 Codex，并配置对应模型凭据。
 
 ```sh
 ./build.sh
