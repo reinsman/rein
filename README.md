@@ -22,10 +22,11 @@ Rein 是本机的 Agent 工作台。通过浏览器 Console 管理项目、需�
 ```sh
 ./rein.sh agent add codex coder --directory "$PWD"
 ./rein.sh agent up coder
+./rein.sh agent role set --main-agent coder --coding-agent coder --review-agent coder
 ./rein.sh project list --json
 ```
 
-在 Console 的「Agent 角色」可为 Spec 选择主 Agent、Coding Agent 和 Review Agent。
+也可在 Console 的「Agent 角色」为 Spec 选择主 Agent、Coding Agent 和 Review Agent。
 
 ## 文档
 

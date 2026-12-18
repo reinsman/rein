@@ -7,6 +7,7 @@ pub(crate) use history::SessionOwner;
 #[path = "local_memory_recording.rs"]
 mod memory_recording;
 
+use crate::execution::proto::{self as pb, execution_event};
 use crate::{
     agent_access::{AgentContext, RunRole},
     agents::{
@@ -21,7 +22,6 @@ use crate::{
     store::LocalStore,
 };
 use anyhow::{Context, Result, ensure};
-use crate::execution::proto::{self as pb, execution_event};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -49,7 +49,8 @@ pub struct LocalRuntime {
     pub directory: PathBuf,
     pub(crate) execution: ExecutionManager,
     active: Arc<Mutex<HashMap<String, Active>>>,
-    operations: Arc<Mutex<()>>,
+    pub(crate) operations: Arc<Mutex<()>>,
+    pending_deletions: Arc<std::sync::RwLock<Vec<(String, String)>>>,
     memory_operations: Arc<Mutex<()>>,
     memory_uploads: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
     stopping: Arc<AtomicBool>,
@@ -186,12 +187,20 @@ impl LocalRuntime {
             execution: ExecutionManager::default(),
             active: Default::default(),
             operations: Default::default(),
+            pending_deletions: Default::default(),
             memory_operations: Default::default(),
             memory_uploads: Default::default(),
             stopping: Default::default(),
             main_agent: Default::default(),
             notify: tokio::sync::watch::channel(0).0,
         };
+        let pending: Vec<(String, String)> =
+            sqlx::query_as("SELECT kind, id FROM pending_project_deletions")
+                .fetch_all(&runtime.store.pool)
+                .await?;
+        for (kind, id) in pending {
+            runtime.finish_project_deletion(&kind, &id).await?;
+        }
         for provider in [AgentType::Codex, AgentType::Pi] {
             if let Err(error) = runtime.agents.initialize_type_config_mode(provider) {
                 eprintln!(
@@ -298,7 +307,8 @@ impl LocalRuntime {
         permissions: Permissions,
     ) -> Result<()> {
         let _guard = self.operations.lock().await;
-        self.agents.save_default_permissions(provider, permissions)?;
+        self.agents
+            .save_default_permissions(provider, permissions)?;
         self.touch();
         Ok(())
     }
@@ -1290,7 +1300,7 @@ impl LocalRuntime {
                         persisted_seq += 1;
                         delta.sequence = persisted_seq;
                         if persisted && let Err(error) = self.record(run, delta, &control).await {
-                            persisted = false; failure = Some(error); control.cancel();
+                            failure = Some(error); control.cancel();
                         }
                     }
                     break result;
@@ -1403,7 +1413,7 @@ impl LocalRuntime {
             .bind(id)
             .fetch_optional(&self.store.pool)
             .await?
-            .context("run not found")?;
+            .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "run not found"))?;
         let events: Vec<String> = sqlx::query_scalar(
             "SELECT payload FROM local_events WHERE run_id=? AND sequence>? ORDER BY sequence",
         )
@@ -1699,6 +1709,24 @@ impl LocalRuntime {
         }
     }
     pub fn projects(&self) -> Result<Vec<Project>> {
+        let pending = self.pending_deletions.read().unwrap();
+        let mut projects = self.project_files()?;
+        projects.retain(|project| {
+            !pending
+                .iter()
+                .any(|(kind, id)| kind == "project" && id == &project.id)
+        });
+        for project in &mut projects {
+            project.requirements.retain(|requirement| {
+                !pending
+                    .iter()
+                    .any(|(kind, id)| kind == "requirement" && id == &requirement.id)
+            });
+        }
+        Ok(projects)
+    }
+
+    fn project_files(&self) -> Result<Vec<Project>> {
         let mut projects = Vec::new();
         for entry in fs::read_dir(self.directory.join("projects"))? {
             let path = entry?.path();
@@ -1890,29 +1918,49 @@ impl LocalRuntime {
         Ok(project)
     }
 
-    pub(crate) async fn delete_requirement_file(&self, id: &str) -> Result<Project> {
-        let _guard = self.operations.lock().await;
-        let (mut project, index) = self.requirement_location(id)?;
-        project.requirements.remove(index);
-        self.write_project(&project)?;
+    // Called with operations locked, or before the runtime is published at startup.
+    pub(crate) async fn finish_project_deletion(&self, kind: &str, id: &str) -> Result<()> {
+        {
+            let mut pending = self.pending_deletions.write().unwrap();
+            if !pending.iter().any(|(k, i)| k == kind && i == id) {
+                pending.push((kind.into(), id.into()));
+            }
+        }
+        match kind {
+            "requirement" => {
+                if let Some(mut project) = self
+                    .project_files()?
+                    .into_iter()
+                    .find(|project| project.requirements.iter().any(|req| req.id == id))
+                {
+                    project.requirements.retain(|req| req.id != id);
+                    self.write_project(&project)?;
+                }
+            }
+            "project" => {
+                if let Some(project) = self
+                    .project_files()?
+                    .into_iter()
+                    .find(|project| project.id == id)
+                {
+                    let directory = self.directory.join("projects");
+                    fs::remove_file(directory.join(format!("{}.json", project.id)))?;
+                    fs::File::open(directory)?.sync_all()?;
+                }
+            }
+            _ => anyhow::bail!("unknown pending deletion kind"),
+        }
+        sqlx::query("DELETE FROM pending_project_deletions WHERE kind=? AND id=?")
+            .bind(kind)
+            .bind(id)
+            .execute(&self.store.pool)
+            .await?;
+        self.pending_deletions
+            .write()
+            .unwrap()
+            .retain(|(k, i)| k != kind || i != id);
         self.touch();
-        Ok(project)
-    }
-
-    pub(crate) async fn delete_project_file(&self, id: &str) -> Result<Project> {
-        let _guard = self.operations.lock().await;
-        let project = self
-            .projects()?
-            .into_iter()
-            .find(|p| p.id == id)
-            .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "project not found"))?;
-        fs::remove_file(
-            self.directory
-                .join("projects")
-                .join(format!("{}.json", project.id)),
-        )?;
-        self.touch();
-        Ok(project)
+        Ok(())
     }
 
     pub(crate) async fn prune_history(&self, days: u32) -> Result<Value> {
@@ -1952,13 +2000,12 @@ impl LocalRuntime {
         .execute(&mut *tx)
         .await?
         .rows_affected();
-        let deleted_audit = sqlx::query(
-            "DELETE FROM agent_audit WHERE datetime(created_at) < datetime('now', ?)",
-        )
-        .bind(&cutoff)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+        let deleted_audit =
+            sqlx::query("DELETE FROM agent_audit WHERE datetime(created_at) < datetime('now', ?)")
+                .bind(&cutoff)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
         tx.commit().await?;
         let log_rotated = crate::rotate_daemon_log(&self.directory).unwrap_or(false);
         Ok(json!({

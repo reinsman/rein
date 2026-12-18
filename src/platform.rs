@@ -74,6 +74,13 @@ pub enum PermissionOps {
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum SkillOps {
+    /// Install native Rein skills; preserve user edits unless force is specified.
+    Install {
+        name: String,
+        #[arg(long)]
+        force: bool,
+    },
+
     /// List discovered skills and their enabled state
     List { name: String },
     /// Enable a skill by unique name or manifest path
@@ -214,6 +221,18 @@ pub enum RunOps {
     },
     /// Inspect a run and its events
     Get { id: String },
+    /// Reply to an approval or input interaction using its provider-specific JSON response.
+    Reply {
+        id: String,
+        #[arg(long)]
+        attempt_id: String,
+        #[arg(long)]
+        interaction_id: String,
+        #[arg(long)]
+        command_id: String,
+        #[arg(long)]
+        response: String,
+    },
     /// Request cancellation of the current attempt
     Stop {
         id: String,
@@ -492,7 +511,7 @@ pub(crate) async fn execute(
                     .bind(id)
                     .fetch_optional(&local.store.pool)
                     .await?
-                    .context("run not found")?;
+                    .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "run not found"))?;
             let mut run: Value = serde_json::from_str(&snapshot)?;
             run["agent_id"] = json!(agent);
             run["created_at"] = json!(created);
@@ -614,6 +633,14 @@ pub(crate) async fn permission_view(local: &LocalRuntime, name: &str) -> Result<
 
 async fn agent_operation(local: &LocalRuntime, op: AgentOps, brief: bool) -> Result<Value> {
     match op {
+        AgentOps::Skill(SkillOps::Install { name, force }) => {
+            let _guard = local.operations.lock().await;
+            Ok(json!(skills::install(
+                &local.agents.get(&name)?,
+                &local.directory,
+                force
+            )?))
+        }
         AgentOps::Skill(SkillOps::List { name }) => Ok(json!(skills::status(
             &local.agents.get(&name)?,
             &local.directory
@@ -631,7 +658,10 @@ async fn agent_operation(local: &LocalRuntime, op: AgentOps, brief: bool) -> Res
                         .entries
                         .iter()
                         .filter(|e| e.name == skill || e.path.to_str() == Some(&skill));
-                    let path = &entries.next().context("skill not found")?.path;
+                    let path = &entries
+                        .next()
+                        .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "skill not found"))?
+                        .path;
                     ensure!(
                         entries.next().is_none(),
                         "ambiguous skill name; use the manifest path"
@@ -826,7 +856,7 @@ async fn todo_operation(
                         .map(|m| m.task_id.clone())
                 })
                 .await
-                .context("task message not found")?;
+                .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "task message not found"))?;
             visible_task(workflow, ctx, &task_id).await?;
             workflow.retry_task_update(&message).await?;
             Ok(json!({"retried":message}))
@@ -930,8 +960,9 @@ async fn run_operation(local: &LocalRuntime, op: RunOps) -> Result<Value> {
                 let snapshot: String =
                     sqlx::query_scalar("SELECT snapshot FROM local_runs WHERE id=?")
                         .bind(&id)
-                        .fetch_one(&local.store.pool)
-                        .await?;
+                        .fetch_optional(&local.store.pool)
+                        .await?
+                        .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "run not found"))?;
                 let run: Value = serde_json::from_str(&snapshot)?;
                 let ready = wait_state(run["state"].as_str().unwrap_or_default());
                 if ready || tokio::time::Instant::now() >= deadline {
@@ -945,6 +976,31 @@ async fn run_operation(local: &LocalRuntime, op: RunOps) -> Result<Value> {
         }
         RunOps::List { .. } => unreachable!("list handled by query path"),
         RunOps::Get { id } => return Ok(json!(local.get(&id, 0).await?)),
+        RunOps::Reply {
+            id,
+            attempt_id,
+            interaction_id,
+            command_id,
+            response,
+        } => {
+            let response: Value = serde_json::from_str(&response).map_err(|error| {
+                crate::agent_access::error(
+                    "INVALID_ARGUMENT",
+                    &format!("invalid interaction JSON: {error}"),
+                )
+            })?;
+            return local
+                .command(
+                    &id,
+                    attempt_id,
+                    command_id,
+                    Payload::InteractionReply(pb::InteractionReplyCommand {
+                        interaction_id,
+                        response_json: serde_json::to_vec(&response)?,
+                    }),
+                )
+                .await;
+        }
         RunOps::Stop { id, command_id } => (
             id,
             command_id,

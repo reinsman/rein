@@ -1286,6 +1286,25 @@ fn native_skill_install_requires_consent_preserves_files_and_reports_shared_skil
             .contains("User content")
     );
 
+    h.ok(&["agent", "skill", "install", "helper", "--force", "--json"]);
+    assert_eq!(
+        std::fs::read_to_string(target.join("SKILL.md")).unwrap(),
+        rein::agents::skills::REIN_SPEC
+    );
+    assert!(
+        std::fs::read_dir(&target)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("SKILL.rein-backup-")
+                    && std::fs::read_to_string(entry.path())
+                        .is_ok_and(|body| body.contains("User content"))
+            })
+    );
+
     // Codex's current user-level location is shared with Pi.
     std::fs::remove_dir_all(&target).unwrap();
     let edited_source = format!(
@@ -2808,9 +2827,24 @@ fn native_approvals_allow_concurrent_http_requests() {
         ] {
             assert_eq!(h.control(&run, "reply", extra).0, 400);
         }
-        let extra = json!({"interaction_id":interaction["interaction_id"],"response":response,"command_id":Uuid::new_v4()});
-        assert_eq!(h.control(&run, "reply", extra.clone()).0, 200);
-        assert_eq!(h.control(&run, "reply", extra).0, 200);
+        let command_id = Uuid::new_v4().to_string();
+        let response = response.to_string();
+        let args = [
+            "run",
+            "reply",
+            record["run"]["run_id"].as_str().unwrap(),
+            "--attempt-id",
+            record["run"]["attempt_id"].as_str().unwrap(),
+            "--interaction-id",
+            interaction["interaction_id"].as_str().unwrap(),
+            "--command-id",
+            &command_id,
+            "--response",
+            &response,
+            "--json",
+        ];
+        let first = h.ok(&args);
+        assert_eq!(h.ok(&args), first);
         assert_eq!(
             h.wait(&run, &["completed", "failed"])["run"]["state"],
             "completed"
@@ -3628,6 +3662,7 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
         assert_eq!(system["directory"]["error"]["code"], "ACCESS_DENIED");
         assert_eq!(system["created"]["project"]["name"], "CLI project");
         assert_eq!(system["settings"]["coding_agents"], json!(["coordinator"]));
+        assert_eq!(system["main_change"]["error"]["code"], "ACCESS_DENIED");
 
         let message = h.group_post(requirement, "fixture-platform-queue", Some("coordinator"));
         let response = h.group_reply(requirement, &message);
@@ -4026,11 +4061,16 @@ fn cli_project_requirement_spec_and_todo_share_console_state() {
     );
     assert!(!h.run(&["todo", "retry", id]).status.success());
     h.workflow_agent("codex", "planner");
-    h.api(
-        "POST",
-        "/api/agents/roles",
-        json!({"main_agent":"planner","automatic":false}),
-    );
+    cli(&[
+        "agent",
+        "role",
+        "set",
+        "--main-agent",
+        "planner",
+        "--automatic",
+        "false",
+    ]);
+
     let run = cli(&["spec", "start", sid]);
     assert_eq!(cli(&["spec", "start", sid])["run_id"], run["run_id"]);
 }
@@ -4770,4 +4810,74 @@ fn followup_commands_use_resource_apis_and_wait_contract() {
         "1",
     ]);
     assert_eq!(waited["timed_out"], true);
+}
+
+#[test]
+fn cli_delete_failure_preserves_project_and_requirement() {
+    let h = Harness::new();
+    h.ok(&["init"]);
+    let cli = |args: &[&str]| -> Value { serde_json::from_str(&h.ok(args)).unwrap() };
+    let project = cli(&["project", "create", "--name", "Deletion test"]);
+    let pid = project["project"]["id"].as_str().unwrap();
+    let requirement = cli(&[
+        "requirement",
+        "create",
+        "--project",
+        pid,
+        "--title",
+        "Requirement",
+    ]);
+    let rid = requirement["requirement"]["id"].as_str().unwrap();
+    let spec = cli(&[
+        "spec",
+        "create",
+        "--requirement",
+        rid,
+        "--title",
+        "Spec",
+        "--description",
+        "Test deletion",
+        "--kind",
+        "bugfix",
+    ]);
+    let sid = spec["spec"]["id"].as_str().unwrap();
+    let preview = cli(&["project", "delete", pid, "--dry-run"]);
+    assert_eq!(preview["specs"], json!([sid]));
+    h.sql("CREATE TRIGGER fail_delete BEFORE DELETE ON workflow_specs BEGIN SELECT RAISE(ABORT,'injected failure'); END");
+    for args in [["requirement", "delete", rid], ["project", "delete", pid]] {
+        assert!(!h.run(&args).status.success());
+        cli(&["project", "get", pid]);
+        cli(&["requirement", "get", rid]);
+        cli(&["spec", "get", sid]);
+    }
+    h.sql("DROP TRIGGER fail_delete");
+    cli(&["requirement", "delete", rid]);
+    assert!(!h.run(&["requirement", "get", rid]).status.success());
+    h.ok(&["daemon", "restart"]);
+    assert!(!h.run(&["spec", "get", sid]).status.success());
+    // A committed deletion intent must be replayed after a crash before file cleanup.
+    h.sql(&format!(
+        "INSERT INTO pending_project_deletions VALUES('project','{pid}')"
+    ));
+    h.ok(&["daemon", "restart"]);
+    assert!(!h.run(&["project", "get", pid]).status.success());
+}
+
+#[test]
+fn cli_json_lifecycle_and_parse_errors_are_structured() {
+    let h = Harness::new();
+    let status: Value = serde_json::from_str(&h.ok(&["daemon", "status", "--json"])).unwrap();
+    assert_eq!(status["state"], "stopped");
+    let bad = h.run(&["run", "wait", "unknown", "--timeout", "121", "--json"]);
+    assert_eq!(bad.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&bad.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "INVALID_ARGUMENT");
+    let daemon_missing = h.run(&["project", "list", "--json"]);
+    assert_eq!(daemon_missing.status.code(), Some(7));
+    let status: Value = serde_json::from_str(&h.ok(&["init", "--json"])).unwrap();
+    assert_eq!(status["state"], "running");
+    let status: Value = serde_json::from_str(&h.ok(&["daemon", "restart", "--json"])).unwrap();
+    assert_eq!(status["state"], "running");
+    let status: Value = serde_json::from_str(&h.ok(&["daemon", "stop", "--json"])).unwrap();
+    assert_eq!(status["state"], "stopped");
 }

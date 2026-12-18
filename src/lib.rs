@@ -127,6 +127,8 @@ pub enum Request {
     },
     ProjectDelete {
         id: String,
+        #[serde(default)]
+        dry_run: bool,
     },
     RequirementList {
         project_id: Option<String>,
@@ -136,6 +138,8 @@ pub enum Request {
     },
     RequirementDelete {
         id: String,
+        #[serde(default)]
+        dry_run: bool,
     },
     SpecList {
         requirement_id: Option<String>,
@@ -264,10 +268,17 @@ pub fn validate_agent_environment() -> Result<Option<String>> {
 
 pub fn send_with_output(request: &Request, output: &output::Options) -> Result<Response> {
     let token = validate_agent_environment()?;
-    let endpoint: Endpoint = serde_json::from_slice(
-        &fs::read(runtime_path()?.join(ENDPOINT_FILE))
-            .context("find reind HTTP endpoint; run rein daemon start")?,
-    )?;
+    let endpoint_bytes = fs::read(runtime_path()?.join(ENDPOINT_FILE)).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound && !matches!(request, Request::Status) {
+            agent_access::error(
+                "DAEMON_UNAVAILABLE",
+                "find reind HTTP endpoint; run rein daemon start",
+            )
+        } else {
+            anyhow::Error::from(error).context("find reind HTTP endpoint; run rein daemon start")
+        }
+    })?;
+    let endpoint: Endpoint = serde_json::from_slice(&endpoint_bytes)?;
     anyhow::ensure!(
         endpoint.address.ip().is_loopback(),
         "reind HTTP endpoint must be loopback"
@@ -391,6 +402,9 @@ mod tests {
         drop(file);
         assert!(rotate_daemon_log(temp.path()).unwrap());
         assert!(!log.exists());
-        assert_eq!(fs::metadata(&rotated).unwrap().len(), DAEMON_LOG_MAX_BYTES + 1);
+        assert_eq!(
+            fs::metadata(&rotated).unwrap().len(),
+            DAEMON_LOG_MAX_BYTES + 1
+        );
     }
 }

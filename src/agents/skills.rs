@@ -70,7 +70,8 @@ pub fn prepare_source(directory: &Path) -> Result<()> {
         } else if fs::symlink_metadata(&path)?.is_file() {
             // Upgrade unmodified bundled versions without clobbering user customizations.
             let digest = format!("{:x}", Sha256::digest(fs::read(&path)?));
-            let matches_tracked = tracked_digests.get(name).map(String::as_str) == Some(digest.as_str());
+            let matches_tracked =
+                tracked_digests.get(name).map(String::as_str) == Some(digest.as_str());
             let matches_legacy = (name == "rein-spec/SKILL.md"
                 && digest == "d9f6af445a9921b5fb4d205d6178818585ea8582e5468cf63690557d46bbf7e2")
                 || (name == "rein-platform/SKILL.md"
@@ -185,48 +186,58 @@ fn publish(path: &Path, contents: &[u8]) -> Result<()> {
     result
 }
 
-fn copy_resource(source: &Path, target: &Path) -> Result<()> {
-    let kind = fs::symlink_metadata(source)?.file_type();
-    if kind.is_dir() {
-        fs::create_dir(target)?;
-        for entry in fs::read_dir(source)? {
-            let entry = entry?;
-            copy_resource(&entry.path(), &target.join(entry.file_name()))?;
-        }
-    } else {
-        ensure!(
-            kind.is_file(),
-            "技能资源必须是普通文件或目录：{}",
-            source.display()
-        );
-        fs::copy(source, target)?;
-    }
-    Ok(())
-}
-
-fn update_resource(source: &Path, target: &Path) -> Result<()> {
+fn update_resource(
+    source: &Path,
+    target: &Path,
+    root: &Path,
+    digests: &mut BTreeMap<String, String>,
+    force: bool,
+) -> Result<()> {
     let kind = fs::symlink_metadata(source)?.file_type();
     if kind.is_dir() {
         fs::create_dir_all(target)?;
         let meta = fs::symlink_metadata(target)?;
         ensure!(
             meta.is_dir() && !meta.file_type().is_symlink(),
-            "技能目标目录不能是符号链接：{}",
-            target.display()
+            "skill target directory must not be a symlink"
         );
         for entry in fs::read_dir(source)? {
             let entry = entry?;
-            update_resource(&entry.path(), &target.join(entry.file_name()))?;
+            update_resource(
+                &entry.path(),
+                &target.join(entry.file_name()),
+                root,
+                digests,
+                force,
+            )?;
         }
-    } else {
-        ensure!(
-            kind.is_file(),
-            "技能资源必须是普通文件或目录：{}",
-            source.display()
-        );
-        let bytes = fs::read(source)?;
-        super::write_file(target, &bytes, true)?;
+        return Ok(());
     }
+    ensure!(kind.is_file(), "skill resource must be a regular file");
+    let bytes = fs::read(source)?;
+    let key = target.strip_prefix(root)?.to_string_lossy().into_owned();
+    let desired = format!("{:x}", Sha256::digest(&bytes));
+    match fs::symlink_metadata(target) {
+        Ok(meta) => {
+            ensure!(meta.is_file(), "skill target must be a regular file");
+            let previous = fs::read(target)?;
+            let actual = format!("{:x}", Sha256::digest(&previous));
+            if actual != desired {
+                if digests.get(&key) != Some(&actual) {
+                    if !force {
+                        return Ok(());
+                    }
+                    let backup =
+                        target.with_extension(format!("rein-backup-{}", uuid::Uuid::new_v4()));
+                    publish(&backup, &previous)?;
+                }
+                super::write_file(target, &bytes, true)?;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => publish(target, &bytes)?,
+        Err(error) => return Err(error.into()),
+    }
+    digests.insert(key, desired);
     Ok(())
 }
 
@@ -420,53 +431,59 @@ pub fn status(config: &AgentConfig, directory: &Path) -> SkillStatus {
     status
 }
 
-pub fn install(config: &AgentConfig, directory: &Path) -> Result<SkillStatus> {
+pub fn install(config: &AgentConfig, directory: &Path, force: bool) -> Result<SkillStatus> {
     let current = status(config, directory);
     if let Some(error) = current.error {
         bail!("{error}");
     }
-    if current.rein_spec_installed && !current.rein_spec_outdated {
-        return Ok(current);
-    }
-    let contents = fs::read(current.source_path.join("SKILL.md"))
-        .context("无法读取 Rein 技能源文件，请检查 ~/.reind/skills/rein-spec")?;
     ensure!(
         skill_name(&current.source_path.join("SKILL.md"))?.as_deref() == Some("rein-spec"),
         "Rein 技能源文件必须声明 name: rein-spec 及 description"
     );
     let target = current.install_path.context("无法确定技能安装目录")?;
     fs::create_dir_all(target.parent().context("缺少技能目录")?)?;
-    if current.rein_spec_installed && target.is_dir() {
-        for entry in fs::read_dir(&current.source_path)? {
-            let entry = entry?;
-            let dest = target.join(entry.file_name());
-            if entry.file_name() == "SKILL.md" {
-                super::write_file(&dest, &contents, true)?;
-            } else {
-                update_resource(&entry.path(), &dest)?;
-            }
+    let created = match fs::create_dir(&target) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            ensure!(
+                fs::symlink_metadata(&target)?.is_dir()
+                    && fs::symlink_metadata(target.join("SKILL.md"))
+                        .is_ok_and(|meta| meta.is_file())
+                    && skill_name(&target.join("SKILL.md"))?.as_deref() == Some("rein-spec"),
+                "已有目录不会被覆盖，请检查后重试"
+            );
+            false
         }
-        fs::File::open(&target)?.sync_all()?;
-        return Ok(status(config, directory));
-    }
-    fs::create_dir(&target).with_context(|| {
-        format!(
-            "无法创建 {}；已有目录不会被覆盖，请检查后重试",
-            target.display()
-        )
-    })?;
+        Err(error) => return Err(error.into()),
+    };
     let result = (|| -> Result<()> {
+        let manifest = target.join(".rein-installed-digests.json");
+        let mut digests: BTreeMap<String, String> = match fs::symlink_metadata(&manifest) {
+            Ok(meta) => {
+                ensure!(
+                    meta.is_file(),
+                    "skill digest manifest must be a regular file"
+                );
+                super::read_json(&manifest)?
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(error) => return Err(error.into()),
+        };
         for entry in fs::read_dir(&current.source_path)? {
             let entry = entry?;
-            if entry.file_name() != "SKILL.md" {
-                copy_resource(&entry.path(), &target.join(entry.file_name()))?;
-            }
+            update_resource(
+                &entry.path(),
+                &target.join(entry.file_name()),
+                &target,
+                &mut digests,
+                force,
+            )?;
         }
-        publish(&target.join("SKILL.md"), &contents)?;
+        super::write_json(&manifest, &digests)?;
         fs::File::open(&target)?.sync_all()?;
         Ok(())
     })();
-    if result.is_err() {
+    if result.is_err() && created {
         let _ = fs::remove_dir_all(&target);
     }
     result.with_context(|| format!("安装 rein-spec 到 {} 失败", target.display()))?;

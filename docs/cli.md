@@ -3,6 +3,7 @@
 使用 `./rein.sh` 调用仓库内已构建的 CLI。`rein help` 查看命令，`--json` 用于程序化调用。
 
 ```sh
+rein init # 初始化本地运行目录并启动 daemon
 rein daemon start
 rein daemon status
 rein daemon stop
@@ -15,7 +16,7 @@ rein daemon prune --days 30 --json
 
 ## 输出、分页和统计
 
-`--brief` 和 `--full` 是互斥的全局选项，在子命令前后都可使用。只影响这次调用。列表和常用写入回执默认精简，`get`、`inspect`、文档读取和计划差异默认详细。两种模式均受当前角色及对象范围约束。加 `--json` 输出紧凑的 JSON。服务管理命令保留原有人类可读输出。
+`--brief` 和 `--full` 是互斥的全局选项，在子命令前后都可使用。只影响这次调用。列表和常用写入回执默认精简，`get`、`inspect`、文档读取和计划差异默认详细。两种模式均受当前角色及对象范围约束。加 `--json` 输出紧凑的 JSON。服务管理命令默认输出人类可读文本，使用 `--json` 时输出状态对象。参数错误和执行错误在 stderr 输出 JSON 错误对象；退出码 0 表示成功、1 通用错误、2 参数错误、3 资源不存在、4 权限不足、5 状态冲突、6 超时、7 daemon 不可用（已分类的错误）。
 
 ```sh
 rein --brief todo list --requirement "$REQ" --role coding --limit 5 --json
@@ -75,11 +76,13 @@ rein project list --json
 rein project create --name 商城 --directory "$PWD" --json
 rein project get "$PROJECT_ID" --json
 rein project update "$PROJECT_ID" --description '管理订单和退款' --json
+rein project delete "$PROJECT_ID" --dry-run --json
 rein project delete "$PROJECT_ID" --json
 rein requirement list --project "$PROJECT_ID" --json
 rein requirement create --project "$PROJECT_ID" --title 退款 --json
 rein requirement get "$REQUIREMENT_ID" --json
 rein requirement update "$REQUIREMENT_ID" --title 退款进度 --description '展示最新退款状态' --json
+rein requirement delete "$REQUIREMENT_ID" --dry-run --json
 rein requirement delete "$REQUIREMENT_ID" --json
 ```
 
@@ -104,7 +107,7 @@ rein spec delete "$SPEC_ID" --json
 
 ```sh
 rein agent role get --json
-rein agent role set --coding-agent coder --review-agent reviewer --automatic true --max-repair-rounds 3 --json
+rein agent role set --main-agent planner --coding-agent coder --review-agent reviewer --automatic true --max-repair-rounds 3 --json
 rein todo status --json
 rein todo list --requirement "$REQUIREMENT_ID" --json
 rein todo create --requirement "$REQUIREMENT_ID" --title 检查退款缓存 --json
@@ -228,9 +231,17 @@ rein spec session get SPEC SESSION --json
 rein todo chat TODO --run RUN --text TEXT --request-id UUID
 rein todo wait TODO --timeout 15 --json
 rein run wait RUN --timeout 15 --json
+rein run get RUN --json
+rein run reply RUN --attempt-id ATTEMPT --interaction-id INTERACTION --command-id UUID --response '{"decision":"accept"}' --json
 rein todo sync retry MESSAGE_ID
 rein chat mentions --requirement ID --json
 rein chat forks SESSION --json
 ```
 
 审计按本轮 Agent 记录操作、资源、范围和结果，省略请求正文与令牌。审计查询仅供本机用户。等待最长 120 秒，返回 `timed_out`，遇到等待审批或输入的状态也会返回。群协调者可等待范围内的 Todo，Spec 主 Agent 可读当前 Spec 会话。本机用户负责发送 Spec 用户消息、对已结束的任务续聊、等待任意运行及读取私聊分叉。
+
+主 Agent 可由本机用户通过 `agent role set --main-agent NAME` 配置，或使用 `--clear-main-agent` 清除。执行中的 Agent 不可变更主 Agent 归属。
+
+`run reply` 使用 `run get` 返回的 attempt 和 interaction ID，响应 JSON 遵循原生提供商协议，例如 Pi 确认使用 `{"confirmed":true}`，Codex 审批使用 `{"decision":"accept"}`。同一次回复重试复用 command ID 和响应内容。
+
+本机用户可运行 `rein agent skill install NAME` 安装或升级原生 Rein Skill。已修改或来源未知的文件默认保留；显式使用 `--force` 可在备份原文件后更新。

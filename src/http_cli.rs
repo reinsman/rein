@@ -121,13 +121,23 @@ pub(crate) async fn respond(
                 local.remove_agent(&name).await?;
                 Response::AgentRemoved { name }
             }
-            Request::ProjectDelete { id } => {
+            Request::ProjectDelete { id, dry_run } => {
+                if dry_run {
+                    return Ok(Response::Data {
+                        data: workflow.deletion_preview("project", &id).await?,
+                    });
+                }
                 workflow.delete_project(&id).await?;
                 Response::Data {
                     data: serde_json::json!({"deleted": id}),
                 }
             }
-            Request::RequirementDelete { id } => {
+            Request::RequirementDelete { id, dry_run } => {
+                if dry_run {
+                    return Ok(Response::Data {
+                        data: workflow.deletion_preview("requirement", &id).await?,
+                    });
+                }
                 workflow.delete_requirement(&id).await?;
                 Response::Data {
                     data: serde_json::json!({"deleted": id}),
@@ -220,12 +230,12 @@ pub(crate) fn route(request: &Request) -> Result<Route> {
         SearchAgentMemory { name, .. } => (POST, format!("{}/memory/search", agent(name)?)),
         ProjectList => (GET, "/api/projects".into()),
         ProjectGet { id } => (GET, format!("/api/projects/{}", segment(id)?)),
-        ProjectDelete { id } => (DELETE, format!("/api/projects/{}", segment(id)?)),
+        ProjectDelete { id, .. } => (DELETE, format!("/api/projects/{}", segment(id)?)),
         ProjectCreate { .. } | ProjectUpdate { .. } => (POST, "/api/projects".into()),
         RequirementList { .. } => (GET, "/api/requirements".into()),
         RequirementCreate { .. } => (POST, "/api/requirements".into()),
         RequirementGet { id } => (GET, format!("/api/requirements/{}", segment(id)?)),
-        RequirementDelete { id } => (DELETE, format!("/api/requirements/{}", segment(id)?)),
+        RequirementDelete { id, .. } => (DELETE, format!("/api/requirements/{}", segment(id)?)),
         RequirementUpdate { id, .. } => (PATCH, format!("/api/requirements/{}", segment(id)?)),
         SpecList { .. } => (GET, "/api/specs".into()),
         SpecCreate { .. } => (POST, "/api/specs".into()),
@@ -255,6 +265,9 @@ pub(crate) fn route(request: &Request) -> Result<Route> {
                 | AgentOps::Model(ModelOps::Set { name, .. })
                 | AgentOps::Skill(SkillOps::Enable { name, .. } | SkillOps::Disable { name, .. }) => {
                     (PUT, agent(name)?)
+                }
+                AgentOps::Skill(SkillOps::Install { name, .. }) => {
+                    (POST, format!("{}/skills", agent(name)?))
                 }
                 AgentOps::Skill(SkillOps::List { name }) => {
                     (GET, format!("{}/skills", agent(name)?))
@@ -296,6 +309,7 @@ pub(crate) fn route(request: &Request) -> Result<Route> {
                 RunOps::Wait { id, .. } => (GET, format!("{}/wait", run(id)?)),
                 RunOps::List { .. } => (GET, "/api/runs".into()),
                 RunOps::Get { id } => (GET, run(id)?),
+                RunOps::Reply { id, .. } => (POST, format!("{}/reply", run(id)?)),
                 RunOps::Stop { id, .. } => (POST, format!("{}/cancel", run(id)?)),
                 RunOps::Instruct { id, .. } => (POST, format!("{}/instruction", run(id)?)),
             },

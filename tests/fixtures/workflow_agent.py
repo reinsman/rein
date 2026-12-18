@@ -37,6 +37,7 @@ def platform_receipt(prompt):
             "private": call("chat", "list", "--agent", "target"),
             "runs": call("run", "list"),
             "settings": call("agent", "role", "set", "--coding-agent", "coordinator", "--automatic", "false"),
+            "main_change": call("agent", "role", "set", "--main-agent", "target"),
         }
     if prompt.endswith("fixture-platform-queue"):
         first = ("todo", "create", "--title", "First repair", "--description", "fixture-platform-work",

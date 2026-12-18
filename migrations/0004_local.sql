@@ -169,3 +169,9 @@ CREATE TABLE IF NOT EXISTS workflow_messages (
 );
 CREATE INDEX IF NOT EXISTS workflow_messages_pos ON workflow_messages(position);
 CREATE INDEX IF NOT EXISTS workflow_messages_req ON workflow_messages(requirement_id);
+
+CREATE TABLE IF NOT EXISTS pending_project_deletions (
+    kind TEXT NOT NULL,
+    id TEXT NOT NULL,
+    PRIMARY KEY(kind, id)
+);

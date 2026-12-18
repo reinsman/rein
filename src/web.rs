@@ -174,10 +174,7 @@ pub fn router(
             get(requirement_mentions),
         )
         .route("/api/specs", get(specs).post(create_spec))
-        .route(
-            "/api/specs/{id}",
-            get(get_spec).delete(delete_spec),
-        )
+        .route("/api/specs/{id}", get(get_spec).delete(delete_spec))
         .route("/api/specs/{id}/events", get(spec_events))
         .route("/api/specs/{id}/action", post(spec_action))
         .route("/api/specs/{id}/chat", post(spec_chat))
@@ -1168,18 +1165,22 @@ async fn agent_skills(State(s): State<WebState>, Path(name): Path<String>) -> Ap
 #[serde(deny_unknown_fields)]
 struct InstallSkill {
     confirmed: bool,
+    #[serde(default)]
+    force: bool,
 }
 async fn install_agent_skill(
     State(s): State<WebState>,
     Path(name): Path<String>,
     Json(body): Json<InstallSkill>,
 ) -> ApiResult {
+    let _guard = s.local.operations.lock().await;
     body.confirmed
         .then_some(())
         .context("安装 rein-spec 需要用户明确确认")?;
     Ok(Json(json!(crate::agents::skills::install(
         &s.local.agents.get(&name)?,
-        &s.local.directory
+        &s.local.directory,
+        body.force,
     )?)))
 }
 async fn add_agent(State(s): State<WebState>, Json(config): Json<AgentConfig>) -> ApiResult {

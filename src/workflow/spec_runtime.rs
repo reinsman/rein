@@ -50,23 +50,17 @@ impl Workflow {
         if guard.specs.is_empty() {
             return Ok(());
         }
-        let active_sessions: HashSet<String> = sqlx::query_scalar(
-            "SELECT DISTINCT session_id FROM local_runs WHERE json_extract(snapshot,'$.state') NOT IN ('completed','failed','cancelled')",
-        )
-        .fetch_all(&self.local.store.pool)
-        .await?
-        .into_iter()
-        .collect();
         let mut state = guard.clone();
         for index in 0..state.specs.len() {
-            let phase = state.specs[index].phase;
-            if phase == Phase::Complete
+            // A short planning turn can finish between ticks. Even completed Specs need
+            // to reconcile a new chat head before being skipped.
+            let head = self.latest_spec_chat(&state.specs[index]).await?;
+            if state.specs[index].phase == Phase::Complete
                 && state.specs[index].error.is_none()
-                && !active_sessions.contains(&state.specs[index].session_id)
+                && matches!(&head, SpecChatHead::Run { run, .. } if state.specs[index].document_run_id.as_deref() == Some(&run.run_id))
             {
                 continue;
             }
-            let head = self.latest_spec_chat(&state.specs[index]).await?;
             if !self.reconcile_spec_chat(&mut state, index, &head)? {
                 continue;
             }

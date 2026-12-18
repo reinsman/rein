@@ -30,6 +30,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Commands {
+    /// Initialize the local runtime and start the daemon
+    Init,
     /// Inspect Agent platform activity
     #[command(subcommand)]
     Audit(AuditOps),
@@ -106,7 +108,11 @@ enum ProjectCommand {
     /// Show project details and visible requirements
     Get { id: String },
     /// Delete an idle project and its requirements/Specs
-    Delete { id: String },
+    Delete {
+        id: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 #[derive(Subcommand)]
 enum RequirementCommand {
@@ -136,7 +142,11 @@ enum RequirementCommand {
     /// Show requirement details and its project
     Get { id: String },
     /// Delete an idle requirement and its Specs/tasks
-    Delete { id: String },
+    Delete {
+        id: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 #[derive(Subcommand)]
 enum SpecDocumentCommand {
@@ -257,6 +267,10 @@ enum AgentRoleCommand {
     Set {
         #[arg(long, conflicts_with = "clear_coding_agents")]
         coding_agent: Vec<String>,
+        #[arg(long, conflicts_with = "clear_main_agent")]
+        main_agent: Option<String>,
+        #[arg(long)]
+        clear_main_agent: bool,
         #[arg(long, conflicts_with = "clear_review_agents")]
         review_agent: Vec<String>,
         #[arg(long)]
@@ -410,19 +424,36 @@ fn with_list_options(cmd: clap::Command, parent: String) -> clap::Command {
     cmd
 }
 
+fn cli_parse_error(error: clap::Error, json: bool) -> ! {
+    if json && error.use_stderr() {
+        eprintln!(
+            "{}",
+            serde_json::json!({"error":{"code":"INVALID_ARGUMENT","message":error.to_string()}})
+        );
+        std::process::exit(2);
+    }
+    error.exit()
+}
+
 fn parse_cli() -> (Cli, rein::output::Options) {
     use clap::{CommandFactory, FromArgMatches};
+    let json = std::env::args_os()
+        .skip(1)
+        .take_while(|arg| arg != "--")
+        .any(|arg| arg == "--json");
     let matches = Cli::command()
         .mut_subcommands(|sub| with_list_options(sub, String::new()))
-        .get_matches();
-    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
+        .try_get_matches()
+        .unwrap_or_else(|err| cli_parse_error(err, json));
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|err| cli_parse_error(err, json));
     if cli.brief && cli.full {
-        Cli::command()
-            .error(
+        cli_parse_error(
+            Cli::command().error(
                 clap::error::ErrorKind::ArgumentConflict,
                 "--brief and --full are mutually exclusive",
-            )
-            .exit();
+            ),
+            json,
+        );
     }
     let mut leaf = &matches;
     let mut path = String::new();
@@ -470,10 +501,25 @@ fn main() -> std::process::ExitCode {
     let (cli, output) = parse_cli();
     let json = cli.json;
     if let Err(error) = execute(cli, output) {
+        let code = error
+            .downcast_ref::<rein::CommandError>()
+            .map(|error| error.code.as_str())
+            .unwrap_or_else(|| {
+                if error
+                    .downcast_ref::<reqwest::Error>()
+                    .is_some_and(|err| err.is_connect())
+                {
+                    "DAEMON_UNAVAILABLE"
+                } else if error
+                    .downcast_ref::<reqwest::Error>()
+                    .is_some_and(|err| err.is_timeout())
+                {
+                    "TIMEOUT"
+                } else {
+                    "COMMAND_FAILED"
+                }
+            });
         if json {
-            let code = error
-                .downcast_ref::<rein::CommandError>()
-                .map_or("COMMAND_FAILED", |error| error.code.as_str());
             eprintln!(
                 "{}",
                 serde_json::json!({"error":{"code":code,"message":format!("{error:#}")}})
@@ -481,7 +527,15 @@ fn main() -> std::process::ExitCode {
         } else {
             eprintln!("Error: {error:#}");
         }
-        return std::process::ExitCode::FAILURE;
+        return std::process::ExitCode::from(match code {
+            "INVALID_ARGUMENT" => 2,
+            "NOT_FOUND" => 3,
+            "ACCESS_DENIED" => 4,
+            "CONFLICT" | "REQUEST_CONFLICT" => 5,
+            "TIMEOUT" => 6,
+            "DAEMON_UNAVAILABLE" => 7,
+            _ => 1,
+        });
     }
     std::process::ExitCode::SUCCESS
 }
@@ -490,6 +544,7 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
     let json = cli.json;
     let platform = |operation| Request::Platform { operation };
     let request = match cli.command {
+        Commands::Init => return manage_daemon(DaemonCommand::Start, json, true),
         Commands::Audit(op) => platform(Operation::Audit(op)),
         Commands::Chat(op) => platform(Operation::Chat(op)),
         Commands::Run(op) => platform(Operation::Run(op)),
@@ -519,7 +574,7 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
             },
             ProjectCommand::List => Request::ProjectList,
             ProjectCommand::Get { id } => Request::ProjectGet { id },
-            ProjectCommand::Delete { id } => Request::ProjectDelete { id },
+            ProjectCommand::Delete { id, dry_run } => Request::ProjectDelete { id, dry_run },
         },
         Commands::Requirement { command } => match command {
             RequirementCommand::Create {
@@ -544,7 +599,9 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                 project_id: project,
             },
             RequirementCommand::Get { id } => Request::RequirementGet { id },
-            RequirementCommand::Delete { id } => Request::RequirementDelete { id },
+            RequirementCommand::Delete { id, dry_run } => {
+                Request::RequirementDelete { id, dry_run }
+            }
         },
         Commands::Spec { command } => match command {
             SpecCommand::Operations(op) => platform(Operation::Spec(op)),
@@ -661,10 +718,10 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
         Commands::Daemon {
             command: DaemonCommand::Restart,
         } => {
-            manage_daemon(DaemonCommand::Stop)?;
-            return manage_daemon(DaemonCommand::Start);
+            manage_daemon(DaemonCommand::Stop, json, false)?;
+            return manage_daemon(DaemonCommand::Start, json, true);
         }
-        Commands::Daemon { command } => return manage_daemon(command),
+        Commands::Daemon { command } => return manage_daemon(command, json, true),
         Commands::Memory {
             command: MemoryCommand::Search { agent, query },
         } => {
@@ -696,6 +753,8 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                 AgentRoleCommand::Get => Request::WorkflowSettings,
                 AgentRoleCommand::Set {
                     coding_agent,
+                    main_agent,
+                    clear_main_agent,
                     review_agent,
                     clear_coding_agents,
                     clear_review_agents,
@@ -703,6 +762,8 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                     max_repair_rounds,
                 } => {
                     let changes = rein::workflow::SettingsPatch {
+                        main_agent,
+                        clear_main_agent,
                         coding_agents: (!coding_agent.is_empty() || clear_coding_agents)
                             .then_some(coding_agent),
                         review_agents: (!review_agent.is_empty() || clear_review_agents)
@@ -792,35 +853,70 @@ fn print_console() -> Result<()> {
     Ok(())
 }
 
-fn manage_daemon(command: DaemonCommand) -> Result<()> {
+fn manage_daemon(command: DaemonCommand, json: bool, emit: bool) -> Result<()> {
     anyhow::ensure!(
         rein::validate_agent_environment()?.is_none(),
         "daemon lifecycle requires a local user"
     );
     let pid = daemon_pid()?;
+    let report = |state: &str, message: &str, pid: Option<u32>| -> Result<()> {
+        if !emit && json {
+            return Ok(());
+        }
+        if json {
+            let console_url = if pid.is_some() {
+                match send_request(&Request::Status)? {
+                    Response::Status { console_url, .. } => Some(console_url),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            println!(
+                "{}",
+                serde_json::json!({"state":state,"pid":pid,"console_url":console_url,"message":message})
+            );
+        } else {
+            println!("{message}");
+            if pid.is_some() {
+                print_console()?;
+            }
+        }
+        Ok(())
+    };
     match command {
         DaemonCommand::Status => match pid {
             Some(pid) => {
-                println!("reind is running (pid {pid})");
-                print_console()?;
+                report(
+                    "running",
+                    &format!("reind is running (pid {pid})"),
+                    Some(pid),
+                )?;
             }
             None if rein::daemon_lock_held()? => {
                 if rein::legacy_socket_exists()? {
-                    println!(
-                        "reind is running (legacy Unix socket instance; stop it before starting the HTTP daemon)"
-                    );
+                    report(
+                        "legacy_running",
+                        "reind is running (legacy Unix socket instance; stop it before starting the HTTP daemon)",
+                        None,
+                    )?;
                 } else {
-                    println!(
-                        "reind lock is held, but HTTP endpoint is unavailable; check daemon.log"
-                    );
+                    report(
+                        "unreachable",
+                        "reind lock is held, but HTTP endpoint is unavailable; check daemon.log",
+                        None,
+                    )?;
                 }
             }
-            None => println!("reind is stopped"),
+            None => report("stopped", "reind is stopped", None)?,
         },
         DaemonCommand::Start => {
             if let Some(pid) = pid {
-                println!("reind is already running (pid {pid})");
-                print_console()?;
+                report(
+                    "running",
+                    &format!("reind is already running (pid {pid})"),
+                    Some(pid),
+                )?;
                 return Ok(());
             }
             let executable = std::env::current_exe()?.with_file_name("reind");
@@ -847,8 +943,7 @@ fn manage_daemon(command: DaemonCommand) -> Result<()> {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 if let Some(pid) = daemon_pid()? {
-                    println!("reind started (pid {pid})");
-                    print_console()?;
+                    report("running", &format!("reind started (pid {pid})"), Some(pid))?;
                     break;
                 }
                 if let Some(status) = child.try_wait()? {
@@ -875,7 +970,7 @@ fn manage_daemon(command: DaemonCommand) -> Result<()> {
                         "reind is holding daemon.lock, but daemon-http.json is missing or unreachable; stop the process manually"
                     );
                 }
-                println!("reind is already stopped");
+                report("stopped", "reind is already stopped", None)?;
                 return Ok(());
             }
             if !matches!(send_request(&Request::Stop)?, Response::Stopping) {
@@ -895,7 +990,7 @@ fn manage_daemon(command: DaemonCommand) -> Result<()> {
                 anyhow::ensure!(Instant::now() < deadline, "reind shutdown timed out");
                 thread::sleep(Duration::from_millis(50));
             }
-            println!("reind stopped");
+            report("stopped", "reind stopped", None)?;
         }
     }
     Ok(())

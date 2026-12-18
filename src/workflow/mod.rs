@@ -94,6 +94,8 @@ fn migrate_main_agent() {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SettingsPatch {
+    pub main_agent: Option<String>,
+    pub clear_main_agent: bool,
     pub coding_agents: Option<Vec<String>>,
     pub review_agents: Option<Vec<String>>,
     pub automatic: Option<bool>,
@@ -789,32 +791,55 @@ impl Workflow {
         changes: SettingsPatch,
         main_agent: Option<&str>,
     ) -> Result<Settings> {
-        self.edit(|state| {
-            if let Some(name) = main_agent
-                && state.settings.main_agent.as_deref() != Some(name)
-            {
+        let mut guard = self.state.lock().await;
+        let mut next = guard.clone();
+        if let Some(name) = main_agent {
+            if guard.settings.main_agent.as_deref() != Some(name) {
                 return Err(crate::agent_access::error(
                     "ACCESS_DENIED",
                     "main Agent assignment changed",
                 ));
             }
-            if let Some(agents) = changes.coding_agents {
-                state.settings.coding_agents = agents;
+            if changes.main_agent.is_some() || changes.clear_main_agent {
+                return Err(crate::agent_access::error(
+                    "ACCESS_DENIED",
+                    "only the local user may change the main Agent",
+                ));
             }
-            if let Some(agents) = changes.review_agents {
-                state.settings.review_agents = agents;
-            }
-            if let Some(automatic) = changes.automatic {
-                state.settings.automatic = automatic;
-            }
-            if let Some(max_repair_rounds) = changes.max_repair_rounds {
-                state.settings.max_repair_rounds = max_repair_rounds;
-            }
-            self.validate_settings(&state.settings)?;
-            Ok(state.settings.clone())
-        })
-        .await
+        }
+        ensure!(
+            !(changes.main_agent.is_some() && changes.clear_main_agent),
+            "conflicting main Agent options"
+        );
+        if changes.clear_main_agent {
+            next.settings.main_agent = None;
+        }
+        if let Some(name) = changes.main_agent {
+            next.settings.main_agent = Some(name);
+        }
+        if let Some(agents) = changes.coding_agents {
+            next.settings.coding_agents = agents;
+        }
+        if let Some(agents) = changes.review_agents {
+            next.settings.review_agents = agents;
+        }
+        if let Some(automatic) = changes.automatic {
+            next.settings.automatic = automatic;
+        }
+        if let Some(rounds) = changes.max_repair_rounds {
+            next.settings.max_repair_rounds = rounds;
+        }
+        let _run_guard = self
+            .local
+            .lock_main_agent_change(&guard.settings, &next.settings)
+            .await?;
+        self.validate_settings(&next.settings)?;
+        self.commit(&guard, &next).await?;
+        self.local.set_main_agent(next.settings.main_agent.clone());
+        *guard = next;
+        Ok(guard.settings.clone())
     }
+
     pub fn requirement(
         &self,
         id: &str,
@@ -1292,7 +1317,8 @@ impl Workflow {
             ensure!(!task_active, "Spec 关联的任务仍在运行，请停止后再删除。");
         }
         let removed = next.specs.remove(index);
-        next.tasks.retain(|task| task.spec_id.as_deref() != Some(id));
+        next.tasks
+            .retain(|task| task.spec_id.as_deref() != Some(id));
         next.messages
             .retain(|message| message.spec_id.as_deref() != Some(id));
         self.commit(&guard, &next).await?;
@@ -1301,8 +1327,42 @@ impl Workflow {
         Ok(())
     }
 
+    pub(crate) async fn deletion_preview(&self, kind: &str, id: &str) -> Result<serde_json::Value> {
+        let state = self.state.lock().await;
+        let requirements: Vec<String> = if kind == "project" {
+            self.local
+                .projects()?
+                .into_iter()
+                .find(|project| project.id == id)
+                .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "project not found"))?
+                .requirements
+                .into_iter()
+                .map(|req| req.id)
+                .collect()
+        } else {
+            self.requirement(id)?;
+            vec![id.into()]
+        };
+        let specs: Vec<_> = state
+            .specs
+            .iter()
+            .filter(|spec| requirements.contains(&spec.requirement_id))
+            .map(|spec| &spec.id)
+            .collect();
+        let tasks: Vec<_> = state
+            .tasks
+            .iter()
+            .filter(|task| requirements.contains(&task.requirement_id))
+            .map(|task| &task.id)
+            .collect();
+        Ok(
+            serde_json::json!({"dry_run":true,"kind":kind,"id":id,"requirements":requirements,"specs":specs,"tasks":tasks}),
+        )
+    }
+
     pub async fn delete_requirement(&self, id: &str) -> Result<()> {
         let mut guard = self.state.lock().await;
+        let _project_guard = self.local.operations.lock().await;
         self.requirement(id)?;
         let mut next = guard.clone();
         let active_group: bool = sqlx::query_scalar(
@@ -1315,7 +1375,10 @@ impl Workflow {
         .bind(id)
         .fetch_one(&self.local.store.pool)
         .await?;
-        ensure!(!active_group, "需求群聊中仍有进行中的回复，请停止后再删除。");
+        ensure!(
+            !active_group,
+            "需求群聊中仍有进行中的回复，请停止后再删除。"
+        );
         for spec in next.specs.iter().filter(|s| s.requirement_id == id) {
             let active: bool = sqlx::query_scalar(
                 "SELECT EXISTS(
@@ -1345,7 +1408,7 @@ impl Workflow {
             .await?;
             ensure!(!active, "需求下仍有运行中的任务，请停止后再删除。");
         }
-        self.local.delete_requirement_file(id).await?;
+
         let removed_specs: Vec<_> = next
             .specs
             .iter()
@@ -1362,8 +1425,19 @@ impl Workflow {
         next.tasks.retain(|t| t.requirement_id != id);
         next.conversations.retain(|c| c.requirement_id != id);
         next.messages.retain(|m| m.requirement_id != id);
-        self.commit(&guard, &next).await?;
+        let mut tx = self.local.store.pool.begin().await?;
+        Self::write_diff(&mut tx, Some(&guard), &next).await?;
+        sqlx::query("INSERT INTO pending_project_deletions(kind, id) VALUES(?, ?)")
+            .bind("requirement")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         *guard = next;
+        if let Err(error) = self.local.finish_project_deletion("requirement", id).await {
+            eprintln!("reind: deletion committed; filesystem cleanup pending: {error:#}");
+        }
+        self.touch();
         for spec in removed_specs {
             let _ = fs::remove_dir_all(self.spec_dir(&spec));
         }
@@ -1375,6 +1449,7 @@ impl Workflow {
 
     pub async fn delete_project(&self, id: &str) -> Result<()> {
         let mut guard = self.state.lock().await;
+        let _project_guard = self.local.operations.lock().await;
         let project = self
             .local
             .projects()?
@@ -1394,7 +1469,10 @@ impl Workflow {
             .bind(req_id)
             .fetch_one(&self.local.store.pool)
             .await?;
-            ensure!(!active_group, "项目需求群聊中仍有进行中的回复，请停止后再删除。");
+            ensure!(
+                !active_group,
+                "项目需求群聊中仍有进行中的回复，请停止后再删除。"
+            );
         }
         for spec in next
             .specs
@@ -1433,7 +1511,7 @@ impl Workflow {
             .await?;
             ensure!(!active, "项目下仍有运行中的任务，请停止后再删除。");
         }
-        self.local.delete_project_file(id).await?;
+
         let removed_specs: Vec<_> = next
             .specs
             .iter()
@@ -1453,8 +1531,19 @@ impl Workflow {
             .retain(|c| !req_ids.contains(&c.requirement_id));
         next.messages
             .retain(|m| !req_ids.contains(&m.requirement_id));
-        self.commit(&guard, &next).await?;
+        let mut tx = self.local.store.pool.begin().await?;
+        Self::write_diff(&mut tx, Some(&guard), &next).await?;
+        sqlx::query("INSERT INTO pending_project_deletions(kind, id) VALUES(?, ?)")
+            .bind("project")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         *guard = next;
+        if let Err(error) = self.local.finish_project_deletion("project", id).await {
+            eprintln!("reind: deletion committed; filesystem cleanup pending: {error:#}");
+        }
+        self.touch();
         for spec in removed_specs {
             let _ = fs::remove_dir_all(self.spec_dir(&spec));
         }
@@ -1517,8 +1606,7 @@ impl Workflow {
             .edit(|state| {
                 let before_msgs = state.messages.len();
                 state.messages.retain(|m| {
-                    let pending_sync =
-                        m.update_request_id.is_some() && !m.update_done;
+                    let pending_sync = m.update_request_id.is_some() && !m.update_done;
                     pending_sync || m.created_at >= cutoff_ms
                 });
                 let remaining_task_refs: HashSet<&str> =
