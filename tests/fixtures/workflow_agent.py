@@ -23,6 +23,30 @@ def platform_receipt(prompt):
             answer["own"] = call("memory", "search", "--agent", environ["REIN_AGENT_NAME"], "--query", "history")
         return answer
 
+    if prompt.endswith("fixture-coordination-start"):
+        context = call("context")
+        spec = call("spec", "create", "--title", "Deferred spec", "--description", "Plan the requested feature")
+        sid = spec["spec"]["id"]
+        first = call("spec", "start", sid)
+        second = call("spec", "start", sid)
+        args = ("delegation", "create", "--title", "Delegated check",
+                "--description", "fixture-cli-report", "--request-id", "delegated-1")
+        delegated = call(*args)
+        return {"context": context, "spec": sid, "first": first, "second": second,
+                "delegated": delegated, "duplicate": call(*args)}
+
+    if "REIN COORDINATION EVENT" in prompt:
+        context = call("context")
+        event = json.loads(prompt.rsplit("\n", 1)[1])
+        answer = {"context": context, "event": event,
+                  "outside": call("project", "create", "--name", "Unauthorized"),
+                  "blockers": call("doctor", "blockers")}
+        if event["kind"] == "delegation":
+            answer["delegation"] = call("delegation", "get", event["id"])
+        if event["event"] == "ready_verification":
+            answer["verify"] = call("spec", "verify", event["id"])
+        return answer
+
     if prompt.endswith("fixture-platform-system"):
         return {
             "context": call("context"),

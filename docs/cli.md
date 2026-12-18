@@ -245,3 +245,23 @@ rein chat forks SESSION --json
 `run reply` 使用 `run get` 返回的 attempt 和 interaction ID，响应 JSON 遵循原生提供商协议，例如 Pi 确认使用 `{"confirmed":true}`，Codex 审批使用 `{"decision":"accept"}`。同一次回复重试复用 command ID 和响应内容。
 
 本机用户可运行 `rein agent skill install NAME` 安装或升级原生 Rein Skill。已修改或来源未知的文件默认保留；显式使用 `--force` 可在备份原文件后更新。
+
+
+## Agent 异步协调与委派
+
+主 Agent 在独立私聊或需求群中调用 `spec start ID` 时，Rein 持久化启动请求，返回 `state=queued` 或 `started`。当前轮次结束且资源可用后启动规划，重复调用使用同一 Spec ID。通过 `spec get ID --json` 中的 `coordination` 查看状态、错误和后续协调事件。本机用户直接启动 Spec 的原有行为保持不变。
+
+```sh
+rein delegation create --requirement ID --title '验证退款' --description '检查成功和失败路径' --role review --request-id refund-review --json
+rein delegation list --requirement ID --limit 20 --json
+rein delegation get TASK_ID --json
+rein delegation cancel TASK_ID --json
+rein doctor blockers --requirement ID --json
+rein coordination retry EVENT_ID --json
+```
+
+委派复用现有角色池、Todo、运行状态、交接物和结果校验。Agent 在原始用户消息范围内使用稳定 request ID；相同参数重试返回原任务，参数冲突报错。列表按 ID 升序分页，使用 `pagination.next_cursor` 继续。取消委派会暂停领取并取消正在执行的尝试，后续不再安排该委派的协调轮次。
+
+委派完成、失败、等待人工交互或遇到可处理的领取阻塞时，Rein 记录持久化协调事件。Agent 发起的 Spec 到达待验收、待完成、熔断或执行异常时同样记录事件。协调轮次在主 Agent 空闲后执行，并继承原始消息 ID、限制在对应需求范围内。结果回到需求群；主 Agent 已变更、对象已取消或事件不再适用时跳过。事件使用固定请求 UUID 防止重启重复派发。`delegation get` 和 `spec get` 可查看相关执行回执。
+
+`doctor blockers` 汇总任务领取限制、执行异常、等待审批、Spec 阶段阻塞及协调失败等问题，返回机器可读的 `code` 和建议 `action`。协调尝试失败时可用 `coordination retry` 按原授权范围恢复，事件 ID 来自回执。主 Agent 可以在用户已确认构建的计划范围内继续发起验收。需求、设计、构建、计划变更、最终完成及原生权限审批仍由用户确认。

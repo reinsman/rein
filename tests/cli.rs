@@ -4881,3 +4881,238 @@ fn cli_json_lifecycle_and_parse_errors_are_structured() {
     let status: Value = serde_json::from_str(&h.ok(&["daemon", "stop", "--json"])).unwrap();
     assert_eq!(status["state"], "stopped");
 }
+
+#[test]
+fn agent_coordination_defers_spec_and_delivers_delegation_result() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("pi", "planner");
+    h.workflow_agent("codex", "worker");
+    h.ok(&[
+        "agent",
+        "role",
+        "set",
+        "--main-agent",
+        "planner",
+        "--coding-agent",
+        "worker",
+        "--review-agent",
+        "worker",
+        "--automatic",
+        "true",
+    ]);
+    let project = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":project,"name":"Coordination","directories":[h.0.path()]}}),
+    );
+    let requirement = h.requirement(project, "Coordination requirement");
+    let message = h.group_post(requirement, "fixture-coordination-start", Some("planner"));
+    let run = h.group_reply(requirement, &message);
+    let receipt = json_agent_reply(&h.get(&run));
+    assert_eq!(receipt["first"]["queued"], true, "{receipt}");
+    assert_eq!(receipt["second"]["queued"], true);
+    assert_eq!(receipt["delegated"], receipt["duplicate"]);
+    let id = receipt["delegated"]["delegation"]["id"].as_str().unwrap();
+    let spec = receipt["spec"].as_str().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let completed = loop {
+        let result: Value =
+            serde_json::from_str(&h.ok(&["delegation", "get", id, "--json"])).unwrap();
+        let spec_state: Value =
+            serde_json::from_str(&h.ok(&["spec", "get", spec, "--json"])).unwrap();
+        if result["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["state"] == "completed")
+            && spec_state["spec"]["coordination"]["state"] == "started"
+        {
+            break result;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "delegation={result}, spec={spec_state}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(completed["delegation"]["status"], "done");
+    assert_eq!(completed["delegation"]["result"]["outcome"], "passed");
+    let events = completed["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{completed}");
+    let event_id = events[0]["event_id"].as_str().unwrap();
+    assert!(!h.run(&["coordination", "retry", event_id]).status.success());
+    let run_id = events[0]["run_id"].as_str().unwrap();
+    let record = h.api("GET", &format!("/api/runs/{run_id}"), Value::Null);
+    let wake = json_agent_reply(&record);
+    assert_eq!(wake["context"]["role"], "group_coordinator");
+    assert_eq!(wake["context"]["requirement_id"], requirement.to_string());
+    assert_eq!(
+        wake["context"]["source_message_id"],
+        receipt["context"]["source_message_id"]
+    );
+    assert_eq!(wake["outside"]["error"]["code"], "ACCESS_DENIED");
+    assert_eq!(wake["delegation"]["delegation"]["id"], id);
+    h.ok(&["daemon", "restart"]);
+    let after: Value = serde_json::from_str(&h.ok(&["delegation", "get", id, "--json"])).unwrap();
+    assert_eq!(after["events"], completed["events"]);
+    h.wait_workflow(|state| {
+        state["specs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == spec && item["ready_for_next_phase"] == true)
+    });
+    h.set_spec_phase(spec, "design");
+    h.api(
+        "POST",
+        &format!("/api/artifacts/{spec}/design.md"),
+        json!({"content":"# Design\nFollow the existing architecture."}),
+    );
+    h.set_spec_phase(spec, "tasks");
+    h.api(
+        "POST",
+        &format!("/api/artifacts/{spec}/tasks.md"),
+        json!({"content":"# Tasks\n- [ ] T-01 Implement the behaviour\n  Acceptance: AC-01\n"}),
+    );
+    h.ok(&["agent", "role", "set", "--automatic", "false"]);
+    h.set_spec_phase(spec, "building");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let detail: Value = serde_json::from_str(&h.ok(&["spec", "get", spec, "--json"])).unwrap();
+        if detail["spec"]["coordination"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["event"]["event"] == "blocked" && event["state"] == "completed")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{detail}");
+        thread::sleep(Duration::from_millis(100));
+    }
+    h.ok(&["agent", "role", "set", "--automatic", "true"]);
+    // Verification is now requested by the woken coordinator, without a user verify command.
+    h.wait_workflow(|state| {
+        state["specs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == spec && item["phase"] == "ready_complete")
+    });
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let detail: Value = serde_json::from_str(&h.ok(&["spec", "get", spec, "--json"])).unwrap();
+        let events = detail["spec"]["coordination"]["events"].as_array().unwrap();
+        if events.iter().any(|event| {
+            event["event"]["event"] == "ready_complete" && event["state"] == "completed"
+        }) {
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event["event"]["event"] == "ready_verification"
+                        && event["state"] == "completed")
+            );
+            assert_eq!(detail["spec"]["phase"], "ready_complete");
+            break;
+        }
+        assert!(Instant::now() < deadline, "{detail}");
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn delegation_blockers_and_cancellation_are_persistent() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("pi", "planner");
+    h.ok(&[
+        "agent",
+        "role",
+        "set",
+        "--main-agent",
+        "planner",
+        "--automatic",
+        "false",
+    ]);
+    h.ok(&["agent", "down", "planner"]);
+    let project = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":project,"name":"Blocked","directories":[h.0.path()]}}),
+    );
+    let requirement = h.requirement(project, "Blocked work").to_string();
+    let created: Value = serde_json::from_str(&h.ok(&[
+        "delegation",
+        "create",
+        "--requirement",
+        &requirement,
+        "--title",
+        "Pending",
+        "--description",
+        "Check blocker",
+        "--request-id",
+        "blocked",
+        "--json",
+    ]))
+    .unwrap();
+    let id = created["delegation"]["id"].as_str().unwrap();
+    let result: Value = serde_json::from_str(&h.ok(&[
+        "doctor",
+        "blockers",
+        "--requirement",
+        &requirement,
+        "--json",
+    ]))
+    .unwrap();
+    assert!(
+        result["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == id && item["code"] == "AUTOMATIC_DISABLED")
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let queued = loop {
+        let result: Value =
+            serde_json::from_str(&h.ok(&["delegation", "get", id, "--json"])).unwrap();
+        if result["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["state"] == "queued")
+        {
+            break result;
+        }
+        assert!(Instant::now() < deadline, "{result}");
+        thread::sleep(Duration::from_millis(100));
+    };
+    h.ok(&["daemon", "restart"]);
+    let recovered: Value =
+        serde_json::from_str(&h.ok(&["delegation", "get", id, "--json"])).unwrap();
+    assert_eq!(recovered["events"], queued["events"]);
+    let event = recovered["events"][0]["event_id"].as_str().unwrap();
+    // Inject a failed dispatch receipt to exercise explicit, scope-preserving recovery.
+    h.sql(&format!("UPDATE coordination_events SET state='failed',error='injected dispatch failure' WHERE event_key='{event}'"));
+    let retry: Value =
+        serde_json::from_str(&h.ok(&["coordination", "retry", event, "--json"])).unwrap();
+    assert_eq!(retry["state"], "queued");
+    assert_eq!(retry["event_id"], event);
+
+    h.ok(&["delegation", "cancel", id, "--json"]);
+    h.ok(&["agent", "up", "planner"]);
+    h.ok(&["daemon", "restart"]);
+    let result: Value = serde_json::from_str(&h.ok(&["delegation", "get", id, "--json"])).unwrap();
+    assert_eq!(result["delegation"]["delegation"]["cancelled"], true);
+    assert!(
+        result["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|event| event["state"] != "queued")
+    );
+    assert!(!h.run(&["todo", "start", id]).status.success());
+}

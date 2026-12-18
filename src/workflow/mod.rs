@@ -1,5 +1,7 @@
 //! Durable Spec state and a shared Todo queue. Agent execution remains in LocalRuntime.
 mod chat_sessions;
+mod coordination;
+pub(crate) use coordination::CoordinationOrigin;
 mod group_chat;
 pub(crate) use group_chat::GroupPost;
 mod markdown;
@@ -241,6 +243,8 @@ pub struct QueueTask {
     pub result: Option<TaskResult>,
     pub handoffs: Vec<Handoff>,
     pub directory: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) delegation: Option<CoordinationOrigin>,
 }
 impl QueueTask {
     pub fn new(
@@ -275,6 +279,7 @@ impl QueueTask {
             result: None,
             handoffs: vec![],
             directory,
+            delegation: None,
         }
     }
 }
@@ -1225,6 +1230,18 @@ impl Workflow {
         role: Role,
         receipt_key: Option<String>,
     ) -> Result<QueueTask> {
+        self.create_task_with_origin(requirement_id, title, description, role, receipt_key, None)
+            .await
+    }
+    pub(crate) async fn create_task_with_origin(
+        &self,
+        requirement_id: String,
+        title: String,
+        description: String,
+        role: Role,
+        receipt_key: Option<String>,
+        delegation: Option<CoordinationOrigin>,
+    ) -> Result<QueueTask> {
         self.requirement(&requirement_id)?;
         bounded(&title, 240)?;
         ensure!(description.len() <= 12000, "description too long");
@@ -1247,7 +1264,13 @@ impl Workflow {
             }
             return Ok(serde_json::from_str(&response)?);
         }
-        let task = QueueTask::new(
+        if let Some(origin) = &delegation {
+            ensure!(
+                guard.settings.main_agent.as_deref() == Some(&origin.agent),
+                "main Agent assignment changed"
+            );
+        }
+        let mut task = QueueTask::new(
             requirement_id,
             None,
             title,
@@ -1255,6 +1278,7 @@ impl Workflow {
             role,
             Uuid::new_v4().to_string(),
         );
+        task.delegation = delegation;
         let dir = self.task_dir(&task);
         fs::create_dir_all(&dir)?;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
@@ -1278,6 +1302,10 @@ impl Workflow {
     }
     pub async fn delete_spec(&self, id: &str) -> Result<()> {
         let mut guard = self.state.lock().await;
+        ensure!(
+            !self.active_coordination("object_id", id).await?,
+            "Spec has an active coordinator continuation"
+        );
         let mut next = guard.clone();
         let index = next
             .specs
@@ -1364,6 +1392,10 @@ impl Workflow {
         let mut guard = self.state.lock().await;
         let _project_guard = self.local.operations.lock().await;
         self.requirement(id)?;
+        ensure!(
+            !self.active_coordination("requirement_id", id).await?,
+            "requirement has an active coordinator continuation"
+        );
         let mut next = guard.clone();
         let active_group: bool = sqlx::query_scalar(
             "SELECT EXISTS(
@@ -1459,6 +1491,10 @@ impl Workflow {
         let req_ids: HashSet<String> = project.requirements.iter().map(|r| r.id.clone()).collect();
         let mut next = guard.clone();
         for req_id in &req_ids {
+            ensure!(
+                !self.active_coordination("requirement_id", req_id).await?,
+                "project has an active coordinator continuation"
+            );
             let active_group: bool = sqlx::query_scalar(
                 "SELECT EXISTS(
                      SELECT 1 FROM group_dispatches d
@@ -1556,6 +1592,10 @@ impl Workflow {
     pub async fn delete_task(&self, id: &str) -> Result<()> {
         // Hold the dispatch lock until deletion is durable, so an idle task cannot start midway.
         let mut guard = self.state.lock().await;
+        ensure!(
+            !self.active_coordination("object_id", id).await?,
+            "task has an active coordinator continuation"
+        );
         let mut next = guard.clone();
         let index = next
             .tasks
@@ -1658,6 +1698,11 @@ impl Workflow {
                         );
                     }
                     ensure!(!t.superseded, "task was superseded by a newer Spec plan");
+                    ensure!(
+                        !t.delegation.as_ref().is_some_and(|origin| origin.cancelled),
+                        "delegation was cancelled; create a new delegation"
+                    );
+
                     ensure!(t.status != TaskStatus::Done, "task already completed");
                     t.paused = false;
                     t.manual = true;

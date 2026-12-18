@@ -31,6 +31,10 @@ pub enum Operation {
         revision: String,
     },
     Todo(TodoOps),
+    Delegation(DelegationOps),
+    CoordinationRetry {
+        event: String,
+    },
     Doctor(Option<Diagnostic>),
 }
 
@@ -311,6 +315,36 @@ pub enum PlanTaskOps {
     },
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum DelegationOps {
+    /// Queue a role-scoped Todo and return its outcome to the coordinator
+    Create {
+        #[arg(long)]
+        requirement: Option<String>,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        description: String,
+        #[arg(long, value_enum, default_value = "coding")]
+        role: Role,
+        #[arg(long)]
+        request_id: String,
+    },
+    List {
+        #[arg(long)]
+        requirement: Option<String>,
+        #[arg(long, default_value_t=20, value_parser=clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    Get {
+        id: String,
+    },
+    Cancel {
+        id: String,
+    },
+}
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum TodoOps {
     /// Continue a stopped Todo conversation
     Chat {
@@ -375,6 +409,11 @@ pub struct Report {
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum Diagnostic {
+    /// List actionable obstacles to progress within the current scope
+    Blockers {
+        #[arg(long)]
+        requirement: Option<String>,
+    },
     /// Show the local trust model and native permissions
     Permissions,
     /// Check configuration, executable and skills
@@ -394,6 +433,11 @@ impl Operation {
         Some(match self {
             Agent(AgentOps::Permission(_)) => "agent.permission.get",
             Doctor(Some(Diagnostic::Permissions)) => "doctor.permissions",
+            Doctor(Some(Diagnostic::Blockers { .. })) => "doctor.blockers",
+            Delegation(DelegationOps::Create { .. }) => "delegation.create",
+            Delegation(DelegationOps::List { .. } | DelegationOps::Get { .. }) => "delegation.read",
+            Delegation(DelegationOps::Cancel { .. }) => "delegation.cancel",
+            CoordinationRetry { .. } => "coordination.retry",
             Spec(SpecOps::Session(_)) => "spec.session.read",
             Chat(ChatOps::Mentions { .. }) => "chat.mentions",
             Todo(TodoOps::Wait { .. }) => "todo.wait",
@@ -479,6 +523,11 @@ pub(crate) async fn execute(
         Memory(op) => memory_operation(local, op).await,
         Spec(op) => spec_operation(workflow, ctx, op).await,
         Todo(op) => todo_operation(workflow, ctx, op).await,
+        Delegation(op) => workflow.delegation_command(ctx, op).await,
+        CoordinationRetry { event } => workflow.retry_coordination(ctx, &event).await,
+        Doctor(Some(Diagnostic::Blockers { requirement })) => {
+            workflow.blockers(ctx, requirement.as_deref()).await
+        }
         Run(RunOps::List { agent }) => {
             if view.counting() {
                 let counts=sqlx::query_as(

@@ -920,6 +920,10 @@ impl LocalRuntime {
         };
         let main_agent = self.main_agent();
         let is_main_agent = main_agent.as_ref() == Some(&agent_id);
+        ensure!(
+            context.role != RunRole::GroupCoordinator || is_main_agent,
+            "main Agent assignment changed"
+        );
         let role = if context.user_chat && is_main_agent && !is_fork {
             RunRole::System
         } else if context.group_requirement_id.is_some() && is_main_agent && !context.agent_message

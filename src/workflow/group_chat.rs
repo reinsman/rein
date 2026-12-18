@@ -421,7 +421,7 @@ impl Workflow {
         Ok(())
     }
 
-    async fn finish_group_dispatch(
+    pub(super) async fn finish_group_dispatch(
         &self,
         id: &str,
         request: &str,

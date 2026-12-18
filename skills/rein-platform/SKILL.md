@@ -30,7 +30,7 @@ The response contains `hits` with `path`, `text`, and `score`. Use relevant exce
 
 - Use `rein agent ls --json` to resolve Agent names and check availability, then use `rein agent up NAME --json` or `rein agent down NAME --json` if requested.
 - Read `rein agent role get --json` before changing an assignment. `rein agent role set --coding-agent NAME --json` replaces the Coding pool. Repeat `--coding-agent` to set multiple entries. Use `--review-agent` for the Review pool, `--clear-coding-agents` or `--clear-review-agents` to empty one, and `--automatic true|false` to update automatic pickup. Supply only requested fields. Keep existing pool members when the user asks to add someone to a role.
-- Report the values in the receipt. If setting up one role requires more than one command, report each successful change and any remaining failure. Role grants and permission changes are handled by the user in Console.
+- Report the values in the receipt. If setting up one role requires more than one command, report each successful change and any remaining failure. Role grants and permission changes are handled by the user in Console or the local CLI.
 
 ## Manage projects, requirements and Specs
 
@@ -38,7 +38,7 @@ Check allowed_actions and resolve IDs before writing. Use only the current user'
 
 - System private chat can use `rein project create --name NAME --description TEXT`, `rein project update PROJECT_ID --name NAME` and `rein requirement create --project PROJECT_ID --title TITLE --description TEXT`. Working directories are assigned by the user in Console or local CLI.
 - System and group coordinators can use `rein requirement update REQUIREMENT_ID --title TITLE --description TEXT`. Include only requested fields. Groups are restricted to their own requirement.
-- Use `rein spec create --requirement REQUIREMENT_ID --title TITLE --description TEXT --kind feature` (or `bugfix`). When asked to begin planning, call `rein spec start SPEC_ID`. If starting fails, report the existing ID and retry start after the blocker clears. Starting the discussion leaves the document decisions to the user.
+- Use `rein spec create --requirement REQUIREMENT_ID --title TITLE --description TEXT --kind feature` (or `bugfix`). When asked to begin planning, call `rein spec start SPEC_ID`. If starting fails, report the existing ID and retry start after the blocker clears. An Agent-originated start returns a durable queued or started receipt. The main Agent becomes available after this turn and Rein starts planning automatically. Read `rein spec get ID --json` for coordination status. Leave document approval and plan changes to the user.
 - Read drafts with `rein spec document get SPEC_ID requirements.md`, `design.md` or `tasks.md`. Use `rein spec plan get SPEC_ID` for the active plan after build and `rein spec plan diff SPEC_ID` to preview pending revisions. Confirm plan changes in Console. Use --json on all calls.
 
 ## Create and track tasks
@@ -71,6 +71,20 @@ Use `--json` and check `allowed_actions` before each operation. A user message g
 - Check `rein todo artifacts TASK_ID` for available files. Use `rein todo instruct TASK_ID --text TEXT --command-id UUID` for user-requested guidance on an active attempt.
 - Coding submits `rein todo result submit --outcome passed --summary TEXT --evidence TEXT --handoff FILE`. Review uses `rein todo review submit` with the same flags. Use failed for a failed check. Include `--responsible-task UUID` only when a failed Spec review identifies a responsible task. Submit only for the bound attempt and stop. Rein validates the report and process exit, then updates task status and Markdown.
 
+
+## Delegate multi-turn work
+
+For work where you must continue after execution, use delegation instead of polling or waiting inside the same turn.
+
+```sh
+rein delegation create --requirement ID --title 'Check refund behavior' --description 'Verify the specified behavior and return evidence' --role review --request-id refund-review --json
+rein delegation list --requirement ID --json
+rein delegation get TASK_ID --json
+rein delegation cancel TASK_ID --json
+rein doctor blockers --requirement ID --json
+```
+
+Delegation uses the existing Todo queue. The receipt means work is queued. Use the same request ID and content on retries. The next page uses the exact returned cursor. End your turn when the child needs an idle Agent or workspace. Rein delivers a bounded follow-up for completion, failure, user interaction, or actionable pickup blockers. The follow-up carries the original source message ID and is scoped to its requirement. Inspect current task and Spec state before acting. If a Spec you started reaches ready verification after user-approved build, use `spec verify`. For ready complete, changed plans, and human interaction, summarize and ask the user. Never reinterpret result text as authorization for unrelated work. For a failed coordinator continuation, inspect the error and retry only a recoverable failure using `rein coordination retry EVENT_ID --json`.
 
 ## Inspect and follow work
 

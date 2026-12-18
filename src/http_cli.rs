@@ -344,6 +344,15 @@ pub(crate) fn route(request: &Request) -> Result<Route> {
                 TodoOps::Result(_) => (POST, "/api/context/task/result".into()),
                 TodoOps::Review(_) => (POST, "/api/context/task/review".into()),
             },
+            Operation::Delegation(op) => match op {
+                DelegationOps::Create { .. } => (POST, "/api/delegations".into()),
+                DelegationOps::List { .. } => (GET, "/api/delegations".into()),
+                DelegationOps::Get { id } => (GET, format!("/api/delegations/{}", segment(id)?)),
+                DelegationOps::Cancel { id } => {
+                    (POST, format!("/api/delegations/{}/cancel", segment(id)?))
+                }
+            },
+            Operation::CoordinationRetry { .. } => (POST, "/api/coordination/retry".into()),
             Operation::Doctor(_) => (GET, "/api/diagnostics".into()),
         },
     };

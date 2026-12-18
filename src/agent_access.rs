@@ -80,6 +80,10 @@ impl AgentContext {
                 "spec.session.read",
                 "chat.mentions",
                 "todo.wait",
+                "delegation.create",
+                "delegation.read",
+                "delegation.cancel",
+                "coordination.retry",
                 "todo.sync.retry",
                 "todo.instruct",
                 "chat.send",
@@ -108,7 +112,7 @@ impl AgentContext {
             _ => {}
         }
         if self.role != RunRole::Chat {
-            actions.extend(["todo.artifacts", "doctor.todo"]);
+            actions.extend(["todo.artifacts", "doctor.todo", "doctor.blockers"]);
             actions.extend([
                 "todo.list",
                 "todo.get",
@@ -560,8 +564,12 @@ pub(crate) async fn workflow_command(
         }
         Request::SpecStart { id } => {
             visible_spec(workflow, agent, &id).await?;
-            let run = workflow.begin_spec(&id).await?;
-            json!({"spec_id":id,"run_id":run.run_id,"state":run.state})
+            if let Some(agent) = agent {
+                workflow.queue_spec_start(&id, agent).await?
+            } else {
+                let run = workflow.begin_spec(&id).await?;
+                json!({"spec_id":id,"run_id":run.run_id,"state":run.state})
+            }
         }
         Request::SpecDocument { id, name } => {
             visible_spec(workflow, agent, &id).await?;
@@ -582,7 +590,15 @@ pub(crate) async fn workflow_command(
         }
         Request::SpecGet { id } => {
             let spec = visible_spec(workflow, agent, &id).await?;
-            json!({"spec":spec_detail(workflow,&spec)})
+            let mut detail = spec_detail(workflow, &spec);
+            if agent.is_none_or(|agent| {
+                matches!(agent.role, RunRole::System | RunRole::GroupCoordinator)
+            }) {
+                if let Some(coordination) = workflow.spec_coordination(&id).await? {
+                    detail["coordination"] = coordination;
+                }
+            }
+            json!({"spec":detail})
         }
         Request::TaskList {
             requirement_id: explicit,

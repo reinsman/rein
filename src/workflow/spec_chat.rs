@@ -385,6 +385,14 @@ impl Workflow {
     }
 
     pub async fn begin_spec(&self, id: &str) -> Result<crate::execution::LocalRun> {
+        self.begin_spec_for(id, None).await
+    }
+
+    pub(super) async fn begin_spec_for(
+        &self,
+        id: &str,
+        expected_main: Option<&str>,
+    ) -> Result<crate::execution::LocalRun> {
         let spec = self
             .snapshot()
             .await
@@ -403,9 +411,23 @@ impl Workflow {
         );
         // The Spec UUID is also the initial request ID, so retries never start a second conversation.
         let started_session = spec.session_id;
-        let result = self.chat(id, prompt, spec.id).await;
+        let result = self
+            .chat_with_options_for(
+                id,
+                prompt,
+                spec.id,
+                PlanningOptions::default(),
+                None,
+                expected_main,
+            )
+            .await;
         if let Err(error) = &result {
             self.edit(|state| {
+                if expected_main
+                    .is_some_and(|name| state.settings.main_agent.as_deref() != Some(name))
+                {
+                    return Ok(());
+                }
                 let spec = state
                     .specs
                     .iter_mut()
@@ -439,12 +461,29 @@ impl Workflow {
         options: PlanningOptions,
         session_id: Option<&str>,
     ) -> Result<crate::execution::LocalRun> {
+        self.chat_with_options_for(id, prompt, request_id, options, session_id, None)
+            .await
+    }
+
+    async fn chat_with_options_for(
+        &self,
+        id: &str,
+        prompt: String,
+        request_id: String,
+        options: PlanningOptions,
+        session_id: Option<&str>,
+        expected_main: Option<&str>,
+    ) -> Result<crate::execution::LocalRun> {
         bounded(&prompt, 32 * 1024)?;
         ensure!(
             Uuid::parse_str(&request_id).is_ok(),
             "request_id must be a UUID"
         );
         let mut guard = self.state.lock().await;
+        ensure!(
+            expected_main.is_none_or(|name| guard.settings.main_agent.as_deref() == Some(name)),
+            "main Agent assignment changed"
+        );
         let mut next = guard.clone();
         let index = next
             .specs

@@ -38,6 +38,9 @@ impl Workflow {
                 if let Err(error) = runtime.spec_tick().await {
                     eprintln!("reind: spec runtime: {error:#}");
                 }
+                if let Err(error) = runtime.coordination_tick().await {
+                    eprintln!("reind: coordination: {error:#}");
+                }
                 if let Err(error) = runtime.update_task_documents().await {
                     eprintln!("reind: task document update: {error:#}");
                 }

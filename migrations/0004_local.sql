@@ -175,3 +175,23 @@ CREATE TABLE IF NOT EXISTS pending_project_deletions (
     id TEXT NOT NULL,
     PRIMARY KEY(kind, id)
 );
+
+-- Agent-originated deferred Spec starts and durable continuation notifications.
+CREATE TABLE IF NOT EXISTS coordination_spec_starts (
+    spec_id TEXT PRIMARY KEY,
+    origin TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'queued',
+    error TEXT
+);
+CREATE TABLE IF NOT EXISTS coordination_events (
+    event_key TEXT PRIMARY KEY,
+    object_id TEXT NOT NULL,
+    requirement_id TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    request_id TEXT NOT NULL UNIQUE,
+    payload TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'queued',
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS coordination_events_queue ON coordination_events(state);
+CREATE INDEX IF NOT EXISTS coordination_events_object ON coordination_events(object_id);

@@ -32,6 +32,14 @@ struct Cli {
 enum Commands {
     /// Initialize the local runtime and start the daemon
     Init,
+    /// Delegate work and receive coordinated follow-up
+    #[command(subcommand)]
+    Delegation(DelegationOps),
+    /// Recover a failed coordination event
+    Coordination {
+        #[command(subcommand)]
+        command: CoordinationCommand,
+    },
     /// Inspect Agent platform activity
     #[command(subcommand)]
     Audit(AuditOps),
@@ -83,6 +91,11 @@ enum Commands {
         #[command(subcommand)]
         command: TodoCommand,
     },
+}
+#[derive(Subcommand)]
+enum CoordinationCommand {
+    /// Retry a failed continuation with the original scope.
+    Retry { event: String },
 }
 #[derive(Subcommand)]
 enum ProjectCommand {
@@ -545,6 +558,10 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
     let platform = |operation| Request::Platform { operation };
     let request = match cli.command {
         Commands::Init => return manage_daemon(DaemonCommand::Start, json, true),
+        Commands::Delegation(op) => platform(Operation::Delegation(op)),
+        Commands::Coordination {
+            command: CoordinationCommand::Retry { event },
+        } => platform(Operation::CoordinationRetry { event }),
         Commands::Audit(op) => platform(Operation::Audit(op)),
         Commands::Chat(op) => platform(Operation::Chat(op)),
         Commands::Run(op) => platform(Operation::Run(op)),

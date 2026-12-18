@@ -4,6 +4,15 @@
 
 ## [Unreleased] - 2026-12-18
 
+### Agent 自主协作闭环（CLI P0）
+
+- **异步 Spec 启动**。Agent 调用 `spec start` 时持久化启动意图，待主 Agent 空闲后自动执行。重复请求复用 Spec ID，重启恢复队列，主 Agent 归属变更时取消旧请求。
+- **任务委派与结果回收**。新增 `delegation create/list/get/cancel`，复用 Todo 角色调度及交接协议，提供分页、稳定请求 ID、取消和结构化结果。
+- **持久化协调事件**。委派结果、执行异常、人工交互和 Spec 关键阶段唤醒协调 Agent。沿用原始消息身份并限制在需求范围内，完成后向需求群发布结果；保留用户对阶段审批及执行权限的控制。
+- **统一阻塞诊断**。新增 `doctor blockers`，返回任务、Spec、协调执行的阻塞代码和建议操作；协调失败和待输入均可查询，新增 `coordination retry` 允许重试已失败的协调轮次。
+- **上一轮 CLI P0**。补齐主 Agent 本地配置、`init`、`run reply`、JSON 错误与退出码；修复跨文件数据库删除一致性和 Skill 自定义内容覆盖，并新增删除预览和恢复测试。
+
+
 ### 架构演进与高优稳定性（第二轮 P0）
 - **移除 `rein-proto`（`../proto`）与 `prost` 依赖**（`src/execution/proto.rs`、`Cargo.toml`、`Cargo.lock`、`.github/workflows/ci.yml`）：
   - 在 `src/execution/proto.rs` 内聚全部原生执行协议数据结构与状态枚举，控制指令序列化改为 JSON，彻底移除对外部并排仓库 `../proto` 及 `prost`/`tonic` 依赖树的编译耦合。
