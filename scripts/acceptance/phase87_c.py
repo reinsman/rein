@@ -52,7 +52,7 @@ def log(*args):
     for key, value in os.environ.items():
         if value and any(word in key.upper() for word in ("KEY", "TOKEN", "SECRET", "PASSWORD", "PROXY")):
             message = message.replace(value, "[redacted]")
-    print(message.replace(ROOT, "<isolated>"), flush=True)
+    print(message.replace(ROOT, "<isolated>").replace(str(Path.home()), "~"), flush=True)
 
 
 def api(method: str, path: str, body=None, timeout=180):
