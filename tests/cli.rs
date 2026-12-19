@@ -5485,6 +5485,21 @@ fn acp_capacity_queue_orders_cancels_evicts_idle_and_probes_independently() {
     h.wait(&r1, &["running"]);
     h.wait(&r2, &["running"]);
 
+    // The Run state changes before the ACP process has necessarily initialized.
+    // Observe both real protocol handshakes before counting the coalesced probe.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let active = [&r1, &r2].iter().all(|run| {
+            let sid = run["session_id"].as_str().unwrap();
+            let state = h.api("GET", &format!("/api/sessions/{sid}/state"), Value::Null);
+            state["live_worker"]["protocol_version"] == 1 && state["live_worker"]["active"] == true
+        });
+        if active { break; }
+        assert!(Instant::now() < deadline, "both busy ACP sessions must initialize before the probe");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read_to_string(&trace).unwrap().lines().filter(|line| line.contains("\"method\":\"initialize\"")).count(), 2);
+
     // While session pool is 100% full (2/2), two concurrent identical probes MUST still succeed AND coalesce into 1 process!
     let home = h.0.path().to_path_buf();
     let (p1, p2) = std::thread::scope(|s| {

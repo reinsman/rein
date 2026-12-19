@@ -117,11 +117,11 @@ fn trace(method: &str, details: serde_json::Value) {
             .create(true)
             .open(path)
     {
-        let _ = writeln!(
-            file,
-            "{}",
-            serde_json::json!({"pid":std::process::id(),"method":method,"details":details})
-        );
+        // The trace may be shared by several Agent processes. Serialize the whole
+        // record before appending so concurrent writes cannot split JSON fields.
+        let mut record = serde_json::json!({"pid":std::process::id(),"method":method,"details":details}).to_string();
+        record.push('\n');
+        let _ = file.write_all(record.as_bytes());
     }
 }
 
