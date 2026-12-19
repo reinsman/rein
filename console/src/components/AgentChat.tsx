@@ -1060,6 +1060,11 @@ export function AgentChat({
         {useBackendInbox && (
           <SessionInboxPanel
             pendingMessages={inbox.pendingMessages}
+            notifications={inbox.notifications}
+            sessionState={inbox.sessionState}
+            stopping={inbox.stopping}
+            onStopBackground={inbox.stopBackground}
+            onReadNotification={inbox.readNotification}
             paused={inbox.paused}
             pauseReason={inbox.pauseReason}
             busyId={inbox.busyId}

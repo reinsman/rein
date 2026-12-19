@@ -298,7 +298,7 @@ export function AgentSettings({
                         />
                       </ButtonBase>
                     </Row>
-                    <AgentQuotaPanel agentName={agent.id} />
+                    <AgentQuotaPanel key={agent.id} agentName={agent.id} />
                     <Row
                       label="删除 Agent"
                       description="仅移除配置，保留历史对话记录；执行中或担任主 Agent 时需先解除。"
@@ -347,7 +347,7 @@ export function AgentSettings({
                 <Row label="默认模式" description="使用 ACP 协商的模式 ID。">{input('mode', '模式')}</Row>
                 {!creating && agent && <Row label="能力发现" description="探测当前已保存的 ACP 启动配置。"><Button onClick={async () => { try { const result = await acpConfig.probe(agent.id); setProbe(result.config_options.map((o) => `${o.name}: ${o.currentValue}`).join(' · ') || '未提供配置选项') } catch (error) { setError(String(error)) } }}>探测能力</Button></Row>}
                 {probe && <Alert severity="info">{probe}</Alert>}
-                {!creating && agent && <AgentQuotaPanel agentName={agent.id} />}
+                {!creating && agent && <AgentQuotaPanel key={agent.id} agentName={agent.id} />}
               </>
             )}
             {category === 3 && (

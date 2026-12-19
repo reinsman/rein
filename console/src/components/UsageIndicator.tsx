@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Divider, Popover, Stack, Typography } from '@mui/material'
 import {
   localService,
@@ -23,7 +23,7 @@ function formatCostMap(map: Record<string, number>): string {
 function quotaStatusText(status: string): string {
   switch (status) {
     case 'ok':
-      return '正常'
+      return '已上报'
     case 'exhausted':
       return '额度已耗尽'
     case 'unsupported':
@@ -43,19 +43,23 @@ export function AgentQuotaPanel({ agentName }: { agentName: string }) {
   const [quota, setQuota] = useState<AgentQuotaSnapshot | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
+  const requestVersion = useRef(0)
 
   useEffect(() => {
     const controller = new AbortController()
     let cancelled = false
+    const version = ++requestVersion.current
     void localService
       .agentQuota(agentName, controller.signal)
       .then((res) => {
-        if (!cancelled) {
+        if (!cancelled && requestVersion.current === version) {
           setQuota(res)
           setError('')
         }
       })
-      .catch(() => {})
+      .catch((err: unknown) => {
+        if (!cancelled && requestVersion.current === version) setError(err instanceof Error ? err.message : '读取额度失败')
+      })
     return () => {
       cancelled = true
       controller.abort()
@@ -63,11 +67,12 @@ export function AgentQuotaPanel({ agentName }: { agentName: string }) {
   }, [agentName])
 
   async function refresh() {
+    const version = ++requestVersion.current
     setRefreshing(true)
     setError('')
     try {
       const next = await localService.refreshAgentQuota(agentName)
-      setQuota(next)
+      if (requestVersion.current === version) setQuota(next)
     } catch (err) {
       setError(err instanceof Error ? err.message : '刷新额度失败')
     } finally {

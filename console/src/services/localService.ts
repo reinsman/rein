@@ -550,6 +550,12 @@ export const localService = {
       { method: 'POST', body: JSON.stringify({ action }) },
     )
   },
+  readInbox(sessionId: string, messageId: string) {
+    return request<{ message: InboxMessageRecord }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/inbox/${encodeURIComponent(messageId)}/read`,
+      { method: 'POST' },
+    )
+  },
   resumeInbox(sessionId: string) {
     return request<SessionRuntimeState>(
       `/api/sessions/${encodeURIComponent(sessionId)}/inbox/resume`,
