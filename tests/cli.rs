@@ -5757,6 +5757,8 @@ fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_neve
 
     // 4. Autonomous turn after Idle records origin='autonomous' with empty prompt and NO fabricated user message
     let auto_run = h.start("agent-v2", "autonomous-after-idle", None);
+    assert_eq!(auto_run["state"], "queued", "anomalous background retains the directory lock");
+    h.ok(&["session", "stop", sid_v2, "--json"]);
     let auto_done = h.wait(&auto_run, &["completed", "failed"]);
     assert_eq!(auto_done["run"]["state"], "completed", "{auto_done}");
     let auto_sid = auto_run["session_id"].as_str().unwrap();
