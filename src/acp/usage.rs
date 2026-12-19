@@ -132,20 +132,21 @@ pub async fn get_agent_quota(
     };
     Ok(json!({
         "agent_id": agent_id,
-        "auth_scope": saved_scope,
+        "auth_scope": current_auth_scope,
         "status": if stale { "stale" } else { status.as_str() },
         "pools": pools,
-        "last_error": row.get::<Option<String>, _>("last_error"),
+        "last_error": if stale { None } else { row.get::<Option<String>, _>("last_error") },
         "updated_at": row.get::<String, _>("updated_at"),
         "stale": stale,
     }))
 }
 
-pub async fn quota_reset_hint(pool: &SqlitePool, agent_id: &str) -> Option<String> {
+pub async fn quota_reset_hint(pool: &SqlitePool, agent_id: &str, auth_scope: &str) -> Option<String> {
     let raw: String = sqlx::query_scalar(
-        "SELECT pools_json FROM acp_agent_quota WHERE agent_id=? AND pools_json IS NOT NULL",
+        "SELECT pools_json FROM acp_agent_quota WHERE agent_id=? AND auth_scope=? AND pools_json IS NOT NULL",
     )
     .bind(agent_id)
+    .bind(auth_scope)
     .fetch_optional(pool)
     .await
     .ok()
@@ -194,13 +195,12 @@ pub async fn record_context_usage(
                 (Some(prev_a), Some(prev_c)) if prev_c == currency && amount >= prev_a => {
                     Some((amount - prev_a, currency.to_owned()))
                 }
-                (None, None) => Some((amount, currency.to_owned())),
                 // Cumulative value reset (amount < prev_a) or currency changed: do NOT extrapolate!
                 _ => None,
             };
             (Some(amount), Some(currency.to_owned()), delta)
         }
-        _ => (prev_amount, prev_currency, None),
+        _ => (prev_amount, prev_currency.clone(), None),
     };
 
     sqlx::query(
@@ -214,9 +214,22 @@ pub async fn record_context_usage(
     .execute(&mut *tx)
     .await?;
 
-    if let (Some(tid), Some((delta, currency))) = (active_turn_id, derived_delta) {
+    let attribution_lost = cost.is_some_and(|(amount, currency)| {
+        amount.is_finite() && amount >= 0.0 && !currency.is_empty()
+            && match (prev_amount, prev_currency.as_deref()) {
+                (Some(previous), Some(previous_currency)) => amount < previous || currency != previous_currency,
+                _ => amount != 0.0,
+            }
+    });
+    if let Some(tid) = active_turn_id.filter(|_| attribution_lost) {
+        sqlx::query("INSERT INTO acp_turn_usage(turn_id,session_id,cost_source) VALUES(?,?,'unattributed') ON CONFLICT(turn_id) DO UPDATE SET cost_delta=NULL,cost_currency=NULL,cost_source='unattributed'")
+            .bind(tid)
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await?;
+    } else if let (Some(tid), Some((delta, currency))) = (active_turn_id, derived_delta) {
         sqlx::query(
-            "INSERT INTO acp_turn_usage(turn_id,session_id,cost_delta,cost_currency,cost_source) VALUES(?,?,?,?,'session_delta') ON CONFLICT(turn_id) DO UPDATE SET cost_delta=COALESCE(acp_turn_usage.cost_delta,0.0)+excluded.cost_delta,cost_currency=CASE WHEN acp_turn_usage.cost_currency IS NULL OR acp_turn_usage.cost_currency=excluded.cost_currency THEN excluded.cost_currency ELSE acp_turn_usage.cost_currency END,cost_source=COALESCE(acp_turn_usage.cost_source,'session_delta')",
+            "INSERT INTO acp_turn_usage(turn_id,session_id,cost_delta,cost_currency,cost_source) VALUES(?,?,?,?,'session_delta') ON CONFLICT(turn_id) DO UPDATE SET cost_delta=COALESCE(acp_turn_usage.cost_delta,0.0)+excluded.cost_delta,cost_currency=CASE WHEN acp_turn_usage.cost_currency IS NULL OR acp_turn_usage.cost_currency=excluded.cost_currency THEN excluded.cost_currency ELSE acp_turn_usage.cost_currency END,cost_source=COALESCE(acp_turn_usage.cost_source,'session_delta') WHERE acp_turn_usage.cost_source IS NOT 'unattributed'",
         )
         .bind(tid)
         .bind(session_id)
@@ -452,6 +465,28 @@ mod tests {
     use crate::store::LocalStore;
 
     #[tokio::test]
+    async fn cumulative_cost_requires_baseline_and_never_mixes_currencies_within_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path().join("cost.sqlite")).await.unwrap();
+        let pool = &store.pool;
+        record_context_usage(pool, "s", None, None, Some((10.0, "USD")), Some("t1")).await.unwrap();
+        record_context_usage(pool, "s", None, None, Some((11.0, "USD")), Some("t1")).await.unwrap();
+        let usage = session_usage(pool, "s").await.unwrap();
+        assert_eq!(usage["session_cost"]["amount"], 11.0);
+        assert_eq!(usage["turns"][0]["cost_delta"], Value::Null);
+        record_context_usage(pool, "s", None, None, Some((12.0, "USD")), Some("t2")).await.unwrap();
+        record_context_usage(pool, "s", None, None, Some((2.0, "EUR")), Some("t2")).await.unwrap();
+        record_context_usage(pool, "s", None, None, Some((3.0, "EUR")), Some("t2")).await.unwrap();
+        let usage = session_usage(pool, "s").await.unwrap();
+        assert_eq!(usage["session_cost"]["currency"], "EUR");
+        assert_eq!(usage["session_cost"]["amount"], 3.0);
+        assert_eq!(usage["cost_by_currency"], json!({}));
+        assert!(usage["turns"].as_array().unwrap().iter().all(|turn| turn["cost_delta"].is_null()));
+        record_context_usage(pool, "s", None, None, Some((4.0, "EUR")), Some("t3")).await.unwrap();
+        assert_eq!(session_usage(pool, "s").await.unwrap()["cost_by_currency"], json!({"EUR": 1.0}));
+    }
+
+    #[tokio::test]
     async fn quota_status_preserves_independent_pools_and_meter_cycles() {
         let dir = tempfile::tempdir().unwrap();
         let store = LocalStore::open(dir.path().join("quota.sqlite"))
@@ -492,7 +527,7 @@ mod tests {
             let actual = get_agent_quota(pool, "agent", "scope").await.unwrap();
             assert_eq!(actual["status"], expected, "pools: {pools:?}");
             assert_eq!(actual["pools"], json!(pools));
-            let reset = quota_reset_hint(pool, "agent").await;
+            let reset = quota_reset_hint(pool, "agent", "scope").await;
             if pools.iter().any(|p| p["poolId"] == "main") {
                 assert_eq!(reset.as_deref(), Some("2026-12-20T00:00:00Z"));
             } else {
@@ -544,7 +579,7 @@ mod tests {
         assert_eq!(q_zero["status"], "ok");
         assert_eq!(q_zero["pools"][0]["meters"][0]["used"], 0);
         assert_eq!(
-            quota_reset_hint(pool, "a1").await.as_deref(),
+            quota_reset_hint(pool, "a1", "scope-1").await.as_deref(),
             Some("2026-12-20T00:00:00Z")
         );
 
@@ -552,6 +587,7 @@ mod tests {
         let q_other_scope = get_agent_quota(pool, "a1", "scope-2").await.unwrap();
         assert_eq!(q_other_scope["stale"], true);
         assert_eq!(q_other_scope["pools"].as_array().unwrap().len(), 0);
+        assert_eq!(quota_reset_hint(pool, "a1", "scope-2").await, None);
 
         // Refresh failure preserves previous pools on same scope with query_failed
         save_quota_snapshot(pool, "a1", "scope-1", true, Err("timeout".into()))
@@ -617,6 +653,8 @@ mod tests {
         .unwrap();
 
         // 3. Context occupancy (never summed into turn tokens) + cumulative cost delta + reset + multi-currency
+        record_context_usage(pool, "s1", None, None, Some((0.0, "USD")), None).await.unwrap();
+        record_context_usage(pool, "s2", None, None, Some((0.0, "EUR")), None).await.unwrap();
         record_context_usage(
             pool,
             "s1",

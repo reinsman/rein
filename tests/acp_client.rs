@@ -37,6 +37,42 @@ fn request(prompt: &str) -> RunRequest {
 }
 
 #[tokio::test]
+async fn cancelled_probe_caller_does_not_abandon_coalesced_probe() {
+    use rein::acp::pool::{ProbeKey, ProbePool};
+    let dir = tempfile::tempdir().unwrap();
+    let trace = dir.path().join("trace.jsonl");
+    let mut agent = launch(dir.path().into());
+    agent.env.insert("REIN_FAKE_TRACE".into(), trace.as_os_str().to_owned());
+    agent.env.insert("REIN_FAKE_PROBE_DELAY_MS".into(), "300".into());
+    let pool = ProbePool::new(1);
+    let key = ProbeKey {
+        agent_id: "test".into(),
+        cwd: dir.path().into(),
+        config_fingerprint: "config".into(),
+        auth_scope: "scope".into(),
+    };
+    let leader = tokio::spawn({
+        let pool = pool.clone();
+        let key = key.clone();
+        let agent = agent.clone();
+        async move { pool.probe(key, agent).await }
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !trace.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    leader.abort();
+    assert!(matches!(leader.await, Err(error) if error.is_cancelled()));
+    let result = pool.probe(key.clone(), agent.clone()).await.unwrap();
+    assert_eq!(result.initialized.protocol_version, 1);
+    assert_eq!(std::fs::read_to_string(&trace).unwrap().matches("initialize").count(), 1);
+    // A completed coalesced request must also leave the key reusable.
+    pool.probe(key, agent).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&trace).unwrap().matches("initialize").count(), 2);
+}
+
+#[tokio::test]
 async fn receives_stream_and_dynamic_configuration() {
     let directory = tempfile::tempdir().unwrap();
     let (sender, mut receiver) = mpsc::channel(32);
@@ -137,7 +173,7 @@ async fn dual_version_prefers_v2_falls_back_to_v1_reuses_connection_and_handles_
     let mut text = String::new();
     while let Some(ev) = rx.recv().await {
         match ev {
-            Event::PromptAccepted { message_id } => {
+            Event::PromptAccepted { message_id, .. } => {
                 assert!(message_id.starts_with("v2-msg-"));
                 saw_accepted = true;
             }
@@ -294,7 +330,7 @@ async fn v2_lifecycle_out_of_order_mid_turn_steer_requires_action_unknown_permis
     let mut steer_sent = false;
     while let Some(ev) = rx.recv().await {
         match ev {
-            Event::PromptAccepted { message_id } => {
+            Event::PromptAccepted { message_id, .. } => {
                 accepted_ids.push(message_id);
                 if !steer_sent {
                     steer_sent = true;
@@ -403,6 +439,39 @@ async fn v2_lifecycle_out_of_order_mid_turn_steer_requires_action_unknown_permis
     }
     let cancelled_res = cancel_task.await.unwrap().unwrap();
     assert_eq!(cancelled_res.stop_reason, StopReason::Cancelled);
+    pool.shutdown().await;
+}
+
+#[tokio::test]
+async fn steer_after_idle_before_prompt_ack_is_rejected_without_leaking_to_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = launch(dir.path().into());
+    agent.env.insert("REIN_FAKE_ACP_VERSION".into(), "2".into());
+    let trace = dir.path().join("trace.jsonl");
+    agent.env.insert("REIN_FAKE_TRACE".into(), trace.as_os_str().to_owned());
+    let pool = rein::acp::pool::SessionPool::new(1);
+    let (tx, mut rx) = mpsc::channel(32);
+    let first = tokio::spawn({
+        let pool = pool.clone();
+        let agent = agent.clone();
+        async move { pool.run("agent:session", "scope", agent, request("out-of-order"), tx, CancellationToken::new(), Duration::from_secs(30)).await }
+    });
+    let mut session = None;
+    while let Some(event) = rx.recv().await {
+        match event {
+            Event::Session(id) => session = Some(id),
+            Event::StateUpdate { foreground: rein::acp::protocol::ForegroundState::Idle, .. } => break,
+            _ => {}
+        }
+    }
+    let steer = tokio::time::timeout(Duration::from_secs(2), pool.steer("agent:session", vec![ContentBlock::Text(TextContent::new("must-not-cross-turn"))])).await.unwrap();
+    assert!(steer.is_err());
+    assert_eq!(first.await.unwrap().unwrap().stop_reason, StopReason::EndTurn);
+    let mut next = request("hello");
+    next.session = session;
+    let (tx, _rx) = mpsc::channel(32);
+    assert_eq!(pool.run("agent:session", "scope", agent, next, tx, CancellationToken::new(), Duration::from_secs(30)).await.unwrap().stop_reason, StopReason::EndTurn);
+    assert!(!std::fs::read_to_string(trace).unwrap().contains("must-not-cross-turn"));
     pool.shutdown().await;
 }
 
@@ -568,6 +637,19 @@ async fn v2_background_work_blocks_eviction_handles_anomaly_timeout_stop_and_rep
     .unwrap();
     assert!(!pool.session_status("v2:bg-empty").await.unwrap().background_busy);
     pool.close("v2:bg-empty").await.unwrap();
+
+    // A missing replay boundary fails recovery instead of sending a fresh prompt into replay.
+    let mut missing_boundary = plain_v2.clone();
+    let replay_trace = dir.path().join("missing-replay.trace");
+    missing_boundary.env.insert("REIN_FAKE_TRACE".into(), replay_trace.as_os_str().to_owned());
+    missing_boundary.env.insert("REIN_TEST_V2_REPLAY_FROM_START".into(), "1".into());
+    missing_boundary.env.insert("REIN_FAKE_MISSING_REPLAY_COMPLETE".into(), "1".into());
+    missing_boundary.startup_timeout = Duration::from_millis(500);
+    let mut missing_req = request("must-not-send-during-replay");
+    missing_req.session = Some(agent_client_protocol::v1::schema::SessionId::new("fake-v2-session"));
+    let (tx, _rx) = mpsc::channel(32);
+    assert!(client::run(missing_boundary, missing_req, tx, CancellationToken::new()).await.is_err());
+    assert!(!std::fs::read_to_string(replay_trace).unwrap().contains("session/prompt"));
 
     // 5. v2 session/resume with replayFrom -> gates output on ReplayComplete and does NOT leak replayed chunks
     let mut replay_v2 = plain_v2;

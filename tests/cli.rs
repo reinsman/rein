@@ -1460,6 +1460,11 @@ fn applying_a_spec_revision_preserves_runs_and_reconciles_pending_tasks() {
     ]);
     let applied = h.workflow();
     let applied_tasks = applied["tasks"].as_array().unwrap();
+    assert_ne!(applied["specs"][0]["execution_revision"], revision);
+    let historical_checkpoint: Value = serde_json::from_str(&h.ok(&[
+        "context", "checkpoint", "save", "--run", run_id, "--completed", "Historical task evidence", "--json",
+    ])).unwrap();
+    assert_eq!(historical_checkpoint["checkpoint"]["spec_revision"], revision);
     assert_eq!(applied_tasks[0]["id"], first);
     assert_eq!(applied_tasks[0]["status"], "running");
     assert_eq!(applied_tasks[0]["superseded"], true);
@@ -5416,6 +5421,29 @@ fn acp_directory_lock_matrix_for_writable_review_spec_readonly_cross_project_and
 }
 
 #[test]
+fn acp_background_occupies_capacity_until_explicit_stop_then_queued_run_starts() {
+    let h = Harness::new();
+    std::fs::write(h.0.path().join("config.toml"), "[runtime]\nmax_processes = 1\n").unwrap();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "background");
+    h.add_acp("fixture", "queued");
+    let path = h.0.path().join("agents/background.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["env"]["REIN_FAKE_ACP_VERSION"] = json!("2");
+    config["env"]["REIN_BACKGROUND_TIMEOUT_MS"] = json!("10000");
+    std::fs::write(&path, config.to_string()).unwrap();
+    let first = h.start("background", "bg-active", None);
+    assert_eq!(h.wait(&first, &["completed", "failed"])["run"]["state"], "completed");
+    let session = first["session_id"].as_str().unwrap();
+    let state = h.api("GET", &format!("/api/sessions/{session}/state"), Value::Null);
+    assert_eq!(state["background_state"], "active");
+    let next = h.start("queued", "hello", None);
+    assert_eq!(next["state"], "queued");
+    h.ok(&["session", "stop", session, "--json"]);
+    assert_eq!(h.wait(&next, &["completed", "failed"])["run"]["state"], "completed");
+}
+
+#[test]
 fn acp_capacity_queue_orders_cancels_evicts_idle_and_probes_independently() {
     let h = Harness::new();
     // Invalid config.toml must be rejected on daemon start
@@ -5944,10 +5972,16 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
     .unwrap();
     let q3_id = q3["message"]["id"].as_str().unwrap();
 
+    h.ok(&["session", "config", "reset", sid1, "--json"]);
+    let queued_default = h.api("POST", &format!("/api/sessions/{sid1}/inbox"), json!({"delivery_mode":"queue","body":"queued with default model"}));
+    let default_id = queued_default["message"]["id"].as_str().unwrap();
+    assert!(queued_default["message"]["config_snapshot"]["model"].is_null());
+    h.api("PUT", &format!("/api/sessions/{sid1}/config"), json!({"config":{"model":"small"}}));
+
     // Explicit Stop: cancels active run, pauses auto-dispatch, preserves q1 & q3 as queued!
     let stopped: Value = serde_json::from_str(&h.ok(&["session", "stop", sid1, "--json"])).unwrap();
     assert_eq!(stopped["auto_dispatch_paused"], true, "{stopped}");
-    assert_eq!(stopped["preserved_queued"], 2, "{stopped}");
+    assert_eq!(stopped["preserved_queued"], 3, "{stopped}");
     h.wait(&run1, &["cancelled", "completed", "failed"]);
     std::thread::sleep(Duration::from_millis(200));
     let inbox_after_stop: Value =
@@ -5963,7 +5997,7 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
             .iter()
             .filter(|m| m["state"] == "queued")
             .count(),
-        2,
+        3,
         "Stop must preserve queued messages without auto-sending: {inbox_after_stop}"
     );
 
@@ -5975,7 +6009,8 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
         let msgs = list["messages"].as_array().unwrap();
         let m1_done = msgs.iter().any(|m| m["id"] == q1_id && m["state"] == "delivered");
         let m3_done = msgs.iter().any(|m| m["id"] == q3_id && m["state"] == "delivered");
-        if m1_done && m3_done {
+        let default_done = msgs.iter().any(|m| m["id"] == default_id && m["state"] == "delivered");
+        if m1_done && m3_done && default_done {
             break;
         }
         assert!(Instant::now() < deadline, "queued messages did not drain after resume: {list}");
@@ -5996,6 +6031,9 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
         q1_run["run"]["effective_config"][0]["currentValue"], "small",
         "queued message must honor saved config_snapshot: {q1_run}"
     );
+
+    let default_run = runs.iter().find(|r| r["prompt"] == "queued with default model").unwrap();
+    assert_eq!(default_run["run"]["effective_config"][0]["currentValue"], "large", "an omitted queued override must not acquire a later desired config");
 
     // 2. v2 Steer: live mid-turn prompt with NO session/cancel, rejects conflicting config, never steals Queue!
     let run2 = h.start("v2-inbox", "steer-window", None);
@@ -6066,6 +6104,16 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
         assert!(Instant::now() < deadline, "v2 queued message did not deliver after Steer turn: {list}");
         std::thread::sleep(Duration::from_millis(80));
     }
+
+    let v2_inbox = h.api("GET", &format!("/api/sessions/{sid2}/inbox"), Value::Null);
+    let queue_message = v2_inbox["messages"].as_array().unwrap().iter().find(|message| message["id"] == v2_q_id).unwrap();
+    assert!(queue_message["protocol_message_id"].as_str().is_some_and(|mid| mid.starts_with("v2-msg-")));
+    let deliveries: Vec<_> = v2_inbox["deliveries"].as_array().unwrap().iter().filter(|delivery| delivery["message_id"] == v2_q_id).collect();
+    assert_eq!(deliveries.len(), 1, "each queued attempt has exactly one linked delivery");
+    assert_eq!(deliveries[0]["state"], "acked");
+    assert_eq!(deliveries[0]["protocol_message_id"], queue_message["protocol_message_id"]);
+    assert_eq!(deliveries[0]["turn_id"], queue_message["turn_id"]);
+    assert!(deliveries[0]["run_id"].is_string());
 
     // 3. Restart recovery: in-flight `delivering` message becomes `uncertain` (never blindly resent!)
     let db_path = h.0.path().join("reind.sqlite");
@@ -6240,6 +6288,15 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
     });
     assert_ne!(cross_status, 200, "cross-requirement A2A inbox delivery must be denied");
 
+    // Supplying an in-scope task_id cannot grant access to a foreign target session.
+    let forged_task_status = rt.block_on(async {
+        client.post(format!("{base}/api/sessions/{foreign_sid}/inbox"))
+            .header("Authorization", format!("Bearer {bearer}"))
+            .json(&json!({"delivery_mode":"notify","body":"forged target task","task_id":live_tid}))
+            .send().await.unwrap().status().as_u16()
+    });
+    assert_ne!(forged_task_status, 200, "caller-supplied task_id must not authorize a foreign session");
+
     // Spoofed sender_id MUST be rejected!
     let spoof_status = rt.block_on(async {
         client
@@ -6262,6 +6319,43 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
             .iter()
             .any(|t| t["id"] == live_tid && t["status"] == "done")
     });
+}
+
+#[test]
+fn acp_final_receipt_preserves_queue_when_handoff_materialization_temporarily_fails() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("fixture", "worker");
+    let work = h.0.path().join("worker");
+    h.api("POST", "/api/agents/roles", json!({"main_agent":"worker","coding_agents":["worker"],"automatic":false}));
+    let project = Uuid::new_v4();
+    h.api("POST", "/api/projects", json!({"project":{"id":project,"name":"Receipt Project","directories":[work]}}));
+    let requirement = h.requirement(project, "Receipt Recovery");
+    std::fs::write(work.join("hold-task"), "1").unwrap();
+    let task = h.api("POST", "/api/tasks", json!({"requirement_id":requirement,"title":"Receipt","description":"no-receipt-task","role":"coding"}))["task"].clone();
+    let tid = task["id"].as_str().unwrap();
+    h.api("POST", &format!("/api/tasks/{tid}/action"), json!({"action":"start"}));
+    let workflow = h.wait_workflow(|s| s["tasks"][0]["run_id"].is_string());
+    let rid = workflow["tasks"][0]["run_id"].as_str().unwrap();
+    let run = h.api("GET", &format!("/api/runs/{rid}"), Value::Null)["run"].clone();
+    let sid = run["session_id"].as_str().unwrap();
+    let queued = h.api("POST", &format!("/api/sessions/{sid}/inbox"), json!({"delivery_mode":"queue","body":"must stay queued"}));
+    let handoff_path = h.0.path().join("tasks").join(task["directory"].as_str().unwrap()).join(format!("task-{tid}-a1-coding-handoff.md"));
+    std::fs::create_dir(&handoff_path).unwrap();
+    // Simulate a durable receipt whose artifact is temporarily blocked by a filesystem error.
+    h.sql(&format!("INSERT INTO acp_task_reports(run_id,task_id,result,handoff_body) VALUES('{rid}','{tid}','{{\"outcome\":\"passed\",\"summary\":\"done\",\"evidence\":\"verified\",\"responsible_task_id\":null}}','Receipt handoff')"));
+    std::fs::remove_file(work.join("hold-task")).unwrap();
+    h.wait(&run, &["completed", "failed"]);
+    let pending = h.wait_workflow(|s| s["tasks"][0]["error"].as_str().is_some_and(|error| error.contains("handoff materialization failed")));
+    assert_eq!(pending["tasks"][0]["run_id"], rid);
+    let inbox = h.api("GET", &format!("/api/sessions/{sid}/inbox"), Value::Null);
+    assert_eq!(inbox["messages"][0]["id"], queued["message"]["id"]);
+    assert_eq!(inbox["messages"][0]["state"], "queued");
+    assert_ne!(h.http("POST", &format!("/api/sessions/{sid}/inbox"), json!({"delivery_mode":"queue","body":"late"})).0, 200);
+    std::fs::remove_dir(&handoff_path).unwrap();
+    let settled = h.wait_workflow(|s| s["tasks"][0]["status"] == "done");
+    assert_eq!(settled["tasks"][0]["result"]["outcome"], "passed");
+    assert_eq!(std::fs::read_to_string(handoff_path).unwrap(), "Receipt handoff");
 }
 
 #[test]
@@ -6779,6 +6873,18 @@ fn acp_quota_context_turn_usage_cost_dedup_fork_exhausted_and_cli() {
         serde_json::from_str(&h.ok(&["agent", "quota", "q-zero", "--refresh", "--json"])).unwrap();
     assert_eq!(qz["status"], "ok", "{qz}");
     assert_eq!(qz["pools"][0]["meters"][0]["used"], 0.0);
+
+    // Changing a credential value while retaining its key invalidates the previous account snapshot.
+    let zero_agent_path = h.0.path().join("agents/q-zero.json");
+    let mut zero_agent: Value = serde_json::from_slice(&std::fs::read(&zero_agent_path).unwrap()).unwrap();
+    zero_agent["env"]["REIN_FAKE_QUOTA"] = json!("multi");
+    std::fs::write(&zero_agent_path, zero_agent.to_string()).unwrap();
+    let rotated = h.api("GET", "/api/agents/q-zero/quota", Value::Null);
+    assert_eq!(rotated["status"], "stale");
+    assert_eq!(rotated["pools"], json!([]));
+    let refreshed = h.api("POST", "/api/agents/q-zero/quota/refresh", json!({}));
+    assert_eq!(refreshed["status"], "ok");
+    assert_eq!(refreshed["pools"].as_array().unwrap().len(), 2);
 
     make_agent("q-fail", json!({"REIN_FAKE_ACP_VERSION": "2", "REIN_FAKE_QUOTA": "fail"}));
     let qf: Value =

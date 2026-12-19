@@ -1933,6 +1933,7 @@ mod deletion_tests {
                 acp_session_id: None,
                 requested_config: serde_json::Value::Null,
                 effective_config: serde_json::Value::Null,
+                spec_revision: None,
                 workspace_baseline: serde_json::Value::Null,
                 fork: false,
                 working_directory: None,

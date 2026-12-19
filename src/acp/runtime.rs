@@ -555,10 +555,11 @@ impl AcpRuntime {
                             .await?
                     }
                     Event::Recovery(method) => stream.send(Payload::Recovery(method)).await?,
-                    Event::PromptAccepted { message_id } => {
+                    Event::PromptAccepted { message_id, steer } => {
                         stream
                             .send(Payload::PromptAccepted(json!({
                                 "message_id": message_id,
+                                "steer": steer,
                                 "turn_id": stream.turn_id,
                             })))
                             .await?

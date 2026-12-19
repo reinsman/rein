@@ -145,6 +145,7 @@ async fn main() -> Result<()> {
     let cancelled = Arc::new(AtomicBool::new(false));
     let cancellation = cancelled.clone();
     let response_number = Arc::new(AtomicUsize::new(0));
+    let usage_number = Arc::new(AtomicUsize::new(0));
     let supports_restore = std::env::var_os("REIN_FAKE_NO_RESTORE").is_none();
     let missing_session = std::env::var_os("REIN_FAKE_MISSING_SESSION").is_some();
     let load_only = std::env::var_os("REIN_FAKE_LOAD_ONLY").is_some();
@@ -344,6 +345,7 @@ async fn main() -> Result<()> {
                 let cancelled = cancelled.clone();
                 let changed = changed.clone();
                 let response_number = response_number.clone();
+                let usage_number = usage_number.clone();
                 connection.clone().spawn(async move {
                     trace("session/prompt",serde_json::json!({"session_id":request.session_id,"prompt":request.prompt}));
                     let prompt = request
@@ -824,6 +826,14 @@ async fn main() -> Result<()> {
                     }
                     if let Ok(usage_mode) = std::env::var("REIN_FAKE_USAGE_MODE") {
                         let mut upd = UsageUpdate::new(2048, 64000);
+                        let first = usage_number.fetch_add(1, Ordering::Relaxed) == 0;
+                        if first && matches!(usage_mode.as_str(), "cost_usd" | "cost_eur") {
+                            let currency = if usage_mode == "cost_usd" { "USD" } else { "EUR" };
+                            connection.send_notification(SessionNotification::new(
+                                request.session_id.clone(),
+                                SessionUpdate::UsageUpdate(UsageUpdate::new(0, 64000).cost(Cost::new(0.0, currency))),
+                            ))?;
+                        }
                         match usage_mode.as_str() {
                             "cost_usd" => upd = upd.cost(Cost::new(0.04, "USD")),
                             "cost_eur" => upd = upd.cost(Cost::new(0.03, "EUR")),

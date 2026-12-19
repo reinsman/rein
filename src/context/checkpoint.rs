@@ -136,7 +136,7 @@ pub(crate) async fn execute(
                 if scope.0.is_none() {
                     scope.0 = Some(spec.project_id);
                 }
-                spec.execution_revision.or(spec.document_revision)
+                record.run.spec_revision.clone()
             } else {
                 None
             };

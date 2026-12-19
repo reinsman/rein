@@ -282,10 +282,12 @@ pub async fn run_v2() -> Result<()> {
                             IdleStateUpdate::new().stop_reason(StopReason::EndTurn),
                         )),
                     ))?;
-                    connection.send_notification(UpdateSessionNotification::new(
-                        request.session_id.clone(),
-                        SessionUpdate::ReplayComplete(ReplayComplete::new()),
-                    ))?;
+                    if std::env::var_os("REIN_FAKE_MISSING_REPLAY_COMPLETE").is_none() {
+                        connection.send_notification(UpdateSessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::ReplayComplete(ReplayComplete::new()),
+                        ))?;
+                    }
                 }
                 responder.respond(
                     ResumeSessionResponse::new().config_options(resumed.lock().unwrap().options()),
@@ -480,6 +482,13 @@ pub async fn run_v2() -> Result<()> {
                         let used = 4096u64;
                         let size = 128000u64;
                         let mut upd = UsageUpdate::new().used(used).size(size);
+                        if seq == 1 && matches!(usage_mode.as_str(), "cost_usd" | "cost_eur" | "cost_reset") {
+                            let currency = if usage_mode == "cost_eur" { "EUR" } else { "USD" };
+                            connection.send_notification(UpdateSessionNotification::new(
+                                sid.clone(),
+                                SessionUpdate::UsageUpdate(UsageUpdate::new().used(0).size(size).cost(Cost::new(0.0, currency))),
+                            ))?;
+                        }
                         match usage_mode.as_str() {
                             "cost_usd" => {
                                 let seq_f = seq as f64 * 0.05;

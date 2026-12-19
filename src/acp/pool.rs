@@ -109,21 +109,20 @@ impl ProbePool {
         };
         if let Some(tx) = leader {
             launch.startup_timeout = launch.startup_timeout.min(Duration::from_secs(30));
-            let permit = self
-                .semaphore
-                .clone()
-                .acquire_owned()
+            let pool = self.clone();
+            // HTTP request cancellation must not abandon the coalesced entry or release
+            // process capacity before the probe finishes terminating its child.
+            tokio::spawn(async move {
+                let result = async {
+                    let _permit = pool.semaphore.acquire().await.context("probe pool closed")?;
+                    client::probe(launch).await.map(ProbeOutcome::from)
+                }
                 .await
-                .context("probe pool closed")?;
-            let result = client::probe(launch).await.map(ProbeOutcome::from);
-            drop(permit);
-            self.in_flight.lock().await.remove(&key);
-            let mapped = match &result {
-                Ok(outcome) => Ok(outcome.clone()),
-                Err(error) => Err(format!("{error:#}")),
-            };
-            let _ = tx.send(Some(mapped));
-            return result;
+                .map_err(|error| format!("{error:#}"));
+                let mut map = pool.in_flight.lock().await;
+                let _ = tx.send(Some(result));
+                map.remove(&key);
+            });
         }
         loop {
             if let Some(outcome) = rx.borrow().clone() {
@@ -137,6 +136,7 @@ impl ProbePool {
 }
 
 struct Job {
+    generation: u64,
     request: RunRequest,
     events: mpsc::Sender<Event>,
     cancel: CancellationToken,
@@ -153,6 +153,7 @@ pub struct LiveSessionStatus {
 }
 
 struct Worker {
+    generation: u64,
     signature: [u8; 32],
     jobs: mpsc::Sender<Job>,
     steer: mpsc::Sender<SteerRequest>,
@@ -213,6 +214,7 @@ pub struct SessionPool {
     workers: Arc<Mutex<HashMap<String, Worker>>>,
     max_processes: usize,
     observer: Option<mpsc::UnboundedSender<BackgroundSessionEvent>>,
+    execution: Option<crate::execution::ExecutionManager>,
 }
 
 impl Default for SessionPool {
@@ -282,6 +284,7 @@ impl SessionPool {
             workers: Arc::new(Mutex::new(HashMap::new())),
             max_processes: max_processes.max(1),
             observer: None,
+            execution: None,
         }
     }
 
@@ -293,7 +296,13 @@ impl SessionPool {
             workers: Arc::new(Mutex::new(HashMap::new())),
             max_processes: max_processes.max(1),
             observer: Some(observer),
+            execution: None,
         }
+    }
+
+    pub(crate) fn attach_execution(mut self, execution: crate::execution::ExecutionManager) -> Self {
+        self.execution = Some(execution);
+        self
     }
 
     pub fn max_processes(&self) -> usize {
@@ -334,7 +343,7 @@ impl SessionPool {
     /// Send a mid-turn Steer prompt directly on a verified active ACP v2 session.
     /// Never cancels or simulates Steer on v1 connections.
     pub async fn steer(&self, session_key: &str, prompt: Vec<ContentBlock>) -> Result<String> {
-        let steer_tx = {
+        let (steer_tx, generation) = {
             let workers = self.workers.lock().await;
             let worker = workers
                 .get(session_key)
@@ -348,11 +357,12 @@ impl SessionPool {
                 worker.active.load(Ordering::Acquire),
                 "session is not currently running a foreground turn; use Queue instead"
             );
-            worker.steer.clone()
+            (worker.steer.clone(), worker.generation)
         };
         let (reply_tx, reply_rx) = oneshot::channel();
         steer_tx
             .send(SteerRequest {
+                generation,
                 prompt,
                 reply: reply_tx,
             })
@@ -468,11 +478,13 @@ impl SessionPool {
                 last_used.clone(),
                 slot.clone(),
                 self.observer.clone(),
+                self.execution.clone(),
                 idle_ttl,
             ));
             workers.insert(
                 session_key.to_owned(),
                 Worker {
+                    generation: 0,
                     signature,
                     jobs,
                     steer: steer_tx,
@@ -486,13 +498,16 @@ impl SessionPool {
                 },
             );
         }
-        let entry = workers.get(session_key).unwrap();
+        let entry = workers.get_mut(session_key).unwrap();
+        entry.generation = entry.generation.wrapping_add(1);
+        let generation = entry.generation;
         let active = entry.active.clone();
         let (response, receiver) = oneshot::channel();
         entry.active.store(true, Ordering::Release);
         let send = entry
             .jobs
             .send(Job {
+                generation,
                 request,
                 events,
                 cancel,
@@ -523,8 +538,8 @@ impl SessionPool {
     }
 
     pub async fn close(&self, session: &str) -> Result<()> {
-        let removed = self.workers.lock().await.remove(session);
-        if let Some(worker) = removed {
+        let mut workers = self.workers.lock().await;
+        if let Some(worker) = workers.remove(session) {
             worker.shutdown().await?;
         }
         Ok(())
@@ -538,13 +553,10 @@ impl SessionPool {
             .filter(|key| key.starts_with(&prefix))
             .cloned()
             .collect();
-        let tasks: Vec<_> = keys
-            .into_iter()
-            .filter_map(|key| workers.remove(&key))
-            .collect();
-        drop(workers);
-        for worker in tasks {
-            worker.shutdown().await?;
+        for key in keys {
+            if let Some(worker) = workers.remove(&key) {
+                worker.shutdown().await?;
+            }
         }
         Ok(())
     }
@@ -578,6 +590,7 @@ struct V2WorkerClient {
     last_used: Arc<std::sync::Mutex<std::time::Instant>>,
     forced: Arc<AtomicBool>,
     observer: Option<mpsc::UnboundedSender<BackgroundSessionEvent>>,
+    execution: Option<crate::execution::ExecutionManager>,
     ttl: Duration,
 }
 
@@ -597,6 +610,7 @@ impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
             last_used,
             forced,
             observer,
+            execution,
             ttl,
         } = self;
 
@@ -604,6 +618,7 @@ impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
         let notif_shared = shared.clone();
         let notif_bg = bg_busy.clone();
         let notif_observer = observer.clone();
+        let notif_execution = execution.clone();
         let notif_key = session_key.clone();
         let autonomous_turn_id: Arc<std::sync::Mutex<Option<String>>> = Default::default();
         let notif_auto = autonomous_turn_id.clone();
@@ -615,10 +630,13 @@ impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
             .on_receive_notification(
                 async move |notification: v2s::UpdateSessionNotification, _| {
                     let sid_str = notification.session_id.to_string();
+                    if notif_shared.session.lock().unwrap().as_ref().is_some_and(|id| id != &sid_str) {
+                        return Ok(());
+                    }
                     match &notification.update {
                         v2s::SessionUpdate::ReplayComplete(_) => {
                             notif_shared.replaying.store(false, Ordering::Release);
-                            notif_shared.replay_done.notify_waiters();
+                            notif_shared.replay_done.notify_one();
                             let turn = notif_shared.turn.lock().unwrap().clone();
                             if let Some(turn) = turn {
                                 let _ = client::emit(
@@ -652,10 +670,14 @@ impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
                             let bg_snapshot = {
                                 let mut bg = notif_shared.background.lock().unwrap();
                                 bg.apply_v2_snapshot(state_upd.background());
-                                notif_bg.store(bg.blocks_idle_eviction(), Ordering::Release);
+                                notif_bg.store(bg.blocks_idle_eviction() || fg != ForegroundState::Idle, Ordering::Release);
                                 bg.clone()
                             };
-                            notif_shared.background_changed.notify_waiters();
+                            if let Some(execution) = &notif_execution {
+                                execution.update_background(&notif_key, bg_snapshot.blocks_idle_eviction()
+                                    || (fg != ForegroundState::Idle && !notif_shared.turn_active.load(Ordering::Acquire)));
+                            }
+                            notif_shared.background_changed.notify_one();
                             if !notif_shared.replaying.load(Ordering::Acquire) {
                                 let turn = notif_shared.turn.lock().unwrap().clone();
                                 if let Some(turn) =
@@ -904,6 +926,7 @@ impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
                             job.cancel,
                             &shared,
                             &mut st.steer_rx,
+                            job.generation,
                             &shutdown,
                         )
                         .await?;
@@ -929,7 +952,8 @@ impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
                     }
                     let mut bg_deadline: Option<tokio::time::Instant> = None;
                     next = loop {
-                        let blocks = shared.background.lock().unwrap().blocks_idle_eviction();
+                        let blocks = shared.background.lock().unwrap().blocks_idle_eviction()
+                            || *shared.foreground.lock().unwrap() != ForegroundState::Idle;
                         bg_busy.store(blocks, Ordering::Release);
                         if blocks {
                             let deadline = *bg_deadline
@@ -943,6 +967,9 @@ impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
                                     break None;
                                 }
                                 job = st.jobs.recv() => break job,
+                                Some(steer) = st.steer_rx.recv() => {
+                                    let _ = steer.reply.send(Err(anyhow::anyhow!("foreground turn ended before Steer could be sent")));
+                                }
                                 _ = shared.background_changed.notified() => continue,
                                 _ = tokio::time::sleep_until(deadline) => {
                                     if let Some(obs) = &observer {
@@ -959,11 +986,16 @@ impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
                                 }
                             }
                         } else {
+                            bg_deadline = None;
                             if ttl.is_zero() {
                                 break None;
                             }
                             tokio::select! {
                                 _ = shutdown.cancelled() => break None,
+                                Some(steer) = st.steer_rx.recv() => {
+                                    let _ = steer.reply.send(Err(anyhow::anyhow!("foreground turn ended before Steer could be sent")));
+                                }
+                                _ = shared.background_changed.notified() => continue,
                                 job = tokio::time::timeout(ttl, st.jobs.recv()) => {
                                     break job.ok().flatten().or_else(|| st.jobs.try_recv().ok());
                                 }
@@ -1257,6 +1289,7 @@ async fn worker(
     last_used: Arc<std::sync::Mutex<std::time::Instant>>,
     slot: ManagedSlot,
     observer: Option<mpsc::UnboundedSender<BackgroundSessionEvent>>,
+    execution: Option<crate::execution::ExecutionManager>,
     ttl: Duration,
 ) -> Result<()> {
     let Some(first) = jobs.recv().await else {
@@ -1272,6 +1305,8 @@ async fn worker(
     let forced = Arc::new(AtomicBool::new(false));
 
     let v2_launch = launch.clone();
+    let v2_execution = execution.clone();
+    let worker_key = session_key.clone();
     let v2_state = shared_state.clone();
     let v2_shutdown = shutdown.clone();
     let v2_active = active.clone();
@@ -1306,6 +1341,7 @@ async fn worker(
                 last_used: v2_last_used.clone(),
                 forced: v2_forced.clone(),
                 observer: observer.clone(),
+                execution: v2_execution.clone(),
                 ttl,
             })
             .with_v1(move || V1WorkerClient {
@@ -1346,9 +1382,13 @@ async fn worker(
         };
         let _ = first.response.send(Err(anyhow::anyhow!(msg)));
     }
-    if result.is_err() || forced.load(Ordering::Acquire) {
+    let cleanup = if result.is_err() || forced.load(Ordering::Acquire) {
         slot.force_shutdown().await
     } else {
         slot.shutdown(Duration::from_secs(5)).await
+    };
+    if cleanup.is_ok() && let Some(execution) = execution {
+        execution.forget_session(&worker_key);
     }
+    cleanup
 }

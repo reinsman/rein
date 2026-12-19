@@ -2,7 +2,7 @@
 pub mod events;
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -40,6 +40,8 @@ pub struct LocalRun {
     pub requested_config: Value,
     #[serde(default)]
     pub effective_config: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_revision: Option<String>,
     #[serde(default)]
     #[serde(skip_serializing_if = "Value::is_null")]
     pub workspace_baseline: Value,
@@ -83,6 +85,7 @@ pub fn directory_lock_mode(permissions: Option<crate::agents::Permissions>) -> D
     }
 }
 
+#[derive(Clone)]
 struct ActiveExecution {
     directories: Vec<PathBuf>,
     mode: DirectoryLockMode,
@@ -101,6 +104,8 @@ struct QueuedWaiter {
 struct SchedulerState {
     max_processes: usize,
     active: HashMap<String, ActiveExecution>,
+    sessions: HashMap<String, ActiveExecution>,
+    background: HashSet<String>,
     waiters: VecDeque<QueuedWaiter>,
 }
 
@@ -109,12 +114,22 @@ impl SchedulerState {
         Self {
             max_processes: max_processes.max(1),
             active: HashMap::new(),
+            sessions: HashMap::new(),
+            background: HashSet::new(),
             waiters: VecDeque::new(),
         }
     }
 
-    fn directory_conflicts(&self, directories: &[PathBuf], mode: DirectoryLockMode) -> bool {
-        self.active.values().any(|entry| {
+    fn capacity_used(&self) -> usize {
+        self.active.len() + self.background.iter().filter(|session| {
+            !self.active.values().any(|entry| &entry.session_key == *session)
+        }).count()
+    }
+
+    fn directory_conflicts(&self, directories: &[PathBuf], mode: DirectoryLockMode, session_key: &str) -> bool {
+        self.active.values().chain(self.background.iter().filter_map(|key| {
+            (key != session_key).then(|| self.sessions.get(key)).flatten()
+        })).any(|entry| {
             if mode == DirectoryLockMode::Shared && entry.mode == DirectoryLockMode::Shared {
                 return false;
             }
@@ -126,14 +141,21 @@ impl SchedulerState {
         })
     }
 
-    fn blocker(&self, directories: &[PathBuf], mode: DirectoryLockMode) -> Option<&'static str> {
-        if self.active.len() >= self.max_processes {
+    fn blocker(&self, directories: &[PathBuf], mode: DirectoryLockMode, session_key: &str) -> Option<&'static str> {
+        if self.capacity_used() >= self.max_processes && !self.background.contains(session_key) {
             return Some("CAPACITY_REACHED");
         }
-        if self.directory_conflicts(directories, mode) {
+        if self.directory_conflicts(directories, mode, session_key) {
             return Some("DIRECTORY_BUSY");
         }
         None
+    }
+
+    fn record_active(&mut self, id: String, entry: ActiveExecution) {
+        if !entry.session_key.is_empty() {
+            self.sessions.insert(entry.session_key.clone(), entry.clone());
+        }
+        self.active.insert(id, entry);
     }
 
     fn prune_cancelled(&mut self) {
@@ -144,20 +166,17 @@ impl SchedulerState {
     fn drain_runnable(&mut self, manager: &ExecutionManager) {
         self.prune_cancelled();
         loop {
-            if self.active.len() >= self.max_processes {
-                break;
-            }
             let next_index = self.waiters.iter().position(|waiter| {
                 !waiter.cancel.is_cancelled()
                     && !waiter.granted.is_closed()
-                    && !self.directory_conflicts(&waiter.directories, waiter.mode)
+                    && self.blocker(&waiter.directories, waiter.mode, &waiter.session_key).is_none()
             });
             let Some(index) = next_index else {
                 break;
             };
             let waiter = self.waiters.remove(index).unwrap();
             let id = waiter.id.clone();
-            self.active.insert(
+            self.record_active(
                 id.clone(),
                 ActiveExecution {
                     directories: waiter.directories,
@@ -167,9 +186,12 @@ impl SchedulerState {
             );
             let permit = ExecutionPermit {
                 manager: manager.clone(),
-                id: id.clone(),
+                id: Some(id.clone()),
             };
-            if waiter.granted.send(permit).is_err() {
+            if let Err(mut permit) = waiter.granted.send(permit) {
+                // The receiver can close between pruning and sending. Release the
+                // reservation here while holding the scheduler lock, then disarm Drop.
+                permit.id = None;
                 self.active.remove(&id);
             }
         }
@@ -192,13 +214,14 @@ impl Default for ExecutionManager {
 
 pub struct ExecutionPermit {
     manager: ExecutionManager,
-    id: String,
+    id: Option<String>,
 }
 
 impl Drop for ExecutionPermit {
     fn drop(&mut self) {
+        let Some(id) = self.id.take() else { return };
         let mut state = self.manager.0.lock().unwrap();
-        state.active.remove(&self.id);
+        state.active.remove(&id);
         state.drain_runnable(&self.manager);
     }
 }
@@ -229,7 +252,7 @@ impl ExecutionManager {
     ) -> Option<&'static str> {
         let mut state = self.0.lock().unwrap();
         state.prune_cancelled();
-        state.blocker(directories, mode)
+        state.blocker(directories, mode, "")
     }
 
     pub fn reserve(
@@ -249,12 +272,12 @@ impl ExecutionManager {
     ) -> Result<ExecutionPermit> {
         let mut state = self.0.lock().unwrap();
         state.prune_cancelled();
-        match state.blocker(&directories, mode) {
+        match state.blocker(&directories, mode, &session_key) {
             Some("CAPACITY_REACHED") => anyhow::bail!("execution capacity reached"),
             Some(_) => anyhow::bail!("directory already has an active execution"),
             None => {}
         }
-        state.active.insert(
+        state.record_active(
             id.clone(),
             ActiveExecution {
                 directories,
@@ -264,7 +287,7 @@ impl ExecutionManager {
         );
         Ok(ExecutionPermit {
             manager: self.clone(),
-            id,
+            id: Some(id),
         })
     }
 
@@ -305,6 +328,25 @@ impl ExecutionManager {
             state.drain_runnable(self);
         }
         removed
+    }
+
+    pub(crate) fn update_background(&self, session_key: &str, busy: bool) {
+        let mut state = self.0.lock().unwrap();
+        if busy && state.sessions.contains_key(session_key) {
+            state.background.insert(session_key.to_owned());
+        } else if state.background.remove(session_key) {
+            state.drain_runnable(self);
+        }
+    }
+
+    pub(crate) fn forget_session(&self, session_key: &str) {
+        let mut state = self.0.lock().unwrap();
+        if !state.active.values().any(|entry| entry.session_key == session_key) {
+            state.sessions.remove(session_key);
+        }
+        if state.background.remove(session_key) {
+            state.drain_runnable(self);
+        }
     }
 
     pub fn active_session_keys(&self) -> Vec<String> {
@@ -458,6 +500,23 @@ mod tests {
             Some("DIRECTORY_BUSY")
         );
         drop(exclusive_repo);
+    }
+
+    #[test]
+    fn background_retains_directory_and_capacity_but_same_session_can_reuse() {
+        let manager = ExecutionManager::new(2);
+        let workspace = PathBuf::from("/tmp/bg-workspace");
+        let first = manager.try_reserve("first".into(), "bg".into(), vec![workspace.clone()], DirectoryLockMode::Exclusive).unwrap();
+        manager.update_background("bg", true);
+        drop(first);
+        assert_eq!(manager.pickup_blocker(std::slice::from_ref(&workspace), DirectoryLockMode::Exclusive), Some("DIRECTORY_BUSY"));
+        let second = manager.try_reserve("second".into(), "other".into(), vec![PathBuf::from("/tmp/other-workspace")], DirectoryLockMode::Exclusive).unwrap();
+        assert_eq!(manager.pickup_blocker(&[PathBuf::from("/tmp/third-workspace")], DirectoryLockMode::Exclusive), Some("CAPACITY_REACHED"));
+        let reused = manager.try_reserve("reused".into(), "bg".into(), vec![workspace.clone()], DirectoryLockMode::Exclusive).unwrap();
+        drop(reused);
+        drop(second);
+        manager.forget_session("bg");
+        assert_eq!(manager.pickup_blocker(&[workspace], DirectoryLockMode::Exclusive), None);
     }
 
     #[tokio::test]

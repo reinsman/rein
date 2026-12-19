@@ -267,8 +267,14 @@ pub async fn insert_message(
     {
         let msg = row_to_message(&existing);
         ensure!(
-            msg.body == body && msg.delivery_mode == input.delivery_mode.as_str(),
-            "idempotency_key reused with different message content or delivery_mode"
+            msg.body == body
+                && msg.delivery_mode == input.delivery_mode.as_str()
+                && msg.sender_kind == input.sender_kind.as_str()
+                && msg.sender_id == input.sender_id
+                && msg.task_id.as_deref() == task_id.or(input.task_id.as_deref())
+                && msg.attempt_id.as_deref() == attempt_id.or(input.attempt_id.as_deref())
+                && msg.reply_to_message_id == input.reply_to_message_id,
+            "idempotency_key reused with different message identity or content"
         );
         tx.commit().await?;
         return Ok((msg, false));
@@ -458,11 +464,12 @@ pub async fn pause_session(pool: &SqlitePool, session_id: &str, reason: &str) ->
 }
 
 pub async fn resume_session(pool: &SqlitePool, session_id: &str) -> Result<()> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let uncertain: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM acp_inbox_messages WHERE session_id=? AND state='uncertain'",
     )
     .bind(session_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await?;
     ensure!(
         uncertain == 0,
@@ -472,8 +479,9 @@ pub async fn resume_session(pool: &SqlitePool, session_id: &str) -> Result<()> {
         "INSERT INTO acp_session_state(session_id,auto_dispatch_paused,pause_reason,updated_at) VALUES(?,0,NULL,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(session_id) DO UPDATE SET auto_dispatch_paused=0,pause_reason=NULL,updated_at=excluded.updated_at",
     )
     .bind(session_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -519,7 +527,7 @@ pub async fn mark_message_accepted(
 ) -> Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
-        "UPDATE acp_inbox_messages SET state='accepted', protocol_message_id=?, turn_id=COALESCE(?,turn_id), delivered_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
+        "UPDATE acp_inbox_messages SET state='accepted', protocol_message_id=?, turn_id=COALESCE(?,turn_id), delivered_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND state IN ('delivering','uncertain')",
     )
     .bind(protocol_message_id)
     .bind(turn_id)
@@ -574,7 +582,7 @@ pub async fn mark_message_failed(
     let state = if uncertain { "uncertain" } else { "failed" };
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
-        "UPDATE acp_inbox_messages SET state=?, error=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
+        "UPDATE acp_inbox_messages SET state=?, error=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND state IN ('delivering','uncertain')",
     )
     .bind(state)
     .bind(error)
@@ -594,12 +602,20 @@ pub async fn mark_message_failed(
 }
 
 pub async fn requeue_message(pool: &SqlitePool, message_id: &str) -> Result<()> {
-    sqlx::query(
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let result = sqlx::query(
         "UPDATE acp_inbox_messages SET state='queued', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND state='delivering'",
     )
     .bind(message_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    if result.rows_affected() != 0 {
+        sqlx::query("UPDATE acp_message_deliveries SET state='cancelled' WHERE message_id=? AND state='sending'")
+            .bind(message_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 

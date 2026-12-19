@@ -296,10 +296,18 @@ impl Workflow {
             if !terminal(&run.state) {
                 continue;
             }
-            let stopped = task.paused || run.state != "completed";
+            let stopped = task.paused || task.superseded || run.state != "completed";
             let attempt_key = format!("{}:a{}", task.id, task.attempt);
+            let has_receipt = self.task_has_receipt(task).await?;
             let receipt_result = self.read_task_result(task).await;
-            let has_receipt = receipt_result.is_ok();
+            if has_receipt && let Err(error) = &receipt_result {
+                let reason = format!("result receipt persisted but handoff materialization failed: {error:#}");
+                crate::acp::inbox::pause_session(&self.local.store.pool, &run.session_id, &reason).await?;
+                task.error = Some(reason);
+                // Keep the closed run linked so the next tick can retry artifact materialization
+                // without starting a replacement execution or consuming queued messages.
+                continue;
+            }
             let settlement = crate::acp::inbox::evaluate_task_settlement(
                 &self.local.store.pool,
                 &run.session_id,
@@ -347,6 +355,9 @@ impl Workflow {
                             ctx.directory = Some(cwd);
                             ctx.project = Some(project);
                             ctx.config = cfg;
+                            ctx.spec_revision = task.spec_id.as_ref().and_then(|id| {
+                                next.specs.iter().find(|spec| &spec.id == id)
+                            }).and_then(|spec| spec.execution_revision.clone().or(spec.document_revision.clone()));
                             ctx.inbox_message_id = Some(msg.id.clone());
                             ctx.fail_fast_if_busy = true;
                             match self
@@ -361,22 +372,6 @@ impl Workflow {
                                 .await
                             {
                                 Ok(next_run) => {
-                                    let proto = cfg_view["session_state"]["protocol_version"]
-                                        .as_u64()
-                                        .unwrap_or(1) as u16;
-                                    let _ = crate::acp::inbox::record_delivery(
-                                        &self.local.store.pool,
-                                        &msg.id,
-                                        &run.session_id,
-                                        Some(&next_run.run_id),
-                                        Some(&attempt_key),
-                                        None,
-                                        crate::acp::inbox::DeliveryMode::Queue,
-                                        proto,
-                                        "sending",
-                                        None,
-                                    )
-                                    .await;
                                     task.run_id = Some(next_run.run_id.clone());
                                     task.last_run_id = Some(next_run.run_id);
                                     continue;
@@ -675,6 +670,12 @@ impl Workflow {
             ..Default::default()
         }
     }
+    async fn task_has_receipt(&self, task: &QueueTask) -> Result<bool> {
+        let Some(run) = task.run_id.as_deref() else { return Ok(false) };
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM acp_task_reports WHERE run_id=? AND task_id=?)")
+            .bind(run).bind(&task.id).fetch_one(&self.local.store.pool).await?)
+    }
+
     async fn read_task_result(&self, task: &QueueTask) -> Result<(TaskResult, String)> {
         let run = task.run_id.as_deref().context("task attempt has no run")?;
         let (receipt, body): (String, String) = sqlx::query_as(
@@ -847,7 +848,7 @@ impl Workflow {
         mut input: crate::acp::inbox::EnqueueInput,
     ) -> Result<serde_json::Value> {
         let state = self.state.lock().await;
-        // Identify if target session is bound to a TaskRun (via latest run or explicit task_id).
+        // Identify the TaskRun from the target session, independent of caller-supplied IDs.
         let run_ids: Vec<String> = sqlx::query_scalar(
             "SELECT id FROM local_runs WHERE session_id=? ORDER BY rowid DESC LIMIT 20",
         )
@@ -855,14 +856,25 @@ impl Workflow {
         .fetch_all(&self.local.store.pool)
         .await?;
         let bound_task = state.tasks.iter().find(|t| {
-            input.task_id.as_deref() == Some(t.id.as_str())
-                || t.run_id
+            t.run_id
                     .as_deref()
                     .is_some_and(|rid| run_ids.iter().any(|r| r == rid))
                 || t.last_run_id
                     .as_deref()
                     .is_some_and(|rid| run_ids.iter().any(|r| r == rid))
         });
+
+        if let Some(requested) = input.task_id.as_deref() {
+            ensure!(bound_task.is_some_and(|task| task.id == requested), "task_id does not belong to target session");
+        }
+        ensure!(input.attempt_id.is_none() || bound_task.is_some(), "attempt_id requires a task session");
+
+        let target_spec = state.specs.iter().find(|spec| spec.session_id == session_id);
+        if bound_task.is_none() && target_spec.is_none() {
+            let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM local_sessions WHERE id=?)")
+                .bind(session_id).fetch_one(&self.local.store.pool).await?;
+            ensure!(exists, "session not found");
+        }
 
         // Agent-to-agent sender & scope authorization.
         if let Some(ctx) = agent_ctx {
@@ -877,11 +889,7 @@ impl Workflow {
 
             let target_req: Option<String> = if let Some(task) = bound_task {
                 Some(task.requirement_id.clone())
-            } else if let Some(spec) = state
-                .specs
-                .iter()
-                .find(|s| s.session_id == session_id)
-            {
+            } else if let Some(spec) = target_spec {
                 Some(spec.requirement_id.clone())
             } else {
                 let chat_ctx: Option<String> = sqlx::query_scalar(
@@ -910,10 +918,10 @@ impl Workflow {
 
         if let Some(task) = bound_task {
             let expected_attempt = format!("{}:a{}", task.id, task.attempt);
-            if task.status != TaskStatus::Running || task.result.is_some() {
+            if task.status != TaskStatus::Running || task.superseded || task.result.is_some() {
                 anyhow::bail!("task attempt is already closed or settled");
             }
-            if self.read_task_result(task).await.is_ok() {
+            if self.task_has_receipt(task).await? {
                 anyhow::bail!("task attempt already has a final receipt and is settling");
             }
             if let Some(req_attempt) = &input.attempt_id {

@@ -92,6 +92,7 @@ pub struct TurnResult {
 }
 
 pub struct SteerRequest {
+    pub generation: u64,
     pub prompt: Vec<ContentBlock>,
     pub reply: oneshot::Sender<Result<String>>,
 }
@@ -114,6 +115,7 @@ pub enum Event {
     Recovery(String),
     PromptAccepted {
         message_id: String,
+        steer: bool,
     },
     StateUpdate {
         foreground: ForegroundState,
@@ -184,6 +186,7 @@ pub(crate) struct V2IdleSignal {
 #[derive(Clone)]
 pub(crate) struct V2SessionShared {
     pub turn: CurrentTurn,
+    pub session: Arc<std::sync::Mutex<Option<String>>>,
     pub replaying: Arc<AtomicBool>,
     pub replay_done: Arc<tokio::sync::Notify>,
     pub foreground: Arc<std::sync::Mutex<ForegroundState>>,
@@ -199,6 +202,7 @@ impl Default for V2SessionShared {
         let (idle_tx, idle_rx) = watch::channel(None);
         Self {
             turn: CurrentTurn::default(),
+            session: Default::default(),
             replaying: Arc::new(AtomicBool::new(false)),
             replay_done: Arc::new(tokio::sync::Notify::new()),
             foreground: Arc::new(std::sync::Mutex::new(ForegroundState::Idle)),
@@ -416,6 +420,7 @@ pub(crate) async fn open_session_v2(
     let mut recovery = String::from("new");
     let mut restored = None;
     if let Some(id) = &request.session {
+        *shared.session.lock().unwrap() = Some(id.to_string());
         let wants_replay = launch
             .env
             .contains_key(std::ffi::OsStr::new("REIN_TEST_V2_REPLAY_FROM_START"));
@@ -436,12 +441,9 @@ pub(crate) async fn open_session_v2(
             Ok(response) => {
                 if wants_replay {
                     if shared.replaying.load(Ordering::Acquire) {
-                        let _ = tokio::time::timeout(
-                            launch.startup_timeout,
-                            shared.replay_done.notified(),
-                        )
-                        .await;
-                        shared.replaying.store(false, Ordering::Release);
+                        tokio::time::timeout(launch.startup_timeout, shared.replay_done.notified())
+                            .await
+                            .map_err(|_| Error::internal_error().data(serde_json::json!({"reason":"replay_complete_timeout"})))?;
                     }
                     let _ = emit(events, Event::ReplayBoundary { replaying: false }).await;
                 }
@@ -456,6 +458,7 @@ pub(crate) async fn open_session_v2(
                     || error.code == ErrorCode::MethodNotFound =>
             {
                 shared.replaying.store(false, Ordering::Release);
+                *shared.session.lock().unwrap() = None;
                 recovery = "rebuild".into();
             }
             Err(error) => {
@@ -486,6 +489,7 @@ pub(crate) async fn open_session_v2(
             v2_configs_to_v1(&response.config_options),
         )
     };
+    *shared.session.lock().unwrap() = Some(id.to_string());
     let mut initial_context = Vec::new();
     if !existing {
         if system_prompt.is_none() && !request.system_instructions.is_empty() {
@@ -763,6 +767,7 @@ pub(crate) async fn run_turn_v2(
     cancel: CancellationToken,
     shared: &V2SessionShared,
     steer_rx: &mut mpsc::Receiver<SteerRequest>,
+    generation: u64,
     shutdown: &CancellationToken,
 ) -> agent_client_protocol::Result<TurnResult> {
     let options = tokio::time::timeout(
@@ -843,7 +848,7 @@ pub(crate) async fn run_turn_v2(
                     Ok(resp) => {
                         let mid = resp.message_id.to_string();
                         message_id = Some(mid.clone());
-                        let _ = emit(events, Event::PromptAccepted { message_id: mid }).await;
+                        let _ = emit(events, Event::PromptAccepted { message_id: mid, steer: false }).await;
                     }
                     Err(err) => {
                         shared.turn_active.store(false, Ordering::Release);
@@ -856,7 +861,7 @@ pub(crate) async fn run_turn_v2(
                 in_flight_steers -= 1;
                 match steer_res {
                     Ok(mid) => {
-                        let _ = emit(events, Event::PromptAccepted { message_id: mid.clone() }).await;
+                        let _ = emit(events, Event::PromptAccepted { message_id: mid.clone(), steer: true }).await;
                         let _ = reply.send(Ok(mid));
                     }
                     Err(err) => {
@@ -872,7 +877,11 @@ pub(crate) async fn run_turn_v2(
                     idle_signal = Some(sig);
                 }
             }
-            Some(steer) = steer_rx.recv(), if !cancel_sent && idle_signal.is_none() => {
+            Some(steer) = steer_rx.recv() => {
+                if steer.generation != generation || cancel_sent || idle_signal.is_some() || *shared.foreground.lock().unwrap() == ForegroundState::Idle {
+                    let _ = steer.reply.send(Err(anyhow::anyhow!("foreground turn ended before Steer could be sent")));
+                    continue;
+                }
                 let blocks: Vec<v2s::ContentBlock> =
                     steer.prompt.iter().filter_map(v1_content_to_v2).collect();
                 let conn = connection.clone();
