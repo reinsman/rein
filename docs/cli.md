@@ -164,6 +164,10 @@ rein agent skill list NAME
 rein session config get SESSION_ID
 rein session config set SESSION_ID [--model MODEL] [--thought-level LEVEL] [--mode MODE] [--option KEY=VALUE]
 rein session config reset SESSION_ID
+rein agent quota NAME [--refresh] --json
+rein session state SESSION_ID --json
+rein session usage SESSION_ID --json
+rein todo usage TASK_ID --json
 rein todo configure TASK_ID --agent NAME [--model MODEL] [--thought-level LEVEL] [--mode MODE]
 rein context checkpoint save --completed TEXT [--remaining TEXT] [--decisions TEXT] [--validation TEXT] [--risks TEXT] [--next-action TEXT]
 rein context checkpoint get ID
@@ -178,7 +182,7 @@ rein memory update --agent NAME --path preferences/review.md --revision "$REV" -
 rein memory delete --agent NAME --path preferences/review.md
 ```
 
-配置变更要求目标 Agent 空闲（会话配置可在运行中提交，下一轮生效）。`probe` / `capabilities` / `models` 通过 ACP v1 实际协商并缓存于 SQLite。Rein 仅管理内置工作流技能（`rein-platform` / `rein-spec`），不支持启停第三方 Agent 技能。Agent 只能操作本人已启用的记忆，路径相对其记忆目录。写入仅支持普通 Markdown 文件，`save` 防止覆盖已有内容，`update` 使用 `read` 返回的版本。删除仅限本机用户。
+配置变更要求目标 Agent 空闲（会话配置可在运行中提交，下一轮生效）。`probe` / `capabilities` / `models` 通过 ACP v2/v1 实际协商并缓存于 SQLite。Rein 仅管理内置工作流技能（`rein-platform` / `rein-spec`），不支持启停第三方 Agent 技能。Agent 只能操作本人已启用的记忆，路径相对其记忆目录。写入仅支持普通 Markdown 文件，`save` 防止覆盖已有内容，`update` 使用 `read` 返回的版本。删除仅限本机用户。
 
 ## 会话、运行与诊断
 
@@ -253,7 +257,22 @@ rein chat forks SESSION --json
 
 `run reply` 使用 `run get` 返回的 attempt 和 interaction ID，响应 JSON 使用 ACP Agent 返回的动态 `option_id`，例如 `{"option_id":"allow"}` 或 `{"option_id":"deny"}`。同一次回复重试复用 command ID 和响应内容。
 
-`run instruct` 默认将指导排队到当前轮结束后执行；追加 `--interrupt` 会先取消当前轮，等待结束后再继续执行指导内容。
+`run instruct` 保留当前尝试的兼容指导命令，`--interrupt` 会取消当前轮后继续执行指导。统一 Inbox 新入口如下。
+
+```sh
+rein session inbox list SESSION_ID --json
+rein session inbox send SESSION_ID '下一轮执行' --mode queue --idempotency-key UUID
+rein session inbox send SESSION_ID '补充当前指导' --mode steer
+rein session inbox send SESSION_ID '状态通知' --mode notify
+rein session inbox edit SESSION_ID MESSAGE_ID '修改后的正文'
+rein session inbox withdraw SESSION_ID MESSAGE_ID
+rein session inbox read SESSION_ID MESSAGE_ID
+rein session inbox resolve SESSION_ID MESSAGE_ID --action confirmed
+rein session stop SESSION_ID
+rein session inbox resume SESSION_ID
+```
+
+Queue 保存提交时配置快照；Steer 只在已验证的活跃 v2 连接发送追加 Prompt，不中断当前工作。Notify 保留为未读通知，不唤醒 Agent。Stop 暂停自动投递并保留未发送消息。重启后未知投递需使用 `resolve` 确认或丢弃，再 `resume`。
 
 Rein 仅管理内置工作流技能，运行 `rein agent skill install NAME` 可在不覆盖用户自定义编辑的前提下初始化/刷新内置 `rein-spec` / `rein-platform` 目录。
 

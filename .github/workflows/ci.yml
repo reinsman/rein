@@ -41,6 +41,7 @@ jobs:
         working-directory: console
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - run: cargo test --locked --manifest-path experiments/acp/Cargo.toml
       - run: npx playwright install --with-deps chromium
         working-directory: console
       - run: npm run test:e2e

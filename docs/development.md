@@ -36,14 +36,21 @@ npm run dev
 完整验证命令（全部使用仓库内纯 Rust `fake-acp-agent`，无需模型 API Key）：
 
 ```sh
-cargo test --locked
-cargo clippy --all-targets --locked -- -D warnings
-npm run lint --prefix console
-npm run typecheck --prefix console
-npm run build --prefix console
-npm run test:e2e --prefix console
+export npm_config_cache="$(mktemp -d)"
+(cd console && npm ci --no-audit --no-fund && npm run lint && npm run typecheck && npm run build)
+cargo +1.89.0 check --all-targets --locked
+cargo +1.89.0 clippy --all-targets --locked -- -D warnings
+cargo +1.89.0 build --locked --bins
+cargo +1.89.0 test --locked
+cargo +1.89.0 test --locked --test cli -- --test-threads=1
+cargo +1.89.0 test --locked --manifest-path experiments/acp/Cargo.toml
+(cd console && npx playwright install chromium && npm run test:e2e)
 ```
 
 `experiments/acp/` 保留 Phase 1 独立协议验证脚本（`fake-acp-agent` 已作为根 crate 二进制 `[[bin]]` 纳入常规构建与测试）。
 
 CI（`.github/workflows/ci.yml`）已默认在 `acp` 分支运行独立 Rust 构建、测试、Console 检查及 Playwright E2E，无需外部 checkout 或 `ENABLE_FULL_CI`。
+
+Console 构建后重新构建 Rust 二进制，确保 `reind` 内嵌本次生成的 `console/dist`。真实 Agent 验收与无密钥 CI 分开运行，参见 [验收脚本](../scripts/acceptance/README.md)。
+
+全局配置可设置 `[runtime]` 下的 `max_processes = 4`、`max_probe_processes = 2`，两项均为正整数。进程容量和探测容量相互独立，业务等待可通过执行状态查询和 Stop 控制。

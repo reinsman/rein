@@ -56,3 +56,7 @@
 | `agent_coordination_defers_spec_and_delivers_delegation_result` | Phase 5 | 保留现有业务、权限与数据一致性断言 | 通过（Rust 1.89.0） |
 | `delegation_blockers_and_cancellation_are_persistent` | Phase 5 | 保留现有业务、权限与数据一致性断言 | 通过（Rust 1.89.0） |
 | `acp_agent_registration_runs_streams_and_persists_configuration` | Phase 2 | 新 ACP 通用注册/流式/配置快照端到端 | 通过（Rust 1.89.0） |
+
+## Phase 8 新增验证范围
+
+`tests/acp_client.rs` 覆盖 v1/v2 协商、SDK 传输重建、前后台状态、回放和 Steer。`tests/cli.rs` 覆盖 Review 业务授权与目录锁、容量队列和 Probe、无 Git 接力、Inbox 结算、动态配置及额度用量。Console `inbox-v2.spec.ts`、`quota-usage.spec.ts` 和现有配置/任务测试验证相同业务接口。独立 ACP 实验测试由 CI 执行。实测结果及真实 Agent 矩阵见 [Roadmap](acp-roadmap.md)。
