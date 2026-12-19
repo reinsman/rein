@@ -655,3 +655,30 @@ cargo +1.89.0 test --locked --test cli workflow_roles_sequence_handoffs_and_resp
 | OpenCode v1 | `13053ab5-5c28-425f-a4cd-cb2f873fa750` | `local-8ca8f717` | OPENCODE_PROD_OK，total 8392，上下文 8385/200000，累计费用 USD 0.0 |
 
 - 8.7-C 脱敏脚本及记录提交 `e538051`。A/B 已复跑验证其可执行性，8.7 整体仍保留 `[ ]`（Gemini 缺密钥）。
+
+#### Phase 8 收尾第三、四步 · 首轮全量回归与独立审查
+
+首轮使用生产构建产物，先构建 Console 再构建 Rust。所有命令使用本仓库夹具及隔离测试目录。
+
+| 命令 | 实际结果 |
+| --- | --- |
+| Console `npm ci --no-audit --no-fund && npm run lint && npm run typecheck && npm run build` | 通过，lint 0 error / 0 warning；Vite 有 bundle 大小提示 |
+| `cargo +1.89.0 check --all-targets --locked` | 通过 |
+| `cargo +1.89.0 clippy --all-targets --locked -- -D warnings` | 通过 |
+| `cargo +1.89.0 build --locked --bins` | 通过 |
+| `cargo +1.89.0 test --locked` | lib 20/20，ACP Client 5/5，CLI 69 passed / 1 failed / 0 ignored |
+| `cargo +1.89.0 test --locked --test cli -- --test-threads=1` | 70 passed / 0 failed / 0 ignored |
+| `cargo +1.89.0 test --locked --manifest-path experiments/acp/Cargo.toml` | 10 passed / 0 failed / 0 ignored |
+| `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=<local Chrome> npm run test:e2e`（Console） | 58 passed / 0 failed / 0 skipped |
+
+独立源码审查及专项复验：
+
+- `7d640a0`：并发 CLI 的 A2A Notify 返回 SQLite `database is locked`。WAL 下延迟读事务升级写事务会遇到快照竞争。Inbox 及累计用量写事务改用 `BEGIN IMMEDIATE`，新增 48 个并发写入者的顺序和幂等专项 1/1 通过，原 CLI Inbox 场景复验通过。
+- `576a63f`：Probe 首个等待者取消会丢失结果发布者并遗留在途合并条目；改为池持有独立执行任务与容量 Permit，取消调用者回归通过。SessionPool 关闭时保持容量锁直至进程组回收，调度 Permit 发送竞争失败不再在持锁状态下递归锁定。
+- 同提交：后台活动计入调度容量和目录锁，允许同会话复用，明确停止及超时释放；新增调度单元、生产 daemon Fake ACP 背景容量 CLI 专项各 1/1 通过。回放缺少 `ReplayComplete` 时拒绝继续 Prompt，增加回放边界断言；迟到 Steer 绑定当前轮次，拒绝进入下一轮，实际 ACP Client 7/7 通过。
+- 同提交：Queue 的一条投递在 Run 持久化事务内绑定实际 Attempt，按 v2 初始插入回执记录协议消息 ID，区分 Steer；计入实际 Turn，不在后续回执后重复插入。Stop 与领取后的 Run 创建串行校验暂停状态，重启继续保留不明消息；队列默认配置快照也不再被后来 desired 覆盖。CLI Inbox 和 TaskRun 矩阵专项复验通过。
+- 同提交：允许显式 `task_id` 伪造目标 Session 关联会绕过跨需求 A2A 权限判断。用实际目标 Session 的业务关联校验 caller 指定的任务，并增加持有效令牌伪造跨需求任务的拒绝断言；已通过。任务已有数据库最终收据但 Handoff 物化失败时保留已接受的 Queue 和 Run 关联，恢复存储后重试物化，新增 CLI 1/1 通过。已重新核对 Review/Coding 收据的角色、当前 run、状态与责任任务检查。
+- 同提交：Probe/Quota 原授权 ID 仅包含环境变量名，值变化可能显示上一账号数据；改为基于实际环境及引用的指纹，校验迟到 Probe 及运行额度推送授权范围，重置提示限定授权。累计费用初次上报缺少基线及同一轮次币种变化不能推算执行费用，补充零值基线夹具、未知归属及不同币种断言。额度及费用专项（3 个 usage 单元、1 个 CLI）通过。
+- 同提交：历史 Run 未持久化 Spec Revision，应用新计划后手动保存旧 Run 的 Checkpoint 会误标为新版本。保存 Run 的执行版本，Queue 同任务接力携带版本，历史缺字段保持未知，并在计划修订集成测试中核对旧版本 Checkpoint；1/1 通过。
+- `48f4023`：技术文档同步 architecture、agents、cli、development、cli-testing、acp-test-migration；CI 加入独立 ACP 实验测试。`3fab2b7`：真实验收日志进一步脱敏本机路径。
+- 下一步：以最终候选提交的独立 checkout 执行全量回归，复跑真实 8.7-C 及 A/B（Gemini 仍缺认证）。重复执行用例不计入独立测试数。
