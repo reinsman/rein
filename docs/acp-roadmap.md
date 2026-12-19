@@ -685,3 +685,12 @@ cargo +1.89.0 test --locked --test cli workflow_roles_sequence_handoffs_and_resp
 
 - `fa93d55` 独立 checkout 首轮并发验证：lib 23/23，ACP Client 7/7，CLI 71/72。失败为旧的生命周期场景在断言 anomalous 后试图马上启动另一同目录 Session，新的后台目录锁正确将其阻塞。旧场景的启动前置条件已补强为断言 queued，显式 Stop 异常后台后继续原自主轮次与业务收据断言；专项复测 1/1 通过。
 - Console 独立审查：实际界面此前没有分别呈现前台与后台状态，无法在无前台 Run 时显式停止后台，未展示 Notify，Steer 未决显示缺口。新增前后台及协议状态、后台停止、通知读取、未决 Steer 和暂停恢复入口；额度面板 Agent 切换使用独立组件实例，版本检查避免迟到查询覆盖新结果，Inbox 查询失败提示可见。Playwright `tests/inbox-v2.spec.ts tests/quota-usage.spec.ts` 3/3 通过（含 390px）。最终代码变更后再从新候选提交独立全量复验。
+
+#### Phase 8.8 候选复验过程
+
+- `fa93d55` 独立 checkout 串行 CLI 同一后台场景 71/72，已按上文补强前置条件。独立 ACP 实验 10/10。Playwright 下载独立 Chromium 成功后 57/58，角色配置用例在窗口缩放及截图后 Escape 未关闭仍在前台的设置 Dialog。保持 Escape 操作与原角色标签断言，先显式聚焦实际关闭按钮并断言聚焦，Escape 后确认 Dialog 已关闭。
+- 新候选 `a0e34eb` 独立 checkout：Console lint/typecheck/build、Rust check/clippy/build 通过；锁定 Rust 并发全量 lib 23/23、ACP Client 7/7、CLI 72/72。串行 CLI 71/72，失败为容量/Probe 测试共享 Trace 的 initialize 计数 2（期望 3）。夹具此前通过多段 `writeln!` 写一条 JSON，多个 Agent 共同 append 时可能交错；Run 的 `running` 也先于实际握手。改为先序列化完整 JSON 再追加，明确等待两个活跃连接实际协商 v1，先断言已有两次握手再验证并发 Probe 第三次握手。专项 1/1 复验通过，保留原精确计数断言。独立 ACP 实验 10/10。
+- `a0e34eb` 生产 `reind` 8.7-C 再次真实通过（脚本退出 0），Spec `3c0b9ea0-55d5-411a-9084-5b5fd012c53c`。首稿 `expected 5 got -1` 退出 1，Repair 后 `CALC_OK` 退出 0，两个条件复审、六份 Handoff 文件与 CLI 内容和最后 `phase=complete, round=2` 全部断言通过。
+- 8.7-A/B 再次真实通过可用入口（退出 2 仅表示 Gemini 缺认证）：Codex v2 Session `e64adea0-5198-417f-b19e-289fe53567b5`，Run `local-8fcfa258` / `local-3827c109` / `local-18402ec9`，gpt-6.3-astra → gpt-6-luna，A/B/B，Token 14903 / 24339 / 24439，三轮 idle/end_turn。OpenCode v1 Session `43de5d7d-0507-498e-8734-d3732f953a2c` Run `local-d33dd58e`，total 8522、上下文 8378/200000，累计 USD 0.0；未确认轮次费用基线时执行费用未知，符合费用归属要求。Pi v1 恢复与切换断言亦通过。
+- `859f433`：补充真实 8.5.2 回归脚本 `scripts/acceptance/phase852_inbox.py`，使用 `a0e34eb` 独立候选的生产 `reind`（退出 0）。Codex v2 Session `805a4cd9-bcc9-4a33-8bf0-12e34e14daf8`，base `local-93c6cb1c`，Steer Rein `4d70203c` / 协议 `10c234c0`，回执标记 steer 并在当前 Run 输出验证标记，Queue `2d56ef65` / 独立 Run `local-5df130a4` 完成且仅一份 acked 投递。Pi v1 Session `f777aebd-124c-43d5-a90f-1efbbc5838bd`，拒绝 Steer，Notify `feba4599` 保持 unread 无投递，Stop Run `local-eee35482` cancelled，Queue `f2d62034` 保留，恢复后 Run `local-826d5a94` completed。
+- 上述真实回归之后的改动仅涉及测试夹具、测试操作及本页记录，生产 Rust/Console 源码保持与 `a0e34eb` 一致；最终候选仍须完整独立复跑以确认所有自动化在同一提交通过。
