@@ -288,7 +288,7 @@ Rein Session 是逻辑会话与业务历史的权威记录。ACP Session 标识�
 
 #### 2. 重跑 8.7-C 双 Agent 闭环
 
-- [ ] 参考原交接目录的 `scratch/phase87_c.py`，在仓库 `scripts/acceptance/` 保存参数化、脱敏的真实验收脚本和运行说明。沿用 A/B 可复现步骤。每次创建独立临时 `REIND_HOME`、项目及端口，使用本次构建的生产二进制。失败时保留脱敏诊断和脚本退出码，关闭自建 daemon，仅清理本次创建的资源。
+- [x] 参考原交接目录的 `scratch/phase87_c.py`，在仓库 `scripts/acceptance/` 保存参数化、脱敏的真实验收脚本和运行说明。沿用 A/B 可复现步骤。每次创建独立临时 `REIND_HOME`、项目及端口，使用本次构建的生产二进制。失败时保留脱敏诊断和脚本退出码，关闭自建 daemon，仅清理本次创建的资源。
 - [x] 修正脚本第 211 行的根目录。按 `REIND_HOME/specs/<task.directory>/<handoff.file>` 检查每个预期交接文件，断言清单非空、文件存在且内容有效，并用 `rein todo handoff` 交叉验证。保留原断言，不为迁就脚本修改存储路径。
 - [x] Codex 首稿 → 无只读模式的 Pi 审查失败 → Codex 返修 → Pi 逐项复审。记录每个任务的 ID、round、criterion_id、superseded、Attempt、Run、实际配置、收据及 `result.outcome`。按当前 Spec 的有效任务检查每轮每个条件仅创建一次 Review，区分重试和新任务。首轮首项失败、第二轮两项通过时，三个 Review 符合预期。
 - [x] 验证首稿失败证据、修复后测试退出码 0 和 `CALC_OK`、两项验收条件均通过、交接可读及 `ready_complete`。只对隔离测试 Spec 执行 `rein spec complete`，重新读取确认 `phase=complete`。任一断言失败保留未完成状态，定位后重跑。
@@ -645,3 +645,13 @@ cargo +1.89.0 test --locked --test cli workflow_roles_sequence_handoffs_and_resp
 
 - 三个 Review 均 `superseded=false`，每轮每条件唯一，第一轮首项失败后停止继续审查，第二轮两项通过，符合 `spec_runtime.rs` 调度规则。原 Coding 的两份 coding 和一份 repair Handoff、三份 Review Handoff 共 6 份全部通过文件和 CLI 内容校验。`rein spec complete --json` 成功，重新查询最终 `phase=complete, round=2`。
 - 真实运行脚本 `scripts/acceptance/phase87_c.py` 已完成；同目录 A/B 脚本已参数化，待复跑验证。Gemini 认证仍缺失。
+
+- A/B 参数化脚本复跑退出 2（可用入口断言全部通过，Gemini 缺认证保留阻塞）。随机标记、同会话 A/B、重启恢复、轮次模型归属及 v2 `idle/end_turn` 均通过。Codex 额度主池 available（5h 20%、7d 48%）、credits exhausted，整体 `ok`；Pi/OpenCode `unsupported`；Gemini probe 400 / quota query_failed。
+
+| 入口 | Session ID | Run ID 前缀 A/B/恢复 | 实测 |
+| --- | --- | --- | --- |
+| Pi v1 | `21a206c7-c98d-4918-acce-57b1017fe948` | `local-f38f3ea8` / `local-252b42a7` / `local-e49e815d` | DeepSeek-V4.1-Flash → Kimi-K3，high → medium；三轮上下文连续，用量未知 |
+| Codex v2 | `9aed5fd3-7fa9-4953-9a49-3dc755ee2afe` | `local-63deb7c7` / `local-3717bf71` / `local-401acc57` | gpt-6.3-astra → gpt-6-luna，思考选项 7 → 5，medium；三轮 Token 14903 / 24365 / 24489，历史 A/B/B |
+| OpenCode v1 | `13053ab5-5c28-425f-a4cd-cb2f873fa750` | `local-8ca8f717` | OPENCODE_PROD_OK，total 8392，上下文 8385/200000，累计费用 USD 0.0 |
+
+- 8.7-C 脱敏脚本及记录提交 `e538051`。A/B 已复跑验证其可执行性，8.7 整体仍保留 `[ ]`（Gemini 缺密钥）。
