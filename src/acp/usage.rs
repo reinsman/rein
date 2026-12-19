@@ -84,7 +84,10 @@ fn pool_is_exhausted(pool: &Value) -> bool {
                 m.get("usedPercent")
                     .and_then(Value::as_f64)
                     .is_some_and(|p| p >= 100.0)
-                    || (m.get("limit").and_then(Value::as_f64).is_some_and(|l| l > 0.0)
+                    || (m
+                        .get("limit")
+                        .and_then(Value::as_f64)
+                        .is_some_and(|l| l > 0.0)
                         && m.get("remaining")
                             .and_then(Value::as_f64)
                             .is_some_and(|r| r <= 0.0))
@@ -279,7 +282,9 @@ pub async fn record_turn_usage(
     Ok(())
 }
 
-fn summarize_turns(rows: &[sqlx::sqlite::SqliteRow]) -> (Value, bool, BTreeMap<String, f64>, Vec<Value>) {
+fn summarize_turns(
+    rows: &[sqlx::sqlite::SqliteRow],
+) -> (Value, bool, BTreeMap<String, f64>, Vec<Value>) {
     let mut input_sum: i64 = 0;
     let mut output_sum: i64 = 0;
     let mut total_sum: i64 = 0;
@@ -447,6 +452,56 @@ mod tests {
     use crate::store::LocalStore;
 
     #[tokio::test]
+    async fn quota_status_preserves_independent_pools_and_meter_cycles() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path().join("quota.sqlite"))
+            .await
+            .unwrap();
+        let pool = &store.pool;
+        let available = json!({"poolId": "main", "state": "available", "meters": [
+            {"meterId": "5h", "usedPercent": 5, "resetsAt": "2026-12-20T00:00:00Z"},
+            {"meterId": "7d", "usedPercent": 50, "resetsAt": "2026-12-26T00:00:00Z"}
+        ]});
+        let exhausted = json!({"poolId": "credits", "state": "exhausted", "meters": [
+            {"meterId": "balance", "remaining": 0}
+        ]});
+        let unknown = json!({"poolId": "unknown", "state": "unknown"});
+        let mut cycle_exhausted = available.clone();
+        cycle_exhausted["meters"][1]["usedPercent"] = json!(100);
+        for (pools, expected) in [
+            (vec![available.clone(), exhausted.clone()], "ok"),
+            (
+                vec![cycle_exhausted.clone(), exhausted.clone()],
+                "exhausted",
+            ),
+            (vec![exhausted.clone(), unknown.clone()], "ok"),
+            (vec![unknown], "ok"),
+            (vec![cycle_exhausted], "exhausted"),
+            (vec![available.clone()], "ok"),
+            (vec![], "unreported"),
+        ] {
+            save_quota_snapshot(
+                pool,
+                "agent",
+                "scope",
+                true,
+                Ok(Some(json!({"pools": pools}))),
+            )
+            .await
+            .unwrap();
+            let actual = get_agent_quota(pool, "agent", "scope").await.unwrap();
+            assert_eq!(actual["status"], expected, "pools: {pools:?}");
+            assert_eq!(actual["pools"], json!(pools));
+            let reset = quota_reset_hint(pool, "agent").await;
+            if pools.iter().any(|p| p["poolId"] == "main") {
+                assert_eq!(reset.as_deref(), Some("2026-12-20T00:00:00Z"));
+            } else {
+                assert_eq!(reset, None);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn quota_isolation_empty_vs_zero_turn_dedup_cost_reset_and_multi_currency() {
         let dir = tempfile::tempdir().unwrap();
         let store = LocalStore::open(dir.path().join("quota.sqlite"))
@@ -562,13 +617,27 @@ mod tests {
         .unwrap();
 
         // 3. Context occupancy (never summed into turn tokens) + cumulative cost delta + reset + multi-currency
-        record_context_usage(pool, "s1", Some(4096), Some(128000), Some((0.05, "USD")), Some("turn-1"))
-            .await
-            .unwrap();
+        record_context_usage(
+            pool,
+            "s1",
+            Some(4096),
+            Some(128000),
+            Some((0.05, "USD")),
+            Some("turn-1"),
+        )
+        .await
+        .unwrap();
         // Reset (0.01 < 0.05): MUST NOT extrapolate negative or bogus delta!
-        record_context_usage(pool, "s1", Some(5000), Some(128000), Some((0.01, "USD")), Some("turn-2"))
-            .await
-            .unwrap();
+        record_context_usage(
+            pool,
+            "s1",
+            Some(5000),
+            Some(128000),
+            Some((0.01, "USD")),
+            Some("turn-2"),
+        )
+        .await
+        .unwrap();
         // Another turn in EUR on same task -> currencies stay separate!
         record_turn_usage(
             pool,
@@ -589,9 +658,16 @@ mod tests {
         )
         .await
         .unwrap();
-        record_context_usage(pool, "s2", Some(1024), Some(64000), Some((0.02, "EUR")), Some("turn-3"))
-            .await
-            .unwrap();
+        record_context_usage(
+            pool,
+            "s2",
+            Some(1024),
+            Some(64000),
+            Some((0.02, "EUR")),
+            Some("turn-3"),
+        )
+        .await
+        .unwrap();
 
         let s1_usage = session_usage(pool, "s1").await.unwrap();
         assert_eq!(s1_usage["context"]["used"], 5000);

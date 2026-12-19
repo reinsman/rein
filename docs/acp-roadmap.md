@@ -282,8 +282,8 @@ Rein Session 是逻辑会话与业务历史的权威记录。ACP Session 标识�
 
 #### 1. 保存现场，补齐专项测试
 
-- [ ] 检查 `git status --short`、已暂存及未暂存差异和新增文件。逐项确认迁移、夹具、前后端源码与文档已纳入本地快照，排除密钥、临时数据与无关改动。记录本地提交号，不重置或覆盖用户工作。
-- [ ] 为 `src/acp/usage.rs` 的多池判定增加直接断言。覆盖主池可用且附加池耗尽、全部耗尽、空池、未知状态、单池多周期。检查原始池状态和重置提示，避免用整体状态推断特定模型可用。复跑文末三项测试。
+- [x] 检查 `git status --short`、已暂存及未暂存差异和新增文件。逐项确认迁移、夹具、前后端源码与文档已纳入本地快照，排除密钥、临时数据与无关改动。记录本地提交号，不重置或覆盖用户工作。
+- [x] 为 `src/acp/usage.rs` 的多池判定增加直接断言。覆盖主池可用且附加池耗尽、全部耗尽、空池、未知状态、单池多周期。检查原始池状态和重置提示，避免用整体状态推断特定模型可用。复跑文末三项测试。
 - [ ] 认证可用后，在隔离环境补验 8.5.2 与 8.7 的 Gemini CLI 生产执行，更新矩阵。区分握手、探测与完成 Run，禁止以握手替代。
 
 #### 2. 重跑 8.7-C 双 Agent 闭环
@@ -621,3 +621,10 @@ cargo +1.89.0 test --locked --lib acp::usage
 cargo +1.89.0 test --locked --test cli acp_quota_context_turn_usage
 cargo +1.89.0 test --locked --test cli workflow_roles_sequence_handoffs_and_responsible_task_repair
 ```
+
+#### Phase 8 收尾第一步 · 现场快照与额度专项
+
+- 本地 `acp` 原 HEAD `760132f`，无暂存修改。核对 39 个已跟踪变更和 11 个新文件，包含两份 SQLite 迁移、SDK 夹具、Rust/Console 源码与测试。忽略的构建产物、依赖目录和测试输出未纳入；检查变更中的凭证引用与常见密钥格式，未发现密钥实值。`git diff --cached --check` 通过；完整现场本地提交 `b2484e3`（50 文件）。
+- 新增 `quota_status_preserves_independent_pools_and_meter_cycles`，直接验证混合池、全部耗尽、未知池、空池、单池多周期、原始快照和重置时间。整体 `ok` 表示未确认全部池耗尽，不能据此推断特定模型可用。
+- Rust 1.89.0 锁定依赖专项：`cargo +1.89.0 test --locked --lib acp::usage` 2 passed；`cargo +1.89.0 test --locked --test cli acp_quota_context_turn_usage` 1 passed；`cargo +1.89.0 test --locked --test cli workflow_roles_sequence_handoffs_and_responsible_task_repair` 1 passed。均 0 failed / 0 ignored；筛选外用例留待全量回归。
+- 当前环境 `YICLOUD_API_KEY` 存在，`GEMINI_API_KEY` 缺失（只检查变量是否存在）。Gemini CLI 生产验收继续受阻，剩余真实双 Agent 验收可执行。
