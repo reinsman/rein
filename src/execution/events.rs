@@ -241,6 +241,11 @@ pub mod execution_event {
         Recovery(String),
         TurnStarted(serde_json::Value),
         TurnFinished(serde_json::Value),
+        PromptAccepted(serde_json::Value),
+        SessionState(serde_json::Value),
+        Quota(serde_json::Value),
+        ContextUsage(serde_json::Value),
+        TurnUsage(serde_json::Value),
         Result(super::ResultEvent),
     }
 }

@@ -410,6 +410,7 @@ impl Workflow {
                     directory, project: Some(project), group_requirement_id: Some(id.clone()),
                     agent_message: row.get::<String,_>("sender_kind")!="user", source_message_id: Some(message_id), role: crate::agent_access::RunRole::Group,
                     config: row.get::<Option<String>,_>("config").map(|value| serde_json::from_str(&value)).transpose()?.unwrap_or_default(),
+                    fail_fast_if_busy: true,
                     ..Default::default()
                 }).await
             }.await;

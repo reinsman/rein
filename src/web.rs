@@ -118,6 +118,8 @@ pub fn router(
             get(openviking_health).post(test_openviking_connection),
         )
         .route("/api/agents/{name}/events", get(events))
+        .route("/api/agents/{name}/quota", get(agent_quota))
+        .route("/api/agents/{name}/quota/refresh", post(refresh_agent_quota))
         .route("/api/events", get(state_events))
         .route("/api/runs", post(create_run))
         .route("/api/runs/{id}", get(run))
@@ -126,6 +128,29 @@ pub fn router(
         .route(
             "/api/sessions/{id}/config",
             get(session_config).put(update_session_config),
+        )
+        .route("/api/sessions/{id}/state", get(session_state))
+        .route("/api/sessions/{id}/usage", get(session_usage))
+        .route("/api/sessions/{id}/stop", post(stop_session))
+        .route(
+            "/api/sessions/{id}/inbox",
+            get(session_inbox).post(send_session_inbox),
+        )
+        .route(
+            "/api/sessions/{id}/inbox/resume",
+            post(resume_session_inbox),
+        )
+        .route(
+            "/api/sessions/{id}/inbox/{msg_id}",
+            axum::routing::patch(edit_session_inbox).delete(withdraw_session_inbox),
+        )
+        .route(
+            "/api/sessions/{id}/inbox/{msg_id}/read",
+            post(read_session_inbox),
+        )
+        .route(
+            "/api/sessions/{id}/inbox/{msg_id}/resolve",
+            post(resolve_session_inbox),
         )
         .route("/api/runs/{id}/fork-context", get(chat_fork_context))
         .route(
@@ -190,6 +215,7 @@ pub fn router(
             get(workflow_file).post(save_workflow_file),
         )
         .route("/api/tasks", get(tasks).post(create_task))
+        .route("/api/tasks/{id}/usage", get(task_usage))
         .route(
             "/api/requirements/{id}/chat",
             get(group_history).post(post_group_chat),
@@ -1013,6 +1039,30 @@ async fn resource_operation(
                 operation: crate::platform::Operation::Todo(op),
             }
         }
+        ("GET", ["api", "sessions", id, "inbox"]) => Op::Platform {
+            operation: crate::platform::Operation::Session(crate::platform::SessionOps::Inbox(
+                crate::platform::SessionInboxOps::List { id: (*id).into() },
+            )),
+        },
+        ("POST", ["api", "sessions", id, "inbox"]) => {
+            let input = match body::<crate::acp::inbox::EnqueueInput>(request).await {
+                Ok(v) => v,
+                Err(response) => return response,
+            };
+            let reply = state.workflow.send_session_inbox(id, agent, input).await;
+            return match reply {
+                Ok(data) => Json(data).into_response(),
+                Err(err) => ApiError::from(err).into_response(),
+            };
+        }
+        ("POST", ["api", "sessions", id, "inbox", msg_id, "read"]) => Op::Platform {
+            operation: crate::platform::Operation::Session(crate::platform::SessionOps::Inbox(
+                crate::platform::SessionInboxOps::Read {
+                    id: (*id).into(),
+                    message_id: (*msg_id).into(),
+                },
+            )),
+        },
         _ => {
             return (
                 StatusCode::FORBIDDEN,
@@ -1377,6 +1427,79 @@ async fn delete_agent_memory(
 }
 async fn session_config(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
     Ok(Json(s.local.session_config(&id).await?))
+}
+async fn session_state(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(s.local.session_state(&id).await?))
+}
+async fn agent_quota(State(s): State<WebState>, Path(name): Path<String>) -> ApiResult {
+    Ok(Json(s.local.agent_quota(&name).await?))
+}
+async fn refresh_agent_quota(State(s): State<WebState>, Path(name): Path<String>) -> ApiResult {
+    Ok(Json(s.local.refresh_agent_quota(&name).await?))
+}
+async fn session_usage(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(s.local.session_usage(&id).await?))
+}
+async fn task_usage(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(s.local.task_usage(&id).await?))
+}
+async fn stop_session(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(s.local.stop_session(&id).await?))
+}
+async fn session_inbox(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(s.local.inbox_list(&id).await?))
+}
+async fn send_session_inbox(
+    State(s): State<WebState>,
+    Path(id): Path<String>,
+    Json(input): Json<crate::acp::inbox::EnqueueInput>,
+) -> ApiResult {
+    Ok(Json(s.workflow.send_session_inbox(&id, None, input).await?))
+}
+#[derive(Deserialize)]
+struct InboxEditBody {
+    body: String,
+    #[serde(default)]
+    config_snapshot: Option<crate::acp::config::ConfigOverrides>,
+}
+async fn edit_session_inbox(
+    State(s): State<WebState>,
+    Path((id, msg_id)): Path<(String, String)>,
+    Json(edit): Json<InboxEditBody>,
+) -> ApiResult {
+    Ok(Json(
+        s.local
+            .inbox_edit(&id, &msg_id, &edit.body, edit.config_snapshot.as_ref())
+            .await?,
+    ))
+}
+async fn withdraw_session_inbox(
+    State(s): State<WebState>,
+    Path((id, msg_id)): Path<(String, String)>,
+) -> ApiResult {
+    Ok(Json(s.local.inbox_withdraw(&id, &msg_id).await?))
+}
+async fn read_session_inbox(
+    State(s): State<WebState>,
+    Path((id, msg_id)): Path<(String, String)>,
+) -> ApiResult {
+    Ok(Json(s.local.inbox_mark_read(&id, &msg_id).await?))
+}
+#[derive(Deserialize)]
+struct InboxResolveBody {
+    action: String,
+}
+async fn resolve_session_inbox(
+    State(s): State<WebState>,
+    Path((id, msg_id)): Path<(String, String)>,
+    Json(body): Json<InboxResolveBody>,
+) -> ApiResult {
+    Ok(Json(
+        s.local.inbox_resolve(&id, &msg_id, &body.action).await?,
+    ))
+}
+async fn resume_session_inbox(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(s.local.inbox_resume(&id).await?))
 }
 #[derive(Deserialize)]
 struct SessionConfigEdit {

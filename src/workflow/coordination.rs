@@ -782,6 +782,7 @@ impl Workflow {
                         requirement_id: Some(requirement.clone()),
                         role: RunRole::GroupCoordinator,
                         source_message_id: Some(origin.source),
+                        fail_fast_if_busy: true,
                         ..Default::default()
                     },
                 )

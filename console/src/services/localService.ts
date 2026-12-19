@@ -38,6 +38,144 @@ export type RunUsage = {
   cache_read_tokens?: number
   cache_write_tokens?: number
 }
+export type SessionRuntimeState = {
+  session_id: string
+  agent_id: string
+  protocol_version: number | null
+  foreground_state: string
+  stop_reason: string | null
+  background_state: string
+  background_snapshot: unknown[] | null
+  replaying: boolean
+  auto_dispatch_paused: boolean
+  pause_reason: string | null
+  active_turn_id: string | null
+  updated_at: string | null
+  live_worker: {
+    protocol_version: number | null
+    active: boolean
+    background_busy: boolean
+    spawn_count: number
+  } | null
+}
+export type InboxMessageRecord = {
+  id: string
+  session_id: string
+  seq: number
+  idempotency_key: string | null
+  sender_kind: string
+  sender_id: string
+  delivery_mode: 'queue' | 'steer' | 'notify'
+  body: string
+  config_snapshot: Record<string, unknown>
+  task_id: string | null
+  attempt_id: string | null
+  reply_to_message_id: string | null
+  state: string
+  protocol_message_id: string | null
+  turn_id: string | null
+  error: string | null
+  created_at: string
+  updated_at: string
+  delivered_at: string | null
+}
+export type MessageDeliveryRecord = {
+  id: string
+  message_id: string
+  session_id: string
+  run_id: string | null
+  attempt_id: string | null
+  turn_id: string | null
+  delivery_mode: string
+  protocol_version: number
+  protocol_message_id: string | null
+  state: string
+  error: string | null
+  created_at: string
+  acked_at: string | null
+}
+export type SessionInboxSnapshot = {
+  session_id: string
+  session_state: SessionRuntimeState
+  messages: InboxMessageRecord[]
+  deliveries: MessageDeliveryRecord[]
+}
+export type QuotaMeterRecord = {
+  meterId: string
+  label?: string | null
+  usedPercent?: number | null
+  used?: number | null
+  limit?: number | null
+  remaining?: number | null
+  unit?: string | null
+  window?: string | null
+  resetsAt?: string | null
+  status?: string | null
+}
+export type QuotaPoolRecord = {
+  poolId: string
+  label?: string | null
+  description?: string | null
+  state?: string | null
+  meters: QuotaMeterRecord[]
+}
+export type AgentQuotaSnapshot = {
+  agent_id: string
+  auth_scope: string
+  status: string
+  pools: QuotaPoolRecord[]
+  last_error: string | null
+  updated_at: string | null
+  stale: boolean
+}
+export type TurnUsageRecord = {
+  turn_id: string
+  session_id: string
+  run_id: string | null
+  attempt_id: string | null
+  task_id: string | null
+  model: string | null
+  protocol_version: number | null
+  source: string
+  input_tokens: number | null
+  output_tokens: number | null
+  total_tokens: number | null
+  thought_tokens: number | null
+  cached_read_tokens: number | null
+  cached_write_tokens: number | null
+  cost_delta: number | null
+  cost_currency: string | null
+  cost_source: string | null
+  recorded_at: string
+}
+export type UsageTotals = {
+  input_tokens: number | null
+  output_tokens: number | null
+  total_tokens: number | null
+  thought_tokens: number | null
+  cached_read_tokens: number | null
+  cached_write_tokens: number | null
+}
+export type SessionUsageSummary = {
+  session_id: string
+  context: { used: number | null; size: number | null; updated_at: string } | null
+  session_cost: { amount: number; currency: string; source: string } | null
+  totals: UsageTotals
+  incomplete: boolean
+  turn_count: number
+  reported_turn_count: number
+  cost_by_currency: Record<string, number>
+  turns: TurnUsageRecord[]
+}
+export type TaskUsageSummary = {
+  task_id: string
+  totals: UsageTotals
+  incomplete: boolean
+  turn_count: number
+  reported_turn_count: number
+  cost_by_currency: Record<string, number>
+  turns: TurnUsageRecord[]
+}
 export type AgentRun = {
   id: string
   attemptId: string
@@ -365,6 +503,84 @@ export const localService = {
         body: JSON.stringify({ attempt_id: run.attemptId, command_id, instruction }),
       },
     )
+  },
+  sessionState(sessionId: string, signal?: AbortSignal) {
+    return request<SessionRuntimeState>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/state`,
+      { signal },
+    )
+  },
+  sessionInbox(sessionId: string, signal?: AbortSignal) {
+    return request<SessionInboxSnapshot>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/inbox`,
+      { signal },
+    )
+  },
+  sendInbox(
+    sessionId: string,
+    payload: {
+      delivery_mode: 'queue' | 'steer' | 'notify'
+      body: string
+      idempotency_key?: string
+      config_snapshot?: Record<string, unknown>
+      task_id?: string
+      attempt_id?: string
+    },
+  ) {
+    return request<{ message: InboxMessageRecord; created: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/inbox`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    )
+  },
+  editInbox(sessionId: string, messageId: string, body: string) {
+    return request<{ message: InboxMessageRecord }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/inbox/${encodeURIComponent(messageId)}`,
+      { method: 'PATCH', body: JSON.stringify({ body }) },
+    )
+  },
+  withdrawInbox(sessionId: string, messageId: string) {
+    return request<{ message: InboxMessageRecord }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/inbox/${encodeURIComponent(messageId)}`,
+      { method: 'DELETE' },
+    )
+  },
+  resolveInbox(sessionId: string, messageId: string, action: 'confirmed' | 'discard') {
+    return request<{ message: InboxMessageRecord }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/inbox/${encodeURIComponent(messageId)}/resolve`,
+      { method: 'POST', body: JSON.stringify({ action }) },
+    )
+  },
+  resumeInbox(sessionId: string) {
+    return request<SessionRuntimeState>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/inbox/resume`,
+      { method: 'POST' },
+    )
+  },
+  stopSession(sessionId: string) {
+    return request<{
+      session_id: string
+      stopped_run_id: string | null
+      auto_dispatch_paused: boolean
+      preserved_queued: number
+      session_state: SessionRuntimeState
+    }>(`/api/sessions/${encodeURIComponent(sessionId)}/stop`, { method: 'POST' })
+  },
+  agentQuota(name: string, signal?: AbortSignal) {
+    return request<AgentQuotaSnapshot>(`/api/agents/${encodeURIComponent(name)}/quota`, { signal })
+  },
+  refreshAgentQuota(name: string) {
+    return request<AgentQuotaSnapshot>(`/api/agents/${encodeURIComponent(name)}/quota/refresh`, {
+      method: 'POST',
+    })
+  },
+  sessionUsage(sessionId: string, signal?: AbortSignal) {
+    return request<SessionUsageSummary>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/usage`,
+      { signal },
+    )
+  },
+  taskUsage(taskId: string, signal?: AbortSignal) {
+    return request<TaskUsageSummary>(`/api/tasks/${encodeURIComponent(taskId)}/usage`, { signal })
   },
   async projects() {
     return (await request<{ projects: Project[] }>('/api/projects')).projects

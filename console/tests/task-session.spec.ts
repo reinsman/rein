@@ -116,33 +116,31 @@ for (const provider of ['pi', 'codex']) {
         pending.resolve()
       }
     }
+    // v1 task session disables Steer and routes Queue through backend Session Inbox
+    await expect(detail.getByRole('button', { name: '发送指导', exact: true })).toBeDisabled()
     await sendWhileReopening(
-      detail.getByRole('button', { name: '发送指导', exact: true }),
-      `**/api/runs/${running.run_id}/instruction`,
-      () => input.press(provider === 'pi' ? 'Control+Enter' : 'Meta+Enter'),
+      detail.getByRole('button', { name: '排队发送', exact: true }),
+      `**/api/sessions/${original.run.session_id}/inbox`,
+      () => input.press('Enter'),
     )
     await expect(input).toHaveValue('')
     await expect(
       detail.getByText('先补齐空目录的测试，再修改回退逻辑。', { exact: true }),
     ).toBeVisible()
-    await expect(detail).toContainText(/已排队，本轮结束后执行|Agent 已接收/)
+    await expect(detail.getByText('已排队，本轮执行结束后发送')).toBeVisible()
     const after = await (await request.get(`/api/runs/${running.run_id}`)).json()
     expect(after.run.session_id).toBe(original.run.session_id)
     expect(after.run.attempt_id).toBe(original.run.attempt_id)
     expect(after.run.state).toBe('running')
-    const guidance = after.command_acks.find((ack: { instruction?: string }) => ack.instruction)
-    expect(['COMMAND_ACK_STATE_RECEIVED', 'COMMAND_ACK_STATE_APPLIED']).toContain(guidance.state)
+    const inboxBefore = await (
+      await request.get(`/api/sessions/${original.run.session_id}/inbox`)
+    ).json()
     expect(
-      (
-        await request.post(`/api/runs/${running.run_id}/instruction`, {
-          data: {
-            attempt_id: after.run.attempt_id,
-            command_id: guidance.commandId,
-            instruction: guidance.instruction,
-          },
-        })
-      ).ok(),
-    ).toBeTruthy()
+      inboxBefore.messages.some(
+        (m: { body: string; state: string }) =>
+          m.body === '先补齐空目录的测试，再修改回退逻辑。' && m.state === 'queued',
+      ),
+    ).toBe(true)
     if (provider === 'pi') {
       for (const width of [1440, 390]) {
         await page.setViewportSize({ width, height: 900 })
@@ -175,33 +173,14 @@ for (const provider of ['pi', 'codex']) {
       'aria-selected',
       'true',
     )
-    await expect(detail).toContainText(/已排队，本轮结束后执行|Agent 已接收/)
+    // Backend Inbox queue survives full page reload!
+    await expect(detail.getByText('已排队，本轮执行结束后发送')).toBeVisible()
     await expect(input).toHaveValue('')
     await expect(detail.getByText('先补齐空目录的测试，再修改回退逻辑。', { exact: true })).toBeVisible()
-    await page.route(
-      `**/api/runs/${running.run_id}/instruction`,
-      async (route) => {
-        await route.fulfill({
-          json: {
-            commandId: 'rejected-guidance-test',
-            state: 'COMMAND_ACK_STATE_REJECTED',
-            errorCode: 'agent_rejected',
-          },
-        })
-      },
-      { times: 1 },
-    )
-    await input.fill('reject-guidance')
-    const steer = detail.getByRole('button', { name: '发送指导', exact: true })
-    await expect(steer).toBeEnabled()
-    await steer.click()
-    await expect(detail.getByRole('alert')).toContainText('Agent 未接收指导')
-    await expect(input).toHaveValue('reject-guidance')
-    await input.press('Enter')
-    await expect(detail.getByText('已排队，本轮执行结束后发送')).toBeVisible()
+    // Withdraw restores message to input draft
     await detail.getByRole('button', { name: '撤回', exact: true }).click()
-    await expect(input).toHaveValue('reject-guidance')
-    await input.fill('停止以后还能继续讨论吗？')
+    await expect(input).toHaveValue('先补齐空目录的测试，再修改回退逻辑。')
+    await input.fill('停止以后保留在队列中')
     await input.press('Enter')
     await expect(detail.getByText('已排队，本轮执行结束后发送')).toBeVisible()
     await expect(input).toHaveValue('')
@@ -212,20 +191,14 @@ for (const provider of ['pi', 'codex']) {
         ).json()
       ).runs
     expect(await checkHistory()).toHaveLength(1)
-    const queuedResponse = page.waitForResponse(
-      (response) =>
-        response.url().endsWith(`/api/tasks/${task.id}/chat`) &&
-        response.request().method() === 'POST',
-    )
+    // Stopping the task pauses auto-dispatch and preserves queued message without auto-sending
     await detail.getByRole('button', { name: '停止任务', exact: true }).click()
     await expect(detail.getByRole('button', { name: '开始任务', exact: true })).toBeEnabled()
     await detail.getByRole('button', { name: '关闭任务详情', exact: true }).click()
     await expect(detail).toHaveCount(0)
-    expect((await queuedResponse).ok()).toBeTruthy()
     await taskCard.click()
-    await expect(detail.getByText(/^Hello [12]$/)).toBeVisible()
-    expect(await checkHistory()).toHaveLength(2)
-    await expect(detail).toContainText(/已排队，本轮结束后执行|Agent 已接收/)
+    await expect(detail.getByText('停止以后保留在队列中', { exact: true })).toBeVisible()
+    expect(await checkHistory()).toHaveLength(1)
     const stopped = (await (await request.get('/api/tasks')).json()).tasks.find(
       (item: { id: string }) => item.id === task.id,
     )

@@ -83,6 +83,7 @@ pub fn prepare_source(directory: &Path) -> Result<()> {
                             | "77ff6cc3e05bbc186341df40c39b0cee19eb7137f71e82cf7c39706841e65a79"
                             | "7c224e31aa161ce75117a49c114cbefd872a8045bd7226cde95d898c40b1a1e6"
                             | "86441e9402fa97783fc97cad85f92bcde6adb7bbc4301e9bce75cfa52f83e196"
+                            | "73e4ce926598b8602fe26e3a0cd85f4f30bbb7f389db93e5f4ea2a94063d72a9"
                     ));
             if digest != bundled_digest && (matches_tracked || matches_legacy) {
                 super::write_file(&path, contents.as_bytes(), true)?;

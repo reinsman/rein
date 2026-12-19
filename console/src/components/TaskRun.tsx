@@ -4,7 +4,6 @@ import { Alert, Button, InputBase, Paper } from '@mui/material'
 import {
   chatErrorMessage,
   localService,
-  instructionError,
   request,
   toUpdate,
   terminalRun,
@@ -12,13 +11,17 @@ import {
   type RunUpdate,
 } from '../services/localService'
 import type { Agent } from '../types'
-import { workflowService, type QueueTask } from '../services/workflow'
+import { type QueueTask } from '../services/workflow'
 import { RunMessages } from './AgentChat'
 import { RunChanges } from './RunChanges'
 import { AgentAvatar, ChatSendButton } from './shared'
 import { preferencesService } from '../services/preferences'
 import { chatEnter, steerShortcut, useChatDraft } from './chatDraft'
 import { FollowupStatus } from './FollowupStatus'
+import { SessionInboxPanel } from './SessionInboxPanel'
+import { useSessionInbox } from './sessionInbox'
+import { SessionUsageBadge } from './UsageIndicator'
+import { acpConfig, snapshotConfig } from '../services/acpConfig'
 
 export function TaskRun({
   task,
@@ -38,7 +41,6 @@ export function TaskRun({
     setSending,
     finishSend,
     queued,
-    queueFollowup,
     withdrawFollowup,
   } = useChatDraft(`task:${task.id}`)
   const [records, setRecords] = useState<RunUpdate[]>([])
@@ -163,14 +165,16 @@ export function TaskRun({
   }, [records, artifacts])
   const followup = !!current && current.run.id !== id
   const ended = !!current && terminalRun(current.run)
+  const active = !!current && !ended
+  const inbox = useSessionInbox(current?.run.sessionId, active, records.length)
   const canGuide =
     !!current &&
     (followup || (task.status === 'running' && !task.paused && task.run_id === current.run.id)) &&
     current.run.state === 'RUN_STATE_RUNNING' &&
     !current.run.cancelRequested &&
-    Boolean(agent)
+    Boolean(agent) &&
+    inbox.canSteer
   const canChat = ended && task.status !== 'running' && !!agent?.online
-  const active = !!current && !ended
   const canQueue = active && !!agent?.online
   const canSend = canChat || canQueue
   async function postChat(prompt: string, request_id: string) {
@@ -180,14 +184,8 @@ export function TaskRun({
     })
     await refresh.current(run.run_id)
   }
-  async function taskReady(signal: AbortSignal) {
-    const { task: latest } = await workflowService.task(task.id, signal)
-    if (!latest || (latest.run_id ?? latest.last_run_id) !== id)
-      throw new Error('任务会话已切换，请检查排队消息')
-    return latest.status !== 'running'
-  }
   async function send(steer = false) {
-    if (!current || sending || stopping || (steer ? !canGuide : !canSend || queued)) return
+    if (!current || sending || stopping || (steer ? !canGuide : !canSend)) return
     const text = draft.trim()
     if (!text) return
     if (new TextEncoder().encode(text).length > 48 * 1024) {
@@ -196,7 +194,23 @@ export function TaskRun({
     }
     setSendError('')
     if (!steer && canQueue) {
-      await queueFollowup(current.run.id, postChat, taskReady)
+      setSending(true)
+      try {
+        const config = snapshotConfig(await acpConfig.session(current.run.sessionId))
+        await localService.sendInbox(current.run.sessionId, {
+          delivery_mode: 'queue',
+          body: text,
+          idempotency_key: crypto.randomUUID(),
+          config_snapshot: config as Record<string, unknown>,
+          task_id: task.status === 'running' ? task.id : undefined,
+        })
+        finishSend()
+        await inbox.reload()
+      } catch (failure) {
+        setSendError(failure instanceof Error ? failure.message : '排队消息发送失败，请重试。')
+      } finally {
+        setSending(false)
+      }
       return
     }
     const key = `${steer ? current.run.attemptId : current.run.sessionId}:${text}`
@@ -205,13 +219,14 @@ export function TaskRun({
     try {
       followBottom.current = true
       if (steer) {
-        const ack = await localService.instruct(current.run, text, sendRequest.current.id)
+        await localService.sendInbox(current.run.sessionId, {
+          delivery_mode: 'steer',
+          body: text,
+          idempotency_key: sendRequest.current.id,
+          task_id: task.status === 'running' ? task.id : undefined,
+        })
+        await inbox.reload()
         await refresh.current()
-        const error = instructionError(ack)
-        if (error) {
-          if (ack.state === 'COMMAND_ACK_STATE_REJECTED') sendRequest.current = null
-          throw new Error(error)
-        }
       } else {
         await postChat(text, sendRequest.current.id)
       }
@@ -232,7 +247,8 @@ export function TaskRun({
     setStopping(true)
     setSendError('')
     try {
-      await localService.cancel(current.run, crypto.randomUUID())
+      await localService.stopSession(current.run.sessionId)
+      await inbox.reload()
       await refresh.current()
     } catch (failure) {
       setSendError(failure instanceof Error ? failure.message : '停止对话失败。')
@@ -320,6 +336,25 @@ export function TaskRun({
                 />
               )
             })}
+            {inbox.steerMessages.map((msg) => (
+              <div key={msg.id} className="message message-user message-steer">
+                <div className="message-content">
+                  <div className="message-author">
+                    <strong>你 · 指导（Steer）</strong>
+                    <span className="muted">
+                      {msg.state === 'accepted' || msg.state === 'delivered'
+                        ? 'Agent 已接收'
+                        : msg.state === 'delivering'
+                          ? '正在发送…'
+                          : msg.state}
+                    </span>
+                  </div>
+                  <Paper elevation={0} className="message-bubble">
+                    <span>{msg.body}</span>
+                  </Paper>
+                </div>
+              </div>
+            ))}
           </>
         ) : (
           <p className="muted">
@@ -334,6 +369,21 @@ export function TaskRun({
       <div className="task-session-composer">
         {sendError && <Alert severity="error">{sendError}</Alert>}
         {queued && <FollowupStatus followup={queued} onWithdraw={withdrawFollowup} />}
+        <SessionInboxPanel
+          pendingMessages={inbox.pendingMessages}
+          paused={inbox.paused}
+          pauseReason={inbox.pauseReason}
+          busyId={inbox.busyId}
+          resuming={inbox.resuming}
+          inboxError={inbox.inboxError}
+          onEdit={inbox.editMessage}
+          onWithdraw={async (msgId) => {
+            const text = await inbox.withdrawMessage(msgId)
+            if (text) setDraft(draft ? `${text}\n\n${draft}` : text)
+          }}
+          onResolve={inbox.resolveUncertain}
+          onResume={inbox.resume}
+        />
         <Paper
           component="form"
           variant="outlined"
@@ -361,6 +411,11 @@ export function TaskRun({
           <div className="composer-actions">
             <span className="hub-connection-note">{sending ? '正在发送…' : '当前任务会话'}</span>
             <span className="spacer" />
+            <SessionUsageBadge
+              sessionId={current?.run.sessionId}
+              taskId={task.id}
+              tick={`${records.length}:${current?.run.state || ''}:${current?.events.length || 0}`}
+            />
             {followup && !ended && (
               <Button
                 disabled={stopping || current.run.cancelRequested}
@@ -369,10 +424,15 @@ export function TaskRun({
                 停止回复
               </Button>
             )}
-            {canGuide && (
+            {active && (
               <Button
                 size="small"
-                disabled={sending || stopping || !draft.trim()}
+                title={
+                  canGuide
+                    ? `${steerShortcut} 立即指导（Steer）`
+                    : '当前连接不支持运行中 Steer（需要已验证的 ACP v2），请使用排队发送（Queue）'
+                }
+                disabled={!canGuide || sending || stopping || !draft.trim()}
                 onClick={() => void send(true)}
               >
                 发送指导
@@ -383,7 +443,7 @@ export function TaskRun({
               sendMode={sendMode}
               active={active}
               canGuide={canGuide}
-              disabled={!canSend || sending || stopping || !!queued || !draft.trim()}
+              disabled={!canSend || sending || stopping || !draft.trim()}
             />
           </div>
         </Paper>

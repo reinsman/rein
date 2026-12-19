@@ -1,14 +1,21 @@
-//! Owns live ACP sessions and their per-turn authorization leases.
+//! Owns live ACP sessions (dual-version v2/v1), independent probe pool, and per-turn authorization leases.
 use super::{
-    client::{self, CurrentTurn, Event, Launch, LiveSession, RunRequest},
-    process::Process,
+    client::{
+        self, CurrentTurn, Event, Launch, LiveSession, ProbeResult, RunRequest, SteerRequest,
+        TurnResult, V2SessionShared,
+    },
+    protocol::{
+        ForegroundState, ManagedSlot, ManagedTransport, NegotiatedInit, v1_outcome_to_v2,
+        v2_configs_to_v1, v2_permission_to_v1, v2_stop_reason_label, v2_update_to_v1,
+    },
 };
 use agent_client_protocol::{
     Agent, Client,
     schema::ProtocolVersion,
-    v1::{ConnectionTo, schema::*},
+    v1::{ConnectionTo as V1Connection, schema::*},
+    v2::{ConnectionTo as V2Connection, InitializeOutcome, schema as v2s},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::os::unix::ffi::OsStrExt;
 use std::{
@@ -19,7 +26,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU16, Ordering},
     },
     time::Duration,
 };
@@ -30,21 +37,131 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 pub const TOKEN_FILE_ENV: &str = "REIN_RUN_ACCESS_FILE";
-const MAX_PROCESSES: usize = 4;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ProbeKey {
+    pub agent_id: String,
+    pub cwd: PathBuf,
+    pub config_fingerprint: String,
+    pub auth_scope: String,
+}
+
+#[derive(Clone)]
+pub struct ProbeOutcome {
+    pub initialized: NegotiatedInit,
+    pub options: Vec<SessionConfigOption>,
+    pub quota: Option<serde_json::Value>,
+    pub quota_error: Option<String>,
+    pub spawn_count: usize,
+}
+
+impl From<ProbeResult> for ProbeOutcome {
+    fn from(value: ProbeResult) -> Self {
+        Self {
+            initialized: value.initialized,
+            options: value.options,
+            quota: value.quota,
+            quota_error: value.quota_error,
+            spawn_count: value.spawn_count,
+        }
+    }
+}
+
+type ProbeChannel = tokio::sync::watch::Receiver<Option<Result<ProbeOutcome, String>>>;
+
+#[derive(Clone)]
+pub struct ProbePool {
+    semaphore: Arc<tokio::sync::Semaphore>,
+    in_flight: Arc<Mutex<HashMap<ProbeKey, ProbeChannel>>>,
+    max_probe_processes: usize,
+}
+
+impl Default for ProbePool {
+    fn default() -> Self {
+        Self::new(crate::DEFAULT_MAX_PROBE_PROCESSES)
+    }
+}
+
+impl ProbePool {
+    pub fn new(max_probe_processes: usize) -> Self {
+        let limit = max_probe_processes.max(1);
+        Self {
+            semaphore: Arc::new(tokio::sync::Semaphore::new(limit)),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
+            max_probe_processes: limit,
+        }
+    }
+
+    pub fn max_probe_processes(&self) -> usize {
+        self.max_probe_processes
+    }
+
+    pub async fn probe(&self, key: ProbeKey, mut launch: Launch) -> Result<ProbeOutcome> {
+        let (mut rx, leader) = {
+            let mut map = self.in_flight.lock().await;
+            if let Some(existing) = map.get(&key) {
+                (existing.clone(), None)
+            } else {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                map.insert(key.clone(), rx.clone());
+                (rx, Some(tx))
+            }
+        };
+        if let Some(tx) = leader {
+            launch.startup_timeout = launch.startup_timeout.min(Duration::from_secs(30));
+            let permit = self
+                .semaphore
+                .clone()
+                .acquire_owned()
+                .await
+                .context("probe pool closed")?;
+            let result = client::probe(launch).await.map(ProbeOutcome::from);
+            drop(permit);
+            self.in_flight.lock().await.remove(&key);
+            let mapped = match &result {
+                Ok(outcome) => Ok(outcome.clone()),
+                Err(error) => Err(format!("{error:#}")),
+            };
+            let _ = tx.send(Some(mapped));
+            return result;
+        }
+        loop {
+            if let Some(outcome) = rx.borrow().clone() {
+                return outcome.map_err(anyhow::Error::msg);
+            }
+            if rx.changed().await.is_err() {
+                anyhow::bail!("coalesced ACP probe terminated unexpectedly");
+            }
+        }
+    }
+}
 
 struct Job {
     request: RunRequest,
     events: mpsc::Sender<Event>,
     cancel: CancellationToken,
     token: Option<String>,
-    response: oneshot::Sender<Result<PromptResponse>>,
+    response: oneshot::Sender<Result<TurnResult>>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LiveSessionStatus {
+    pub protocol_version: Option<u16>,
+    pub active: bool,
+    pub background_busy: bool,
+    pub spawn_count: usize,
 }
 
 struct Worker {
     signature: [u8; 32],
     jobs: mpsc::Sender<Job>,
+    steer: mpsc::Sender<SteerRequest>,
     stop: CancellationToken,
     active: Arc<AtomicBool>,
+    protocol_version: Arc<AtomicU16>,
+    background_busy: Arc<AtomicBool>,
+    last_used: Arc<std::sync::Mutex<std::time::Instant>>,
+    slot: ManagedSlot,
     task: JoinHandle<Result<()>>,
 }
 
@@ -67,9 +184,41 @@ impl std::fmt::Display for RunFailure {
 }
 impl std::error::Error for RunFailure {}
 
-#[derive(Clone, Default)]
+#[derive(Debug, Clone)]
+pub enum BackgroundSessionEvent {
+    StateChanged {
+        session_key: String,
+        foreground: ForegroundState,
+        stop_reason: Option<String>,
+        background: super::protocol::BackgroundStatus,
+    },
+    AutonomousTurnStarted {
+        session_key: String,
+        turn_id: String,
+    },
+    AutonomousTurnFinished {
+        session_key: String,
+        turn_id: String,
+        stop_reason: Option<String>,
+        usage: Option<super::protocol::NormalizedUsage>,
+    },
+    BackgroundTimedOut {
+        session_key: String,
+        reason: String,
+    },
+}
+
+#[derive(Clone)]
 pub struct SessionPool {
     workers: Arc<Mutex<HashMap<String, Worker>>>,
+    max_processes: usize,
+    observer: Option<mpsc::UnboundedSender<BackgroundSessionEvent>>,
+}
+
+impl Default for SessionPool {
+    fn default() -> Self {
+        Self::new(crate::DEFAULT_MAX_PROCESSES)
+    }
 }
 
 struct LeaseFile(Option<PathBuf>);
@@ -128,6 +277,92 @@ impl Drop for LeaseFile {
 }
 
 impl SessionPool {
+    pub fn new(max_processes: usize) -> Self {
+        Self {
+            workers: Arc::new(Mutex::new(HashMap::new())),
+            max_processes: max_processes.max(1),
+            observer: None,
+        }
+    }
+
+    pub fn with_observer(
+        max_processes: usize,
+        observer: mpsc::UnboundedSender<BackgroundSessionEvent>,
+    ) -> Self {
+        Self {
+            workers: Arc::new(Mutex::new(HashMap::new())),
+            max_processes: max_processes.max(1),
+            observer: Some(observer),
+        }
+    }
+
+    pub fn max_processes(&self) -> usize {
+        self.max_processes
+    }
+
+    pub async fn live_worker_count(&self) -> usize {
+        let workers = self.workers.lock().await;
+        workers
+            .values()
+            .filter(|worker| !worker.jobs.is_closed())
+            .count()
+    }
+
+    pub async fn protocol_version(&self, session_key: &str) -> Option<u16> {
+        let workers = self.workers.lock().await;
+        let version = workers
+            .get(session_key)
+            .map(|w| w.protocol_version.load(Ordering::Acquire))?;
+        (version > 0).then_some(version)
+    }
+
+    pub async fn session_status(&self, session_key: &str) -> Option<LiveSessionStatus> {
+        let workers = self.workers.lock().await;
+        let worker = workers.get(session_key)?;
+        if worker.jobs.is_closed() {
+            return None;
+        }
+        let version = worker.protocol_version.load(Ordering::Acquire);
+        Some(LiveSessionStatus {
+            protocol_version: (version > 0).then_some(version),
+            active: worker.active.load(Ordering::Acquire),
+            background_busy: worker.background_busy.load(Ordering::Acquire),
+            spawn_count: worker.slot.spawn_count(),
+        })
+    }
+
+    /// Send a mid-turn Steer prompt directly on a verified active ACP v2 session.
+    /// Never cancels or simulates Steer on v1 connections.
+    pub async fn steer(&self, session_key: &str, prompt: Vec<ContentBlock>) -> Result<String> {
+        let steer_tx = {
+            let workers = self.workers.lock().await;
+            let worker = workers
+                .get(session_key)
+                .context("no active ACP session for Steer; use Queue instead")?;
+            let version = worker.protocol_version.load(Ordering::Acquire);
+            ensure!(
+                version == 2,
+                "Steer requires a verified ACP v2 connection (current protocol: v{version}); use Queue instead"
+            );
+            ensure!(
+                worker.active.load(Ordering::Acquire),
+                "session is not currently running a foreground turn; use Queue instead"
+            );
+            worker.steer.clone()
+        };
+        let (reply_tx, reply_rx) = oneshot::channel();
+        steer_tx
+            .send(SteerRequest {
+                prompt,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("ACP v2 session closed before accepting Steer"))?;
+        reply_rx
+            .await
+            .context("ACP v2 session did not acknowledge Steer")?
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn run(
         &self,
@@ -138,9 +373,15 @@ impl SessionPool {
         events: mpsc::Sender<Event>,
         cancel: CancellationToken,
         idle_ttl: Duration,
-    ) -> Result<PromptResponse> {
+    ) -> Result<TurnResult> {
         if cancel.is_cancelled() {
-            return Ok(PromptResponse::new(StopReason::Cancelled));
+            return Ok(TurnResult {
+                protocol_version: self.protocol_version(session_key).await.unwrap_or(1),
+                stop_reason: StopReason::Cancelled,
+                stop_reason_label: "cancelled".into(),
+                message_id: None,
+                usage: None,
+            });
         }
         let token = launch
             .env
@@ -192,25 +433,41 @@ impl SessionPool {
             workers.remove(&key).unwrap().shutdown().await?;
         }
         if !workers.contains_key(session_key) {
-            if workers.len() >= MAX_PROCESSES {
+            if workers.len() >= self.max_processes {
+                // Prefer evicting an idle worker with NO active background work first.
                 let idle = workers
                     .iter()
-                    .find_map(|(id, worker)| {
-                        (!worker.active.load(Ordering::Acquire)).then(|| id.clone())
+                    .filter(|(_, worker)| {
+                        !worker.active.load(Ordering::Acquire)
+                            && !worker.background_busy.load(Ordering::Acquire)
                     })
+                    .min_by_key(|(_, worker)| *worker.last_used.lock().unwrap())
+                    .map(|(id, _)| id.clone())
                     .context("ACP process capacity reached")?;
                 workers.remove(&idle).unwrap().shutdown().await?;
             }
             let lease = LeaseFile::new(&mut launch, token.is_some())?;
             let (jobs, receiver) = mpsc::channel(1);
+            let (steer_tx, steer_rx) = mpsc::channel(16);
             let stop = CancellationToken::new();
             let active = Arc::new(AtomicBool::new(false));
+            let protocol_version = Arc::new(AtomicU16::new(0));
+            let background_busy = Arc::new(AtomicBool::new(false));
+            let last_used = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+            let slot = ManagedSlot::default();
             let task = tokio::spawn(worker(
+                session_key.to_owned(),
                 launch,
                 lease,
                 receiver,
+                steer_rx,
                 stop.clone(),
                 active.clone(),
+                protocol_version.clone(),
+                background_busy.clone(),
+                last_used.clone(),
+                slot.clone(),
+                self.observer.clone(),
                 idle_ttl,
             ));
             workers.insert(
@@ -218,8 +475,13 @@ impl SessionPool {
                 Worker {
                     signature,
                     jobs,
+                    steer: steer_tx,
                     stop,
                     active,
+                    protocol_version,
+                    background_busy,
+                    last_used,
+                    slot,
                     task,
                 },
             );
@@ -241,7 +503,7 @@ impl SessionPool {
         drop(workers);
         if send.is_err() {
             active.store(false, Ordering::Release);
-            anyhow::bail!("ACP session process exited");
+            bail!("ACP session process exited");
         }
         let result = receiver
             .await
@@ -298,153 +560,795 @@ impl SessionPool {
     }
 }
 
+struct WorkerState {
+    first: Option<Job>,
+    jobs: mpsc::Receiver<Job>,
+    steer_rx: mpsc::Receiver<SteerRequest>,
+    lease: LeaseFile,
+}
+
+struct V2WorkerClient {
+    session_key: String,
+    launch: Launch,
+    state: Arc<Mutex<Option<WorkerState>>>,
+    shutdown: CancellationToken,
+    active: Arc<AtomicBool>,
+    proto: Arc<AtomicU16>,
+    bg_busy: Arc<AtomicBool>,
+    last_used: Arc<std::sync::Mutex<std::time::Instant>>,
+    forced: Arc<AtomicBool>,
+    observer: Option<mpsc::UnboundedSender<BackgroundSessionEvent>>,
+    ttl: Duration,
+}
+
+impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
+    async fn connect_to(
+        self,
+        agent: impl agent_client_protocol::ConnectTo<Client>,
+    ) -> agent_client_protocol::Result<()> {
+        let Self {
+            session_key,
+            launch,
+            state,
+            shutdown,
+            active,
+            proto,
+            bg_busy,
+            last_used,
+            forced,
+            observer,
+            ttl,
+        } = self;
+
+        let shared = V2SessionShared::default();
+        let notif_shared = shared.clone();
+        let notif_bg = bg_busy.clone();
+        let notif_observer = observer.clone();
+        let notif_key = session_key.clone();
+        let autonomous_turn_id: Arc<std::sync::Mutex<Option<String>>> = Default::default();
+        let notif_auto = autonomous_turn_id.clone();
+        let perm_shared = shared.clone();
+        let quota_shared = shared.clone();
+
+        Client
+            .v2()
+            .on_receive_notification(
+                async move |notification: v2s::UpdateSessionNotification, _| {
+                    let sid_str = notification.session_id.to_string();
+                    match &notification.update {
+                        v2s::SessionUpdate::ReplayComplete(_) => {
+                            notif_shared.replaying.store(false, Ordering::Release);
+                            notif_shared.replay_done.notify_waiters();
+                            let turn = notif_shared.turn.lock().unwrap().clone();
+                            if let Some(turn) = turn {
+                                let _ = client::emit(
+                                    &turn.events,
+                                    Event::ReplayBoundary { replaying: false },
+                                )
+                                .await;
+                            }
+                            return Ok(());
+                        }
+                        v2s::SessionUpdate::StateUpdate(state_upd) => {
+                            let prev_fg = *notif_shared.foreground.lock().unwrap();
+                            let (fg, stop_reason, usage, idle_sig) = match state_upd {
+                                v2s::StateUpdate::Running(_) => {
+                                    (ForegroundState::Running, None, None, None)
+                                }
+                                v2s::StateUpdate::RequiresAction(_) => {
+                                    (ForegroundState::RequiresAction, None, None, None)
+                                }
+                                v2s::StateUpdate::Idle(idle) => {
+                                    let sig = client::v2_idle_from_update(idle);
+                                    let label = v2_stop_reason_label(idle.stop_reason.as_ref());
+                                    (ForegroundState::Idle, label, sig.usage.clone(), Some(sig))
+                                }
+                                v2s::StateUpdate::Unknown(_) | v2s::StateUpdate::Other(_) => {
+                                    (ForegroundState::Unknown, None, None, None)
+                                }
+                                _ => (ForegroundState::Unknown, None, None, None),
+                            };
+                            *notif_shared.foreground.lock().unwrap() = fg;
+                            let bg_snapshot = {
+                                let mut bg = notif_shared.background.lock().unwrap();
+                                bg.apply_v2_snapshot(state_upd.background());
+                                notif_bg.store(bg.blocks_idle_eviction(), Ordering::Release);
+                                bg.clone()
+                            };
+                            notif_shared.background_changed.notify_waiters();
+                            if !notif_shared.replaying.load(Ordering::Acquire) {
+                                let turn = notif_shared.turn.lock().unwrap().clone();
+                                if let Some(turn) =
+                                    turn.filter(|t| t.session.to_string() == sid_str)
+                                {
+                                    if prev_fg == ForegroundState::Idle
+                                        && fg == ForegroundState::Running
+                                        && !notif_shared.turn_active.load(Ordering::Acquire)
+                                    {
+                                        let _ = client::emit(
+                                            &turn.events,
+                                            Event::AutonomousTurnStarted,
+                                        )
+                                        .await;
+                                    }
+                                    let _ = client::emit(
+                                        &turn.events,
+                                        Event::StateUpdate {
+                                            foreground: fg,
+                                            stop_reason,
+                                            background: bg_snapshot,
+                                            usage,
+                                        },
+                                    )
+                                    .await;
+                                } else if let Some(obs) = &notif_observer {
+                                    // Between foreground runs: persist state & detect autonomous turns
+                                    let is_auto_start = prev_fg == ForegroundState::Idle
+                                        && fg == ForegroundState::Running
+                                        && !notif_shared.turn_active.load(Ordering::Acquire);
+                                    if is_auto_start {
+                                        let tid = uuid::Uuid::new_v4().to_string();
+                                        *notif_auto.lock().unwrap() = Some(tid.clone());
+                                        notif_bg.store(true, Ordering::Release);
+                                        let _ = obs.send(
+                                            BackgroundSessionEvent::AutonomousTurnStarted {
+                                                session_key: notif_key.clone(),
+                                                turn_id: tid,
+                                            },
+                                        );
+                                    } else if fg == ForegroundState::Idle
+                                        && let Some(tid) = notif_auto.lock().unwrap().take()
+                                    {
+                                        notif_bg.store(
+                                            bg_snapshot.blocks_idle_eviction(),
+                                            Ordering::Release,
+                                        );
+                                        let _ = obs.send(
+                                            BackgroundSessionEvent::AutonomousTurnFinished {
+                                                session_key: notif_key.clone(),
+                                                turn_id: tid,
+                                                stop_reason: stop_reason.clone(),
+                                                usage: usage.clone(),
+                                            },
+                                        );
+                                    }
+                                    let _ = obs.send(BackgroundSessionEvent::StateChanged {
+                                        session_key: notif_key.clone(),
+                                        foreground: fg,
+                                        stop_reason,
+                                        background: bg_snapshot,
+                                    });
+                                }
+                                if let Some(sig) = idle_sig {
+                                    let _ = notif_shared.idle_tx.send(Some(sig));
+                                }
+                            }
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                    if notif_shared.replaying.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    let turn = notif_shared.turn.lock().unwrap().clone();
+                    if let Some(turn) = turn.filter(|t| t.session.to_string() == sid_str) {
+                        if let v2s::SessionUpdate::ConfigOptionUpdate(cfg) = &notification.update {
+                            let mapped = v2_configs_to_v1(&cfg.config_options);
+                            if !client::mode_valid(&turn, &mapped) {
+                                turn.cancel.cancel();
+                            }
+                            *turn.options.lock().unwrap() = mapped;
+                        }
+                        if let Some(mapped) =
+                            v2_update_to_v1(&notification.session_id, &notification.update)
+                        {
+                            client::emit(&turn.events, Event::Update(mapped)).await?;
+                        }
+                    }
+                    Ok(())
+                },
+                agent_client_protocol::on_receive_notification!(),
+            )
+            .on_receive_notification(
+                async move |quota: v2s::QuotaStatusUpdateNotification, _| {
+                    let turn = quota_shared.turn.lock().unwrap().clone();
+                    if let Some(turn) = turn
+                        && let Ok(value) = serde_json::to_value(&quota)
+                    {
+                        let _ = client::emit(&turn.events, Event::QuotaSnapshot(value)).await;
+                    }
+                    Ok(())
+                },
+                agent_client_protocol::on_receive_notification!(),
+            )
+            .on_receive_request(
+                async move |request: v2s::RequestPermissionRequest, responder, connection| {
+                    if perm_shared.replaying.load(Ordering::Acquire) {
+                        return responder.respond(v2s::RequestPermissionResponse::new(
+                            v2s::RequestPermissionOutcome::Cancelled(
+                                v2s::CancelledPermissionOutcome::new(),
+                            ),
+                        ));
+                    }
+                    let turn = perm_shared
+                        .turn
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .filter(|t| t.session.to_string() == request.session_id.to_string());
+                    let Some(turn) = turn else {
+                        return responder.respond(v2s::RequestPermissionResponse::new(
+                            v2s::RequestPermissionOutcome::Cancelled(
+                                v2s::CancelledPermissionOutcome::new(),
+                            ),
+                        ));
+                    };
+                    let mapped = v2_permission_to_v1(&request);
+                    connection.spawn(async move {
+                        let (reply, response) = oneshot::channel();
+                        let outcome = tokio::select! {
+                            _ = turn.cancel.cancelled() => RequestPermissionOutcome::Cancelled,
+                            result = client::emit(&turn.events, Event::Permission { request: mapped, reply }) => {
+                                result?;
+                                tokio::select! {
+                                    _ = turn.cancel.cancelled() => RequestPermissionOutcome::Cancelled,
+                                    response = response => response.unwrap_or(RequestPermissionOutcome::Cancelled),
+                                }
+                            }
+                        };
+                        responder.respond(v2s::RequestPermissionResponse::new(
+                            v1_outcome_to_v2(outcome),
+                        ))
+                    })?;
+                    Ok(())
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .connect_with(agent, move |connection: V2Connection<Agent>| async move {
+                let init = tokio::time::timeout(
+                    launch.startup_timeout,
+                    connection
+                        .send_initialize(launch.v2_initialize_request())
+                        .block_task(),
+                )
+                .await;
+                let initialized = match init {
+                    Ok(Ok(InitializeOutcome::Initialized(resp))) => *resp,
+                    Ok(Ok(InitializeOutcome::LowerVersion(_))) | Ok(Ok(_)) => {
+                        return Err(agent_client_protocol::Error::invalid_params()
+                            .data(serde_json::json!({"reason":"unsupported_protocol_version"})));
+                    }
+                    Ok(Err(error)) => {
+                        if let Some(mut st) = state.lock().await.take()
+                            && let Some(first) = st.first.take()
+                        {
+                            active.store(false, Ordering::Release);
+                            let _ = first.response.send(Err(error.into()));
+                        }
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        if let Some(mut st) = state.lock().await.take()
+                            && let Some(first) = st.first.take()
+                        {
+                            active.store(false, Ordering::Release);
+                            let _ = first.response.send(Err(error.into()));
+                        }
+                        return Ok(());
+                    }
+                };
+                let Some(mut st) = state.lock().await.take() else {
+                    return Ok(());
+                };
+                proto.store(2, Ordering::Release);
+                let negotiated = match NegotiatedInit::from_v2(&initialized) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        if let Some(first) = st.first.take() {
+                            active.store(false, Ordering::Release);
+                            let _ = first.response.send(Err(e));
+                        }
+                        return Ok(());
+                    }
+                };
+                let mut session: Option<LiveSession> = None;
+                let mut next = st.first.take();
+                let bg_timeout = launch
+                    .env
+                    .get(std::ffi::OsStr::new("REIN_BACKGROUND_TIMEOUT_MS"))
+                    .and_then(|v| v.to_str())
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .map(Duration::from_millis)
+                    .unwrap_or(launch.turn_timeout);
+
+                while let Some(job) = next {
+                    let result = async {
+                        st.lease.assign(job.token.as_deref())?;
+                        client::emit(&job.events, Event::Initialized(negotiated.clone())).await?;
+                        if let Some(current_session) = &session {
+                            ensure!(
+                                job.request
+                                    .session
+                                    .as_ref()
+                                    .is_none_or(|req| req == &current_session.id),
+                                "live ACP session does not match stored session ID"
+                            );
+                            client::emit(&job.events, Event::Recovery("live".into())).await?;
+                        } else {
+                            let opened = tokio::time::timeout(
+                                launch.startup_timeout,
+                                client::open_session_v2(
+                                    &connection,
+                                    &launch,
+                                    &negotiated,
+                                    &job.request,
+                                    &shared,
+                                    &job.events,
+                                ),
+                            )
+                            .await??;
+                            client::emit(&job.events, Event::Baseline(opened.baseline.clone()))
+                                .await?;
+                            client::emit(&job.events, Event::Recovery(opened.recovery.clone()))
+                                .await?;
+                            session = Some(opened);
+                        }
+                        let session = session.as_mut().unwrap();
+                        client::emit(&job.events, Event::Session(session.id.clone())).await?;
+                        let response = client::run_turn_v2(
+                            &connection,
+                            &launch,
+                            session,
+                            job.request,
+                            &job.events,
+                            job.cancel,
+                            &shared,
+                            &mut st.steer_rx,
+                            &shutdown,
+                        )
+                        .await?;
+                        Ok::<_, anyhow::Error>(response)
+                    }
+                    .await;
+                    *shared.turn.lock().unwrap() = None;
+                    shared.turn_active.store(false, Ordering::Release);
+                    st.lease.revoke();
+                    *last_used.lock().unwrap() = std::time::Instant::now();
+                    active.store(false, Ordering::Release);
+                    let success = result.is_ok();
+                    if !success {
+                        forced.store(true, Ordering::Release);
+                    }
+                    if !success {
+                        st.jobs.close();
+                    }
+                    drop(job.events);
+                    let _ = job.response.send(result);
+                    if !success {
+                        break;
+                    }
+                    let mut bg_deadline: Option<tokio::time::Instant> = None;
+                    next = loop {
+                        let blocks = shared.background.lock().unwrap().blocks_idle_eviction();
+                        bg_busy.store(blocks, Ordering::Release);
+                        if blocks {
+                            let deadline = *bg_deadline
+                                .get_or_insert_with(|| tokio::time::Instant::now() + bg_timeout);
+                            tokio::select! {
+                                _ = shutdown.cancelled() => {
+                                    if let Some(s) = &session {
+                                        let _ = connection.send_notification(v2s::CancelSessionNotification::new(v2s::SessionId::new(s.id.to_string())));
+                                    }
+                                    forced.store(true, Ordering::Release);
+                                    break None;
+                                }
+                                job = st.jobs.recv() => break job,
+                                _ = shared.background_changed.notified() => continue,
+                                _ = tokio::time::sleep_until(deadline) => {
+                                    if let Some(obs) = &observer {
+                                        let _ = obs.send(BackgroundSessionEvent::BackgroundTimedOut {
+                                            session_key: session_key.clone(),
+                                            reason: format!("background work exceeded timeout ({}ms)", bg_timeout.as_millis()),
+                                        });
+                                    }
+                                    if let Some(s) = &session {
+                                        let _ = connection.send_notification(v2s::CancelSessionNotification::new(v2s::SessionId::new(s.id.to_string())));
+                                    }
+                                    forced.store(true, Ordering::Release);
+                                    break None;
+                                }
+                            }
+                        } else {
+                            if ttl.is_zero() {
+                                break None;
+                            }
+                            tokio::select! {
+                                _ = shutdown.cancelled() => break None,
+                                job = tokio::time::timeout(ttl, st.jobs.recv()) => {
+                                    break job.ok().flatten().or_else(|| st.jobs.try_recv().ok());
+                                }
+                            }
+                        }
+                    };
+                }
+                st.jobs.close();
+                if let Some(session) = session
+                    && !forced.load(Ordering::Acquire)
+                    && negotiated.supports_close
+                {
+                    let _ = tokio::time::timeout(
+                        launch.cancel_grace,
+                        connection
+                            .send_request(v2s::CloseSessionRequest::new(v2s::SessionId::new(
+                                session.id.to_string(),
+                            )))
+                            .block_task(),
+                    )
+                    .await;
+                }
+                Ok(())
+            })
+            .await
+    }
+}
+
+struct V1WorkerClient {
+    launch: Launch,
+    state: Arc<Mutex<Option<WorkerState>>>,
+    shutdown: CancellationToken,
+    active: Arc<AtomicBool>,
+    proto: Arc<AtomicU16>,
+    last_used: Arc<std::sync::Mutex<std::time::Instant>>,
+    forced: Arc<AtomicBool>,
+    ttl: Duration,
+}
+
+impl agent_client_protocol::ConnectTo<Agent> for V1WorkerClient {
+    async fn connect_to(
+        self,
+        agent: impl agent_client_protocol::ConnectTo<Client>,
+    ) -> agent_client_protocol::Result<()> {
+        let Self {
+            launch,
+            state,
+            shutdown,
+            active,
+            proto,
+            last_used,
+            forced,
+            ttl,
+        } = self;
+
+        let current = CurrentTurn::default();
+        let updates = current.clone();
+        let permissions = current.clone();
+        let quota_turn = current.clone();
+
+        Client
+            .v1()
+            .on_receive_notification(
+                async move |notification: SessionNotification, _| {
+                    let turn = updates.lock().unwrap().clone();
+                    if let Some(turn) =
+                        turn.filter(|turn| turn.session == notification.session_id)
+                    {
+                        match &notification.update {
+                            SessionUpdate::ConfigOptionUpdate(update) => {
+                                if !client::mode_valid(&turn, &update.config_options) {
+                                    turn.cancel.cancel();
+                                }
+                                *turn.options.lock().unwrap() = update.config_options.clone();
+                            }
+                            SessionUpdate::CurrentModeUpdate(update) => {
+                                if turn.required_mode.as_ref().is_some_and(|required| {
+                                    update.current_mode_id.to_string() != *required
+                                }) {
+                                    turn.cancel.cancel();
+                                }
+                            }
+                            _ => {}
+                        }
+                        client::emit(&turn.events, Event::Update(notification)).await?;
+                    }
+                    Ok(())
+                },
+                agent_client_protocol::on_receive_notification!(),
+            )
+            .on_receive_notification(
+                async move |quota: QuotaStatusUpdateNotification, _| {
+                    let turn = quota_turn.lock().unwrap().clone();
+                    if let Some(turn) = turn
+                        && let Ok(value) = serde_json::to_value(&quota)
+                    {
+                        let _ = client::emit(&turn.events, Event::QuotaSnapshot(value)).await;
+                    }
+                    Ok(())
+                },
+                agent_client_protocol::on_receive_notification!(),
+            )
+            .on_receive_request(
+                async move |request: RequestPermissionRequest, responder, connection| {
+                    let turn = permissions
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .filter(|turn| turn.session == request.session_id);
+                    let Some(turn) = turn else {
+                        return responder.respond(RequestPermissionResponse::new(
+                            RequestPermissionOutcome::Cancelled,
+                        ));
+                    };
+                    connection.spawn(async move {
+                        let (reply, response) = oneshot::channel();
+                        let outcome = tokio::select! {
+                            _ = turn.cancel.cancelled() => RequestPermissionOutcome::Cancelled,
+                            result = client::emit(&turn.events, Event::Permission { request, reply }) => {
+                                result?;
+                                tokio::select! {
+                                    _ = turn.cancel.cancelled() => RequestPermissionOutcome::Cancelled,
+                                    response = response => response.unwrap_or(RequestPermissionOutcome::Cancelled),
+                                }
+                            }
+                        };
+                        responder.respond(RequestPermissionResponse::new(outcome))
+                    })?;
+                    Ok(())
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .connect_with(agent, move |connection: V1Connection<Agent>| async move {
+                let init = tokio::time::timeout(
+                    launch.startup_timeout,
+                    connection
+                        .send_request(launch.v1_initialize_request())
+                        .block_task(),
+                )
+                .await;
+                let initialized = match init {
+                    Ok(Ok(initialized)) => initialized,
+                    Ok(Err(error)) => {
+                        if let Some(mut st) = state.lock().await.take()
+                            && let Some(first) = st.first.take()
+                        {
+                            active.store(false, Ordering::Release);
+                            let _ = first.response.send(Err(error.into()));
+                        }
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        if let Some(mut st) = state.lock().await.take()
+                            && let Some(first) = st.first.take()
+                        {
+                            active.store(false, Ordering::Release);
+                            let _ = first.response.send(Err(error.into()));
+                        }
+                        return Ok(());
+                    }
+                };
+                let Some(mut st) = state.lock().await.take() else {
+                    return Ok(());
+                };
+                if initialized.protocol_version != ProtocolVersion::V1 {
+                    if let Some(first) = st.first.take() {
+                        active.store(false, Ordering::Release);
+                        let _ = first.response.send(Err(anyhow::anyhow!(
+                            "unsupported ACP protocol version: {:?}",
+                            initialized.protocol_version
+                        )));
+                    }
+                    return Ok(());
+                }
+                proto.store(1, Ordering::Release);
+                let negotiated = match NegotiatedInit::from_v1(&initialized) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        if let Some(first) = st.first.take() {
+                            active.store(false, Ordering::Release);
+                            let _ = first.response.send(Err(e));
+                        }
+                        return Ok(());
+                    }
+                };
+                let mut session: Option<LiveSession> = None;
+                let mut next = st.first.take();
+                while let Some(job) = next {
+                    let result = async {
+                        st.lease.assign(job.token.as_deref())?;
+                        client::emit(&job.events, Event::Initialized(negotiated.clone())).await?;
+                        if let Some(current_session) = &session {
+                            ensure!(
+                                job.request
+                                    .session
+                                    .as_ref()
+                                    .is_none_or(|requested| requested == &current_session.id),
+                                "live ACP session does not match stored session ID"
+                            );
+                            client::emit(&job.events, Event::Recovery("live".into())).await?;
+                        } else {
+                            let opened = tokio::time::timeout(
+                                launch.startup_timeout,
+                                client::open_session(
+                                    &connection,
+                                    &launch,
+                                    &initialized,
+                                    &job.request,
+                                ),
+                            )
+                            .await??;
+                            client::emit(&job.events, Event::Baseline(opened.baseline.clone()))
+                                .await?;
+                            client::emit(&job.events, Event::Recovery(opened.recovery.clone()))
+                                .await?;
+                            session = Some(opened);
+                        }
+                        let session = session.as_mut().unwrap();
+                        client::emit(&job.events, Event::Session(session.id.clone())).await?;
+                        let response = client::run_turn(
+                            &connection,
+                            &launch,
+                            session,
+                            job.request,
+                            &job.events,
+                            job.cancel,
+                            &current,
+                            &shutdown,
+                        )
+                        .await?;
+                        Ok::<_, anyhow::Error>(response)
+                    }
+                    .await;
+                    *current.lock().unwrap() = None;
+                    st.lease.revoke();
+                    *last_used.lock().unwrap() = std::time::Instant::now();
+                    active.store(false, Ordering::Release);
+                    let success = result.is_ok();
+                    if !success {
+                        forced.store(true, Ordering::Release);
+                    }
+                    if !success || ttl.is_zero() {
+                        st.jobs.close();
+                    }
+                    drop(job.events);
+                    let _ = job.response.send(result);
+                    if !success || ttl.is_zero() {
+                        break;
+                    }
+                    next = tokio::select! {
+                        _ = shutdown.cancelled() => None,
+                        job = tokio::time::timeout(ttl, st.jobs.recv()) => {
+                            job.ok().flatten().or_else(|| st.jobs.try_recv().ok())
+                        }
+                    };
+                }
+                st.jobs.close();
+                if let Some(session) = session
+                    && !forced.load(Ordering::Acquire)
+                    && initialized
+                        .agent_capabilities
+                        .session_capabilities
+                        .close
+                        .is_some()
+                {
+                    let _ = tokio::time::timeout(
+                        launch.cancel_grace,
+                        connection
+                            .send_request(CloseSessionRequest::new(session.id))
+                            .block_task(),
+                    )
+                    .await;
+                }
+                Ok(())
+            })
+            .await
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn worker(
+    session_key: String,
     launch: Launch,
     lease: LeaseFile,
     mut jobs: mpsc::Receiver<Job>,
+    steer_rx: mpsc::Receiver<SteerRequest>,
     shutdown: CancellationToken,
     active: Arc<AtomicBool>,
+    protocol_version: Arc<AtomicU16>,
+    background_busy: Arc<AtomicBool>,
+    last_used: Arc<std::sync::Mutex<std::time::Instant>>,
+    slot: ManagedSlot,
+    observer: Option<mpsc::UnboundedSender<BackgroundSessionEvent>>,
     ttl: Duration,
 ) -> Result<()> {
     let Some(first) = jobs.recv().await else {
         return Ok(());
     };
-    let (mut process, transport) =
-        match Process::spawn(&launch.command, &launch.args, &launch.cwd, &launch.env) {
-            Ok(process) => process,
-            Err(error) => {
-                active.store(false, Ordering::Release);
-                let _ = first.response.send(Err(error));
-                return Ok(());
-            }
-        };
-    let current = CurrentTurn::default();
-    let updates = current.clone();
-    let permissions = current.clone();
+    let lease_path = lease.0.clone();
+    let shared_state = Arc::new(Mutex::new(Some(WorkerState {
+        first: Some(first),
+        jobs,
+        steer_rx,
+        lease,
+    })));
     let forced = Arc::new(AtomicBool::new(false));
-    let force_on_error = forced.clone();
-    let cleanup_current = current.clone();
-    let cleanup_active = active.clone();
-    let cleanup_lease = lease.0.clone();
+
+    let v2_launch = launch.clone();
+    let v2_state = shared_state.clone();
+    let v2_shutdown = shutdown.clone();
+    let v2_active = active.clone();
+    let v2_proto = protocol_version.clone();
+    let v2_bg_busy = background_busy.clone();
+    let v2_last_used = last_used.clone();
+    let v2_forced = forced.clone();
+
+    let v1_launch = launch.clone();
+    let v1_state = shared_state.clone();
+    let v1_shutdown = shutdown.clone();
+    let v1_active = active.clone();
+    let v1_proto = protocol_version.clone();
+    let v1_last_used = last_used.clone();
+    let v1_forced = forced.clone();
+
+    let transport_slot = slot.clone();
+    let transport_launch = launch.clone();
+    let wait_slot = slot.clone();
+
     let result = {
-        let connection = Client.v1()
-        .on_receive_notification(
-            async move |notification: SessionNotification, _| {
-                let turn = updates.lock().unwrap().clone();
-                if let Some(turn) = turn.filter(|turn| turn.session == notification.session_id) {
-                    // During session setup no TurnCallbacks are installed, so load replay
-                    // never enters the new run's business events.
-                    match &notification.update {
-                        SessionUpdate::ConfigOptionUpdate(update) => {
-                            if !client::mode_valid(&turn,&update.config_options) { turn.cancel.cancel(); }
-                            *turn.options.lock().unwrap() = update.config_options.clone();
-                        }
-                        SessionUpdate::CurrentModeUpdate(update) => {
-                            if turn.required_mode.as_ref().is_some_and(|required| update.current_mode_id.to_string() != *required) { turn.cancel.cancel(); }
-                        }
-                        _ => {}
-                    }
-                    client::emit(&turn.events,Event::Update(notification)).await?;
-                }
-                Ok(())
-            },agent_client_protocol::on_receive_notification!()
-        )
-        .on_receive_request(
-            async move |request:RequestPermissionRequest,responder,connection| {
-                let turn = permissions.lock().unwrap().clone().filter(|turn| turn.session == request.session_id);
-                let Some(turn) = turn else { return responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled)); };
-                connection.spawn(async move {
-                    let (reply, response) = oneshot::channel();
-                    let outcome = tokio::select! {
-                        _ = turn.cancel.cancelled() => RequestPermissionOutcome::Cancelled,
-                        result = client::emit(&turn.events,Event::Permission { request,reply }) => {
-                            result?;
-                            tokio::select! {
-                                _ = turn.cancel.cancelled() => RequestPermissionOutcome::Cancelled,
-                                response = response => response.unwrap_or(RequestPermissionOutcome::Cancelled),
-                            }
-                        }
-                    };
-                    responder.respond(RequestPermissionResponse::new(outcome))
-                })?;
-                Ok(())
-            },agent_client_protocol::on_receive_request!()
-        )
-        .connect_with(transport,move |connection:ConnectionTo<Agent>| async move {
-            let init = tokio::time::timeout(launch.startup_timeout,connection.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task()).await;
-            let initialized = match init {
-                Ok(Ok(initialized)) => initialized,
-                Ok(Err(error)) => { active.store(false,Ordering::Release); let _ = first.response.send(Err(error.into())); return Ok(()); }
-                Err(error) => { active.store(false,Ordering::Release); let _ = first.response.send(Err(error.into())); return Ok(()); }
-            };
-            let mut session: Option<LiveSession> = None;
-            let mut next = Some(first);
-            while let Some(job) = next {
-                let result = async {
-                    lease.assign(job.token.as_deref())?;
-                    client::emit(&job.events,Event::Initialized(initialized.clone())).await?;
-                    if let Some(current_session) = &session {
-                        ensure!(job.request.session.as_ref().is_none_or(|requested| requested == &current_session.id), "live ACP session does not match stored session ID");
-                        client::emit(&job.events,Event::Recovery("live".into())).await?;
-                    } else {
-                        let opened=tokio::time::timeout(launch.startup_timeout,client::open_session(&connection,&launch,&initialized,&job.request)).await??;
-                        client::emit(&job.events,Event::Baseline(opened.baseline.clone())).await?;
-                        client::emit(&job.events,Event::Recovery(opened.recovery.clone())).await?;
-                        session=Some(opened);
-                    }
-                    let session = session.as_mut().unwrap();
-                    client::emit(&job.events,Event::Session(session.id.clone())).await?;
-                    let response = client::run_turn(&connection,&launch,session,job.request,&job.events,job.cancel,&current,&shutdown).await?;
-                    Ok::<_,anyhow::Error>(response)
-                }.await;
-                *current.lock().unwrap() = None;
-                lease.revoke();
-                active.store(false,Ordering::Release);
-                let success = result.is_ok();
-                if !success { force_on_error.store(true,Ordering::Release); }
-                if !success || ttl.is_zero() { jobs.close(); }
-                drop(job.events);
-                let _ = job.response.send(result);
-                if !success || ttl.is_zero() { break; }
-                next = tokio::select! {
-                    _ = shutdown.cancelled() => None,
-                    job = tokio::time::timeout(ttl,jobs.recv()) => job.ok().flatten().or_else(||jobs.try_recv().ok()),
-                };
-            }
-            jobs.close();
-            if let Some(session) = session
-                && !force_on_error.load(Ordering::Acquire)
-                && initialized.agent_capabilities.session_capabilities.close.is_some()
-            {
-                let _ = tokio::time::timeout(
-                    launch.cancel_grace,
-                    connection
-                        .send_request(CloseSessionRequest::new(session.id))
-                        .block_task(),
-                )
-                .await;
-            }
-            Ok(())
-        });
+        let connection = Client
+            .protocol_connector()
+            .with_v2(move || V2WorkerClient {
+                session_key: session_key.clone(),
+                launch: v2_launch.clone(),
+                state: v2_state.clone(),
+                shutdown: v2_shutdown.clone(),
+                active: v2_active.clone(),
+                proto: v2_proto.clone(),
+                bg_busy: v2_bg_busy.clone(),
+                last_used: v2_last_used.clone(),
+                forced: v2_forced.clone(),
+                observer: observer.clone(),
+                ttl,
+            })
+            .with_v1(move || V1WorkerClient {
+                launch: v1_launch.clone(),
+                state: v1_state.clone(),
+                shutdown: v1_shutdown.clone(),
+                active: v1_active.clone(),
+                proto: v1_proto.clone(),
+                last_used: v1_last_used.clone(),
+                forced: v1_forced.clone(),
+                ttl,
+            })
+            .connect_to(move || ManagedTransport {
+                slot: transport_slot.clone(),
+                launch: transport_launch.clone(),
+            });
         tokio::pin!(connection);
         tokio::select! {
             biased;
             result = &mut connection => result.map_err(anyhow::Error::from),
-            status = process.wait() => {
-                forced.store(true,Ordering::Release);
-                Err(anyhow::anyhow!("ACP process exited before connection finished: {}",status?))
+            status = wait_slot.wait_exit() => {
+                forced.store(true, Ordering::Release);
+                Err(anyhow::anyhow!("ACP process exited before connection finished: {}", status?))
             }
         }
     };
-    // These run even when the SDK transport fails before its callback returns.
-    *cleanup_current.lock().unwrap() = None;
-    cleanup_active.store(false, Ordering::Release);
-    if let Some(path) = cleanup_lease {
+    active.store(false, Ordering::Release);
+    background_busy.store(false, Ordering::Release);
+    if let Some(path) = lease_path {
         let _ = fs::remove_file(path);
     }
+    if let Some(mut st) = shared_state.lock().await.take()
+        && let Some(first) = st.first.take()
+    {
+        let msg = match &result {
+            Err(error) => format!("{error:#}"),
+            Ok(()) => "ACP connection closed before executing prompt".into(),
+        };
+        let _ = first.response.send(Err(anyhow::anyhow!(msg)));
+    }
     if result.is_err() || forced.load(Ordering::Acquire) {
-        process.force_shutdown().await
+        slot.force_shutdown().await
     } else {
-        process.shutdown(Duration::from_secs(5)).await
+        slot.shutdown(Duration::from_secs(5)).await
     }
 }

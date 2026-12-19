@@ -4830,12 +4830,16 @@ fn acp_checkpoint_cli_records_workspace_state_and_scopes_agent_access() {
     let checkpoint = &list["checkpoints"][0];
     assert_eq!(checkpoint["run_id"], finished["run"]["run_id"]);
     assert_eq!(checkpoint["completed_work"], "fixture completed");
-    assert_eq!(checkpoint["workspace_snapshot"]["git"], true);
+    assert_eq!(checkpoint["changed_files"], "edited app.rs");
     assert!(
-        checkpoint["workspace_snapshot"]["status"]
+        checkpoint.get("workspace_snapshot").is_none(),
+        "Rein must not capture workspace snapshots or call git: {checkpoint}"
+    );
+    assert!(
+        checkpoint["working_directory"]
             .as_str()
             .unwrap()
-            .contains("untracked.txt")
+            .ends_with("coder")
     );
     assert_eq!(
         h.api(
@@ -4886,4 +4890,1975 @@ fn acp_daemon_crash_recovers_only_owned_processes_and_rebuilds_session() {
             .any(|event| event["event"]["type"] == "session_recovery"
                 && event["event"]["method"] == "context_rebuild")
     );
+}
+
+#[test]
+fn acp_review_role_decoupled_covers_no_mode_writable_explicit_readonly_and_approval_denial() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let workspace = h.0.path().join("review-workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("app.rs"), "pub fn original() -> i32 { 42 }\n").unwrap();
+
+    // 1. Agent with NO mode configOption
+    h.workflow_agent("pi", "no-mode-reviewer");
+    let mut cfg: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "no-mode-reviewer"])).unwrap();
+    cfg["env"]["REIN_FAKE_NO_MODE"] = json!("1");
+    h.api("PUT", "/api/agents/no-mode-reviewer", cfg);
+
+    // 2. Agent with non-read-only mode (workspace-write)
+    h.workflow_agent("codex", "writable-reviewer");
+
+    // 3. Agent with explicit Permissions::ReadOnly
+    h.workflow_agent("codex", "readonly-reviewer");
+    let path = h.0.path().join("agents/readonly-reviewer.json");
+    let mut ro_cfg: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    ro_cfg["permissions"] = json!("read_only");
+    std::fs::write(&path, ro_cfg.to_string()).unwrap();
+
+    // 4. Agent with AskForApproval (workspace_write) for approval rejection
+    h.workflow_agent("codex", "approval-reviewer");
+
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({
+            "main_agent": "writable-reviewer",
+            "coding_agents": ["writable-reviewer"],
+            "review_agents": ["no-mode-reviewer", "writable-reviewer", "readonly-reviewer", "approval-reviewer"],
+            "automatic": false
+        }),
+    );
+
+    let project = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":project,"name":"Review Matrix","directories":[workspace]}}),
+    );
+    let requirement = h.requirement(project, "Verify decoupled review");
+
+    // Case A: No-mode agent runs writable Review, generates report file, preserves business code
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"writable-reviewer","coding_agents":["writable-reviewer"],"review_agents":["no-mode-reviewer"],"automatic":false}),
+    );
+    let t1 = h.api(
+        "POST",
+        "/api/tasks",
+        json!({
+            "requirement_id": requirement,
+            "title": "Review without mode",
+            "description": "fixture-review-writable",
+            "role": "review"
+        }),
+    )["task"]
+        .clone();
+    let t1_id = t1["id"].as_str().unwrap();
+    h.api("POST", &format!("/api/tasks/{t1_id}/action"), json!({"action":"start"}));
+    let state = h.wait_workflow(|s| {
+        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == t1_id && t["status"] == "done")
+    });
+    let t1_done = state["tasks"].as_array().unwrap().iter().find(|t| t["id"] == t1_id).unwrap();
+    assert_eq!(t1_done["result"]["outcome"], "passed");
+    let r1 = h.api("GET", &format!("/api/runs/{}", t1_done["last_run_id"].as_str().unwrap()), Value::Null);
+    assert!(
+        !r1["run"]["effective_config"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["category"] == "mode"),
+        "no-mode agent should have no mode option: {r1}"
+    );
+    assert!(workspace.join("review-report.md").is_file());
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("app.rs")).unwrap(),
+        "pub fn original() -> i32 { 42 }\n"
+    );
+
+    // Case B: Non-read-only mode agent is NOT forced into read-only
+    std::fs::remove_file(workspace.join("review-report.md")).unwrap();
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"writable-reviewer","coding_agents":["writable-reviewer"],"review_agents":["writable-reviewer"],"automatic":false}),
+    );
+    let t2 = h.api(
+        "POST",
+        "/api/tasks",
+        json!({
+            "requirement_id": requirement,
+            "title": "Review in workspace-write mode",
+            "description": "fixture-review-writable",
+            "role": "review"
+        }),
+    )["task"]
+        .clone();
+    let t2_id = t2["id"].as_str().unwrap();
+    h.api("POST", &format!("/api/tasks/{t2_id}/action"), json!({"action":"start"}));
+    let state = h.wait_workflow(|s| {
+        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == t2_id && t["status"] == "done")
+    });
+    let t2_done = state["tasks"].as_array().unwrap().iter().find(|t| t["id"] == t2_id).unwrap();
+    let r2 = h.api("GET", &format!("/api/runs/{}", t2_done["last_run_id"].as_str().unwrap()), Value::Null);
+    assert_eq!(
+        r2["run"]["effective_config"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["category"] == "mode")
+            .unwrap()["currentValue"],
+        "workspace-write",
+        "Review must not force read-only mode: {r2}"
+    );
+
+    // Case C: Explicit Permissions::ReadOnly enforces read-only, allows scoped checkpoint & review submit, rejects general commands
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"writable-reviewer","coding_agents":["writable-reviewer"],"review_agents":["readonly-reviewer"],"automatic":false}),
+    );
+    let t3 = h.api(
+        "POST",
+        "/api/tasks",
+        json!({
+            "requirement_id": requirement,
+            "title": "Explicit read-only review",
+            "description": "fixture-review-readonly-cli",
+            "role": "review"
+        }),
+    )["task"]
+        .clone();
+    let t3_id = t3["id"].as_str().unwrap();
+    h.api("POST", &format!("/api/tasks/{t3_id}/action"), json!({"action":"start"}));
+    let state = h.wait_workflow(|s| {
+        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == t3_id && t["status"] == "done")
+    });
+    let t3_done = state["tasks"].as_array().unwrap().iter().find(|t| t["id"] == t3_id).unwrap();
+    assert_eq!(t3_done["result"]["outcome"], "passed");
+    assert_eq!(
+        t3_done["result"]["evidence"],
+        "ckpt=allow,forbidden=deny,review=allow"
+    );
+    assert!(!workspace.join("forbidden.txt").exists());
+    let r3 = h.api("GET", &format!("/api/runs/{}", t3_done["last_run_id"].as_str().unwrap()), Value::Null);
+    assert_eq!(
+        r3["run"]["effective_config"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["category"] == "mode")
+            .unwrap()["currentValue"],
+        "read-only"
+    );
+    let checkpoints: Value =
+        serde_json::from_str(&h.ok(&["context", "checkpoint", "list", "--task", t3_id, "--json"]))
+            .unwrap();
+    assert_eq!(checkpoints["checkpoints"][0]["completed_work"], "ro checkpoint");
+
+    // Case D: Approval rejection respects Deny and reports verification gap without escalating privileges
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"writable-reviewer","coding_agents":["writable-reviewer"],"review_agents":["approval-reviewer"],"automatic":false}),
+    );
+    let t4 = h.api(
+        "POST",
+        "/api/tasks",
+        json!({
+            "requirement_id": requirement,
+            "title": "Review approval denied",
+            "description": "fixture-review-approval-denied",
+            "role": "review"
+        }),
+    )["task"]
+        .clone();
+    let t4_id = t4["id"].as_str().unwrap();
+    h.api("POST", &format!("/api/tasks/{t4_id}/action"), json!({"action":"start"}));
+    let waiting = h.wait_workflow(|s| {
+        s["tasks"].as_array().unwrap().iter().any(|t| {
+            t["id"] == t4_id && t["execution_state"] == "waiting_approval" && t["run_id"].is_string()
+        })
+    });
+    let run_id = waiting["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == t4_id)
+        .unwrap()["run_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pending = h.api("GET", &format!("/api/runs/{run_id}"), Value::Null);
+    let interaction_id = pending["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event"]["type"] == "interaction")
+        .unwrap()["event"]["interaction_id"]
+        .clone();
+    assert_eq!(
+        h.control(
+            &pending["run"],
+            "reply",
+            json!({"interaction_id": interaction_id, "response": {"option_id": "deny"}})
+        )
+        .0,
+        200
+    );
+    let state = h.wait_workflow(|s| {
+        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == t4_id && t["status"] == "done")
+    });
+    let t4_done = state["tasks"].as_array().unwrap().iter().find(|t| t["id"] == t4_id).unwrap();
+    assert_eq!(t4_done["result"]["outcome"], "failed");
+    assert!(
+        t4_done["result"]["evidence"]
+            .as_str()
+            .unwrap()
+            .contains("verification gap")
+    );
+}
+
+#[test]
+fn acp_review_business_auth_rejects_coding_submit_cross_task_and_expired_token() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let workspace = h.0.path().join("auth-workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let token_capture = h.0.path().join("captured-review.token");
+
+    h.workflow_agent("codex", "full-reviewer");
+    let project = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":project,"name":"Auth Test","directories":[workspace]}}),
+    );
+    let requirement = h.requirement(project, "Verify review business auth");
+
+    let other_task = h.api(
+        "POST",
+        "/api/tasks",
+        json!({
+            "requirement_id": requirement,
+            "title": "Other coding task",
+            "description": "fixture-cli-report",
+            "role": "coding"
+        }),
+    )["task"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Give reviewer FullAccess permissions AND pass env vars for probing cross-task & token capture
+    let path = h.0.path().join("agents/full-reviewer.json");
+    let mut cfg: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    cfg["permissions"] = json!("full_access");
+    cfg["env"]["REIN_FAKE_CAPTURE_TOKEN"] = json!(token_capture);
+    cfg["env"]["REIN_TEST_OTHER_TASK"] = json!(other_task);
+    std::fs::write(&path, cfg.to_string()).unwrap();
+
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"full-reviewer","coding_agents":["full-reviewer"],"review_agents":["full-reviewer"],"automatic":false}),
+    );
+
+    let review_task = h.api(
+        "POST",
+        "/api/tasks",
+        json!({
+            "requirement_id": requirement,
+            "title": "Review auth probe",
+            "description": "fixture-review-auth-probe",
+            "role": "review"
+        }),
+    )["task"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    h.api(
+        "POST",
+        &format!("/api/tasks/{review_task}/action"),
+        json!({"action":"start"}),
+    );
+    let state = h.wait_workflow(|s| {
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == review_task && t["status"] == "done")
+    });
+    let done = state["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == review_task)
+        .unwrap();
+    let run_id = done["last_run_id"].as_str().unwrap();
+    let run_detail = h.api("GET", &format!("/api/runs/{run_id}"), Value::Null);
+    let message = run_detail["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event"]["type"] == "text" && e["event"]["complete"] == true)
+        .and_then(|e| e["event"]["text"].as_str())
+        .unwrap_or_default();
+    let probe: Value = serde_json::from_str(message).expect("auth probe JSON");
+    assert_eq!(probe["coding_submit"]["ok"], false, "FullAccess review must not submit coding result: {probe}");
+    assert_eq!(probe["cross_task_stop"]["ok"], false, "Review must not stop other task: {probe}");
+    assert_eq!(probe["cross_task_create"]["ok"], false, "Review must not create tasks: {probe}");
+    assert_eq!(probe["valid_review"]["ok"], true, "Review must submit own review receipt: {probe}");
+
+    // Verify expired run token is rejected after run finishes (both direct env and lease file)
+    let expired_token = std::fs::read_to_string(&token_capture).expect("captured token");
+    let expired_out = Command::new(env!("CARGO_BIN_EXE_rein"))
+        .env("REIND_HOME", h.0.path())
+        .env("REIN_RUN_ACCESS", expired_token.trim())
+        .args(["context", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        !expired_out.status.success(),
+        "expired run token must be rejected: stdout={} stderr={}",
+        String::from_utf8_lossy(&expired_out.stdout),
+        String::from_utf8_lossy(&expired_out.stderr)
+    );
+    let expired_submit = Command::new(env!("CARGO_BIN_EXE_rein"))
+        .env("REIND_HOME", h.0.path())
+        .env("REIN_RUN_ACCESS_FILE", &token_capture)
+        .args([
+            "todo", "review", "submit",
+            "--outcome", "passed",
+            "--summary", "late",
+            "--evidence", "late",
+            "--handoff-text", "# late",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !expired_submit.status.success(),
+        "expired run lease file must be rejected"
+    );
+}
+
+#[test]
+fn acp_directory_lock_matrix_for_writable_review_spec_readonly_cross_project_and_cancel() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let shared_dir = h.0.path().join("shared-lock-dir");
+    std::fs::create_dir_all(&shared_dir).unwrap();
+
+    for name in ["planner", "w-rev-1", "w-rev-2", "ro-rev-1", "ro-rev-2"] {
+        h.workflow_agent("codex", name);
+    }
+    for ro in ["ro-rev-1", "ro-rev-2"] {
+        let path = h.0.path().join(format!("agents/{ro}.json"));
+        let mut cfg: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        cfg["permissions"] = json!("read_only");
+        std::fs::write(&path, cfg.to_string()).unwrap();
+    }
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({
+            "main_agent": "planner",
+            "coding_agents": ["w-rev-1"],
+            "review_agents": ["w-rev-1", "w-rev-2", "ro-rev-1", "ro-rev-2"],
+            "automatic": false
+        }),
+    );
+
+    let project_a = Uuid::new_v4();
+    let project_b = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":project_a,"name":"Lock Project A","directories":[shared_dir]}}),
+    );
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":project_b,"name":"Lock Project B","directories":[shared_dir]}}),
+    );
+    let req_a = h.requirement(project_a, "Req A");
+    let req_b = h.requirement(project_b, "Req B");
+
+    // 1. Two writable Reviews in the same directory are mutually exclusive (and cross-project too)
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"planner","coding_agents":["w-rev-1"],"review_agents":["w-rev-1","w-rev-2"],"automatic":false}),
+    );
+    let r1 = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":req_a,"title":"Writable R1","description":"fixture-cli-report","role":"review"}),
+    )["task"]
+        .clone();
+    let r2 = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":req_a,"title":"Writable R2","description":"fixture-cli-report","role":"review"}),
+    )["task"]
+        .clone();
+    let r_other_proj = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":req_b,"title":"Cross-project R3","description":"fixture-cli-report","role":"review"}),
+    )["task"]
+        .clone();
+    let r1_dir = h.0.path().join("tasks").join(r1["directory"].as_str().unwrap());
+    std::fs::write(r1_dir.join("hold-running"), "").unwrap();
+    h.api("POST", &format!("/api/tasks/{}/action", r1["id"].as_str().unwrap()), json!({"action":"start"}));
+    h.wait_workflow(|s| {
+        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == r1["id"] && t["execution_state"] == "running")
+    });
+
+    // Both same-project r2 and cross-project r_other_proj must report DIRECTORY_BUSY in pre-check AND fail to start concurrently
+    for blocked in [&r2, &r_other_proj] {
+        let id = blocked["id"].as_str().unwrap();
+        h.api("POST", &format!("/api/tasks/{id}/action"), json!({"action":"start"}));
+        let explain: Value = serde_json::from_str(&h.ok(&["todo", "explain", id, "--json"])).unwrap();
+        assert_eq!(explain["blocked_reason"], "DIRECTORY_BUSY", "{explain}");
+        let wf = h.workflow();
+        let entry = wf["tasks"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap();
+        assert!(entry["run_id"].is_null(), "blocked task must not acquire lock: {entry}");
+    }
+
+    // Cancel r1 -> releases exclusive lock -> r2 and r_other_proj can run and complete sequentially
+    h.api("POST", &format!("/api/tasks/{}/action", r1["id"].as_str().unwrap()), json!({"action":"stop"}));
+    std::fs::remove_file(r1_dir.join("hold-running")).unwrap();
+    h.wait_workflow(|s| {
+        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == r2["id"] && t["status"] == "done")
+            && s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == r_other_proj["id"] && t["status"] == "done")
+    });
+
+    // 2. Writable Review and Spec in the same directory are mutually exclusive
+    let spec = h.api(
+        "POST",
+        "/api/specs",
+        json!({"requirement_id":req_a,"title":"Lock Spec","description":"Check lock","kind":"feature"}),
+    )["spec"]
+        .clone();
+    let spec_id = spec["id"].as_str().unwrap();
+    let spec_dir = h.0.path().join("specs").join(spec["directory"].as_str().unwrap());
+    std::fs::write(spec_dir.join("hold-planning"), "").unwrap();
+    h.api("POST", &format!("/api/specs/{spec_id}/start"), json!({}));
+    let spec_started = h.wait_workflow(|s| {
+        s["execution_runs"][spec_id]
+            .as_array()
+            .is_some_and(|runs| runs.iter().any(|r| r["state"] == "running"))
+    });
+    let spec_run_id = spec_started["execution_runs"][spec_id][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let spec_run = h.api("GET", &format!("/api/runs/{spec_run_id}"), Value::Null)["run"].clone();
+    h.wait(&spec_run, &["running"]);
+
+    let rev_vs_spec = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":req_a,"title":"Review vs Spec","description":"fixture-cli-report","role":"review"}),
+    )["task"]
+        .clone();
+    let rev_vs_spec_id = rev_vs_spec["id"].as_str().unwrap();
+    h.api("POST", &format!("/api/tasks/{rev_vs_spec_id}/action"), json!({"action":"start"}));
+    let explain: Value =
+        serde_json::from_str(&h.ok(&["todo", "explain", rev_vs_spec_id, "--json"])).unwrap();
+    assert_eq!(explain["blocked_reason"], "DIRECTORY_BUSY", "{explain}");
+    assert_eq!(h.control(&spec_run, "cancel", json!({})).0, 200);
+    h.wait(&spec_run, &["cancelled"]);
+    let _ = std::fs::remove_file(spec_dir.join("hold-planning"));
+    h.wait_workflow(|s| {
+        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == rev_vs_spec_id && t["status"] == "done")
+    });
+
+    // 3. Two explicit Permissions::ReadOnly Reviews in the same directory share the directory lock concurrently
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"planner","coding_agents":["w-rev-1"],"review_agents":["ro-rev-1","ro-rev-2"],"automatic":false}),
+    );
+    let ro1 = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":req_a,"title":"RO1","description":"fixture-review-readonly-cli","role":"review"}),
+    )["task"]
+        .clone();
+    let ro2 = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":req_a,"title":"RO2","description":"fixture-review-readonly-cli","role":"review"}),
+    )["task"]
+        .clone();
+    let ro1_dir = h.0.path().join("tasks").join(ro1["directory"].as_str().unwrap());
+    let ro2_dir = h.0.path().join("tasks").join(ro2["directory"].as_str().unwrap());
+    std::fs::write(ro1_dir.join("hold-running"), "").unwrap();
+    std::fs::write(ro2_dir.join("hold-running"), "").unwrap();
+    h.api("POST", &format!("/api/tasks/{}/action", ro1["id"].as_str().unwrap()), json!({"action":"start"}));
+    h.api("POST", &format!("/api/tasks/{}/action", ro2["id"].as_str().unwrap()), json!({"action":"start"}));
+    h.wait_workflow(|s| {
+        let tasks = s["tasks"].as_array().unwrap();
+        tasks.iter().any(|t| t["id"] == ro1["id"] && t["execution_state"] == "running")
+            && tasks.iter().any(|t| t["id"] == ro2["id"] && t["execution_state"] == "running")
+    });
+    std::fs::remove_file(ro1_dir.join("hold-running")).unwrap();
+    std::fs::remove_file(ro2_dir.join("hold-running")).unwrap();
+    h.wait_workflow(|s| {
+        let tasks = s["tasks"].as_array().unwrap();
+        tasks.iter().any(|t| t["id"] == ro1["id"] && t["status"] == "done")
+            && tasks.iter().any(|t| t["id"] == ro2["id"] && t["status"] == "done")
+    });
+}
+
+#[test]
+fn acp_capacity_queue_orders_cancels_evicts_idle_and_probes_independently() {
+    let h = Harness::new();
+    // Invalid config.toml must be rejected on daemon start
+    std::fs::write(
+        h.0.path().join("config.toml"),
+        "[runtime]\nmax_processes = 0\n",
+    )
+    .unwrap();
+    let bad_start = Command::new(env!("CARGO_BIN_EXE_rein"))
+        .env("REIND_HOME", h.0.path())
+        .args(["daemon", "start"])
+        .output()
+        .unwrap();
+    assert!(!bad_start.status.success(), "max_processes=0 must fail startup");
+
+    // Configure global max_processes = 2, max_probe_processes = 2
+    std::fs::write(
+        h.0.path().join("config.toml"),
+        "[runtime]\nmax_processes = 2\nmax_probe_processes = 2\n",
+    )
+    .unwrap();
+    h.ok(&["daemon", "start"]);
+
+    let trace = h.0.path().join("capacity-trace.jsonl");
+    for name in ["a1", "a2", "a3", "a4", "a5", "prober"] {
+        h.add_acp("fixture", name);
+        let path = h.0.path().join(format!("agents/{name}.json"));
+        let mut cfg: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        cfg["env"]["REIN_FAKE_TRACE"] = json!(trace);
+        if name == "prober" {
+            cfg["env"]["REIN_FAKE_PROBE_DELAY_MS"] = json!("300");
+        }
+        std::fs::write(&path, cfg.to_string()).unwrap();
+    }
+
+    // Keep 2 sessions busy (filling max_processes = 2)
+    let r1 = h.start("a1", "cancel", None);
+    let r2 = h.start("a2", "cancel", None);
+    h.wait(&r1, &["running"]);
+    h.wait(&r2, &["running"]);
+
+    // While session pool is 100% full (2/2), two concurrent identical probes MUST still succeed AND coalesce into 1 process!
+    let home = h.0.path().to_path_buf();
+    let (p1, p2) = std::thread::scope(|s| {
+        let h1 = home.clone();
+        let h2 = home.clone();
+        let t1 = s.spawn(move || {
+            let out = Command::new(env!("CARGO_BIN_EXE_rein"))
+                .env("REIND_HOME", h1)
+                .args(["agent", "probe", "prober", "--json"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        });
+        let t2 = s.spawn(move || {
+            let out = Command::new(env!("CARGO_BIN_EXE_rein"))
+                .env("REIND_HOME", h2)
+                .args(["agent", "probe", "prober", "--json"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        });
+        (t1.join().unwrap(), t2.join().unwrap())
+    });
+    assert!(p1["config_options"].as_array().is_some_and(|a| !a.is_empty()), "{p1}");
+    assert!(p2["config_options"].as_array().is_some_and(|a| !a.is_empty()), "{p2}");
+    let probe_inits = std::fs::read_to_string(&trace)
+        .unwrap()
+        .lines()
+        .filter(|l| l.contains("\"method\":\"initialize\""))
+        .count();
+    // 2 busy sessions + 1 coalesced probe = 3 total initialize calls (NOT 4!)
+    assert_eq!(probe_inits, 3, "concurrent identical probes must coalesce into 1 process");
+
+    // Submit 3 more sessions sequentially: r3, r4, r5 -> all must show visible "queued" state
+    let r3 = h.start("a3", "hello-3", None);
+    let r4 = h.start("a4", "hello-4", None);
+    let r5 = h.start("a5", "hello-5", None);
+    assert_eq!(r3["state"], "queued", "{r3}");
+    assert_eq!(r4["state"], "queued", "{r4}");
+    assert_eq!(r5["state"], "queued", "{r5}");
+    assert_eq!(h.get(&r3)["run"]["state"], "queued");
+    assert_eq!(h.get(&r4)["run"]["state"], "queued");
+    assert_eq!(h.get(&r5)["run"]["state"], "queued");
+
+    // Cancel middle queued session r4 -> must transition to cancelled and NEVER execute!
+    assert_eq!(h.control(&r4, "cancel", json!({})).0, 200);
+    let r4_done = h.wait(&r4, &["cancelled", "completed", "failed"]);
+    assert_eq!(r4_done["run"]["state"], "cancelled", "{r4_done}");
+
+    // Free r1 -> r3 must start automatically while r5 stays queued (capacity still 2: r2 + r3)
+    assert_eq!(h.control(&r1, "cancel", json!({})).0, 200);
+    h.wait(&r1, &["cancelled"]);
+    let r3_done = h.wait(&r3, &["completed", "failed"]);
+    assert_eq!(r3_done["run"]["state"], "completed", "{r3_done}");
+    // Once r3 finishes (slot freed), r5 starts automatically and completes (evicting idle r3 worker!)
+    let r5_done = h.wait(&r5, &["completed", "failed"]);
+    assert_eq!(r5_done["run"]["state"], "completed", "{r5_done}");
+    assert_eq!(h.control(&r2, "cancel", json!({})).0, 200);
+    h.wait(&r2, &["cancelled"]);
+
+    // Verify r4 NEVER sent session/prompt, and r3 executed before r5
+    let lines: Vec<Value> = std::fs::read_to_string(&trace)
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let prompts: Vec<&str> = lines
+        .iter()
+        .filter(|e| e["method"] == "session/prompt")
+        .filter_map(|e| e["details"]["prompt"].as_array()?.last()?["text"].as_str())
+        .collect();
+    assert!(!prompts.iter().any(|p| p.contains("hello-4")), "cancelled r4 must never execute: {prompts:?}");
+    let pos3 = prompts.iter().position(|p| p.contains("hello-3")).expect("r3 ran");
+    let pos5 = prompts.iter().position(|p| p.contains("hello-5")).expect("r5 ran");
+    assert!(pos3 < pos5, "r3 must start before r5: {prompts:?}");
+
+    // Probe timeout reaps hung process group cleanly
+    let prober_path = h.0.path().join("agents/prober.json");
+    let mut prober_cfg: Value = serde_json::from_slice(&std::fs::read(&prober_path).unwrap()).unwrap();
+    prober_cfg["env"]["REIN_FAKE_PROBE_HANG"] = json!("1");
+    prober_cfg["timeouts"]["startup_seconds"] = json!(1);
+    std::fs::write(&prober_path, prober_cfg.to_string()).unwrap();
+    let failed_probe = Command::new(env!("CARGO_BIN_EXE_rein"))
+        .env("REIND_HOME", h.0.path())
+        .args(["agent", "probe", "prober"])
+        .output()
+        .unwrap();
+    assert!(!failed_probe.status.success(), "hung probe must time out");
+
+    // Restart daemon while a run is queued -> queued run is marked failed, never duplicated
+    let b1 = h.start("a1", "cancel", None);
+    let b2 = h.start("a2", "cancel", None);
+    h.wait(&b1, &["running"]);
+    h.wait(&b2, &["running"]);
+    let q_restart = h.start("a3", "never-after-restart", None);
+    assert_eq!(q_restart["state"], "queued");
+    h.ok(&["daemon", "stop"]);
+    h.ok(&["daemon", "start"]);
+    let after = h.get(&q_restart);
+    assert_eq!(after["run"]["state"], "cancelled", "{after}");
+    let lines_after = std::fs::read_to_string(&trace).unwrap();
+    assert!(!lines_after.contains("never-after-restart"), "queued run must not execute after restart");
+}
+
+#[test]
+fn acp_no_auto_git_or_workspace_scan_and_non_git_checkpoint_handoff_spec_revision() {
+    let h = Harness::new();
+    // Create a fake `git` trap binary that writes a marker if Rein ever calls git
+    let trap_bin = h.0.path().join("trap-bin");
+    let trap_marker = h.0.path().join("git-was-called");
+    std::fs::create_dir_all(&trap_bin).unwrap();
+    let fake_git = trap_bin.join("git");
+    std::fs::write(
+        &fake_git,
+        format!("#!/bin/sh\necho called > \"{}\"\nexit 99\n", trap_marker.display()),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let trap_path = format!(
+        "{}:{}",
+        trap_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let start_out = Command::new(env!("CARGO_BIN_EXE_rein"))
+        .env("HOME", h.0.path())
+        .env("REIND_HOME", h.0.path())
+        .env("REIND_HTTP_ADDR", "127.0.0.1:0")
+        .env("PATH", &trap_path)
+        .args(["daemon", "start"])
+        .output()
+        .unwrap();
+    assert!(start_out.status.success(), "{start_out:?}");
+
+    // Non-git workspace directory
+    let non_git_dir = h.0.path().join("plain-dir");
+    std::fs::create_dir_all(&non_git_dir).unwrap();
+    std::fs::write(non_git_dir.join("notes.txt"), "user work").unwrap();
+
+    h.workflow_agent("codex", "coder");
+    let path = h.0.path().join("agents/coder.json");
+    let mut cfg: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    cfg["directory"] = json!(non_git_dir);
+    cfg["env"]["REIN_FAKE_NO_RESTORE"] = json!("1");
+    cfg["timeouts"]["idle_ttl_seconds"] = json!(0);
+    std::fs::write(&path, cfg.to_string()).unwrap();
+
+    // 1. Checkpoint save & get in non-git directory
+    let ckpt_run = h.start("coder", "checkpoint", None);
+    let ckpt_done = h.wait(&ckpt_run, &["completed", "failed"]);
+    assert_eq!(ckpt_done["run"]["state"], "completed", "{ckpt_done}");
+    let ckpts: Value = serde_json::from_str(&h.ok(&["context", "checkpoint", "list", "--json"])).unwrap();
+    assert_eq!(ckpts["checkpoints"][0]["completed_work"], "fixture completed");
+    assert_eq!(ckpts["checkpoints"][0]["changed_files"], "edited app.rs");
+    assert!(ckpts["checkpoints"][0].get("workspace_snapshot").is_none());
+
+    // 2. Context rebuild in non-git directory does not inject workspace_snapshot or invoke git
+    let rebuild = h.start("coder", "after-rebuild", Some(ckpt_run["session_id"].as_str().unwrap()));
+    let rebuild_done = h.wait(&rebuild, &["completed", "failed"]);
+    assert_eq!(rebuild_done["run"]["state"], "completed", "{rebuild_done}");
+
+    // 3. Task handoff in non-git directory works cleanly
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"coder","coding_agents":["coder"],"review_agents":["coder"],"automatic":false}),
+    );
+    let project = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":project,"name":"Non-Git Project","directories":[non_git_dir]}}),
+    );
+    let req = h.requirement(project, "Non-Git Req");
+    let task = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":req,"title":"Non-Git Task","description":"fixture-cli-report","role":"coding"}),
+    )["task"]
+        .clone();
+    let tid = task["id"].as_str().unwrap();
+    h.api("POST", &format!("/api/tasks/{tid}/action"), json!({"action":"start"}));
+    let done = h.wait_workflow(|s| {
+        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == tid && t["status"] == "done")
+    });
+    let done_task = done["tasks"].as_array().unwrap().iter().find(|t| t["id"] == tid).unwrap();
+    let handoff_file = done_task["handoffs"][0]["file"].as_str().unwrap();
+    let handoff: Value = serde_json::from_str(&h.ok(&["todo", "handoff", tid, handoff_file, "--json"])).unwrap();
+    assert!(handoff["content"].as_str().unwrap().contains("CLI Handoff"));
+
+    // Assert Rein NEVER called git anywhere during start, checkpoint, rebuild, or handoff!
+    assert!(
+        !trap_marker.exists(),
+        "Rein must NEVER invoke git automatically!"
+    );
+}
+
+#[test]
+fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_never_complete_task_without_receipt() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+
+    let dir_v2 = h.0.path().join("proj-v2");
+    let dir_v1 = h.0.path().join("proj-v1");
+    std::fs::create_dir_all(&dir_v2).unwrap();
+    std::fs::create_dir_all(&dir_v1).unwrap();
+
+    // Register two generic ACP agents: one v2 and one v1 (zero Provider branching)
+    h.workflow_agent("codex", "agent-v2");
+    let p2 = h.0.path().join("agents/agent-v2.json");
+    let mut c2: Value = serde_json::from_slice(&std::fs::read(&p2).unwrap()).unwrap();
+    c2["directory"] = json!(dir_v2);
+    c2["env"]["REIN_FAKE_ACP_VERSION"] = json!("2");
+    c2["timeouts"]["idle_ttl_seconds"] = json!(30);
+    std::fs::write(&p2, c2.to_string()).unwrap();
+
+    h.workflow_agent("codex", "agent-v1");
+    let p1 = h.0.path().join("agents/agent-v1.json");
+    let mut c1: Value = serde_json::from_slice(&std::fs::read(&p1).unwrap()).unwrap();
+    c1["directory"] = json!(dir_v1);
+    c1["timeouts"]["idle_ttl_seconds"] = json!(30);
+    std::fs::write(&p1, c1.to_string()).unwrap();
+
+    // 1. Probe both: verify negotiated protocolVersion recorded cleanly
+    let probe_v2 = h.api("POST", "/api/agents/agent-v2/probe", json!({}));
+    assert_eq!(probe_v2["initialized"]["protocolVersion"], 2, "{probe_v2}");
+    let probe_v1 = h.api("POST", "/api/agents/agent-v1/probe", json!({}));
+    assert_eq!(probe_v1["initialized"]["protocolVersion"], 1, "{probe_v1}");
+
+    // 2. Run v2 and v1 concurrently side-by-side
+    let run_v2 = h.start("agent-v2", "hello", None);
+    let run_v1 = h.start("agent-v1", "hello", None);
+    let done_v2 = h.wait(&run_v2, &["completed", "failed"]);
+    let done_v1 = h.wait(&run_v1, &["completed", "failed"]);
+    assert_eq!(done_v2["run"]["state"], "completed", "{done_v2}");
+    assert_eq!(done_v1["run"]["state"], "completed", "{done_v1}");
+
+    let sid_v2 = run_v2["session_id"].as_str().unwrap();
+    let sid_v1 = run_v1["session_id"].as_str().unwrap();
+
+    // Check API & CLI state consistency for both sessions
+    let st_v2 = h.api("GET", &format!("/api/sessions/{sid_v2}/state"), Value::Null);
+    let st_v1 = h.api("GET", &format!("/api/sessions/{sid_v1}/state"), Value::Null);
+    assert_eq!(st_v2["protocol_version"], 2, "{st_v2}");
+    assert_eq!(st_v2["foreground_state"], "idle", "{st_v2}");
+    assert_eq!(st_v2["stop_reason"], "end_turn", "{st_v2}");
+    assert_eq!(st_v1["protocol_version"], 1, "{st_v1}");
+    assert_eq!(st_v1["foreground_state"], "idle", "{st_v1}");
+    let cli_cfg_v2: Value =
+        serde_json::from_str(&h.ok(&["session", "config", "get", sid_v2, "--json"])).unwrap();
+    assert_eq!(cli_cfg_v2["session_state"]["protocol_version"], 2);
+    assert_eq!(cli_cfg_v2["session_state"]["foreground_state"], "idle");
+
+    // 3. v2 anomalous background omission persists background_state=anomalous & last_known snapshot
+    let anom_run = h.start("agent-v2", "bg-omit-after-active", Some(sid_v2));
+    let anom_done = h.wait(&anom_run, &["completed", "failed"]);
+    assert_eq!(anom_done["run"]["state"], "completed", "{anom_done}");
+    let st_anom = h.api("GET", &format!("/api/sessions/{sid_v2}/state"), Value::Null);
+    assert_eq!(st_anom["background_state"], "anomalous", "{st_anom}");
+    assert_eq!(
+        st_anom["background_snapshot"].as_array().map(Vec::len),
+        Some(1),
+        "{st_anom}"
+    );
+
+    // 4. Autonomous turn after Idle records origin='autonomous' with empty prompt and NO fabricated user message
+    let auto_run = h.start("agent-v2", "autonomous-after-idle", None);
+    let auto_done = h.wait(&auto_run, &["completed", "failed"]);
+    assert_eq!(auto_done["run"]["state"], "completed", "{auto_done}");
+    let auto_sid = auto_run["session_id"].as_str().unwrap();
+    // Wait briefly for the autonomous post-idle cycle to persist via observer
+    let db_path = h.0.path().join("reind.sqlite");
+    let mut saw_autonomous = false;
+    for _ in 0..40 {
+        let out = std::process::Command::new("sqlite3")
+            .arg(&db_path)
+            .arg(format!(
+                "SELECT origin, prompt, state FROM acp_turns WHERE session_id='{auto_sid}' ORDER BY rowid;"
+            ))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        if text.contains("autonomous||completed") {
+            saw_autonomous = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        saw_autonomous,
+        "autonomous v2 turn must be recorded in acp_turns with origin='autonomous' and empty prompt"
+    );
+    let user_msg_count_out = std::process::Command::new("sqlite3")
+        .arg(&db_path)
+        .arg(format!(
+            "SELECT COUNT(*) FROM local_runs WHERE session_id='{auto_sid}';"
+        ))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&user_msg_count_out.stdout).trim(),
+        "1",
+        "autonomous turn must NOT fabricate a second user Run/message"
+    );
+
+    // 5. v2 TaskRun without CLI receipt: PromptResponse.message_id + StateUpdate::Idle MUST NOT complete business task!
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"agent-v2","coding_agents":["agent-v2"],"review_agents":["agent-v2"],"automatic":false}),
+    );
+    let project = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":project,"name":"V2 Task Project","directories":[dir_v2]}}),
+    );
+    let req = h.requirement(project, "V2 No Receipt Req");
+    let task = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":req,"title":"V2 Missing Receipt","description":"no-receipt-task","role":"coding"}),
+    )["task"]
+        .clone();
+    let tid = task["id"].as_str().unwrap();
+    h.api(
+        "POST",
+        &format!("/api/tasks/{tid}/action"),
+        json!({"action":"start"}),
+    );
+    let settled = h.wait_workflow(|s| {
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == tid && !matches!(t["status"].as_str(), Some("pending" | "in_progress")))
+    });
+    let final_task = settled["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == tid)
+        .unwrap();
+    assert_ne!(
+        final_task["status"], "done",
+        "v2 messageId + idle MUST NOT complete business TaskRun without CLI receipt: {final_task}"
+    );
+    assert_ne!(
+        final_task["status"], "review",
+        "v2 messageId + idle MUST NOT advance TaskRun to review without CLI receipt: {final_task}"
+    );
+}
+
+#[test]
+fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+
+    let dir_v1 = h.0.path().join("inbox-v1");
+    let dir_v2 = h.0.path().join("inbox-v2");
+    std::fs::create_dir_all(&dir_v1).unwrap();
+    std::fs::create_dir_all(&dir_v2).unwrap();
+    let trace_v1 = h.0.path().join("inbox-v1.trace");
+    let trace_v2 = h.0.path().join("inbox-v2.trace");
+
+    h.workflow_agent("codex", "v1-inbox");
+    let p1 = h.0.path().join("agents/v1-inbox.json");
+    let mut c1: Value = serde_json::from_slice(&std::fs::read(&p1).unwrap()).unwrap();
+    c1["directory"] = json!(dir_v1);
+    c1["env"]["REIN_FAKE_TRACE"] = json!(trace_v1);
+    c1["timeouts"]["idle_ttl_seconds"] = json!(30);
+    std::fs::write(&p1, c1.to_string()).unwrap();
+
+    h.workflow_agent("codex", "v2-inbox");
+    let p2 = h.0.path().join("agents/v2-inbox.json");
+    let mut c2: Value = serde_json::from_slice(&std::fs::read(&p2).unwrap()).unwrap();
+    c2["directory"] = json!(dir_v2);
+    c2["env"]["REIN_FAKE_ACP_VERSION"] = json!("2");
+    c2["env"]["REIN_FAKE_TRACE"] = json!(trace_v2);
+    c2["timeouts"]["idle_ttl_seconds"] = json!(30);
+    std::fs::write(&p2, c2.to_string()).unwrap();
+
+    // 1. v1: Steer MUST be disabled (rejected with Queue guidance, no cancel); Queue/Notify/Edit/Withdraw/Stop/Resume work!
+    let run1 = h.start("v1-inbox", "cancel", None);
+    h.wait(&run1, &["running"]);
+    let sid1 = run1["session_id"].as_str().unwrap();
+
+    // Steer on v1 fails explicitly and advises Queue
+    let (steer_status, steer_body) = h.http(
+        "POST",
+        &format!("/api/sessions/{sid1}/inbox"),
+        json!({"delivery_mode":"steer","body":"should fail on v1"}),
+    );
+    assert_ne!(steer_status, 200, "Steer MUST fail on v1: {steer_body}");
+    assert!(
+        steer_body.to_string().contains("Queue"),
+        "v1 Steer rejection must guide user to Queue: {steer_body}"
+    );
+
+    // Notify persists unread and never wakes agent
+    let notify_res: Value = serde_json::from_str(&h.ok(&[
+        "session", "inbox", "send", sid1, "fyi note", "--mode", "notify", "--json",
+    ]))
+    .unwrap();
+    assert_eq!(notify_res["message"]["state"], "unread");
+    let notify_id = notify_res["message"]["id"].as_str().unwrap();
+    let read_res: Value = serde_json::from_str(&h.ok(&[
+        "session", "inbox", "read", sid1, notify_id, "--json",
+    ]))
+    .unwrap();
+    assert_eq!(read_res["message"]["state"], "read");
+
+    // Set session config to small, enqueue msg1 with idempotency key, then change config to large
+    h.api(
+        "PUT",
+        &format!("/api/sessions/{sid1}/config"),
+        json!({"config":{"model":"small"}}),
+    );
+    let q1: Value = serde_json::from_str(&h.ok(&[
+        "session",
+        "inbox",
+        "send",
+        sid1,
+        "first queued",
+        "--mode",
+        "queue",
+        "--idempotency-key",
+        "k-q1",
+        "--json",
+    ]))
+    .unwrap();
+    let q1_id = q1["message"]["id"].as_str().unwrap();
+    assert_eq!(q1["message"]["config_snapshot"]["model"], "small");
+    // Idempotent duplicate returns same message ID
+    let q1_dup: Value = serde_json::from_str(&h.ok(&[
+        "session",
+        "inbox",
+        "send",
+        sid1,
+        "first queued",
+        "--mode",
+        "queue",
+        "--idempotency-key",
+        "k-q1",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(q1_dup["message"]["id"], q1_id);
+    assert_eq!(q1_dup["created"], false);
+
+    // Change session desired config back to large, then edit q1 body -> config_snapshot MUST remain small!
+    h.api(
+        "PUT",
+        &format!("/api/sessions/{sid1}/config"),
+        json!({"config":{"model":"large"}}),
+    );
+    let q1_edited: Value = serde_json::from_str(&h.ok(&[
+        "session",
+        "inbox",
+        "edit",
+        sid1,
+        q1_id,
+        "first queued edited",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(q1_edited["message"]["body"], "first queued edited");
+    assert_eq!(q1_edited["message"]["config_snapshot"]["model"], "small");
+
+    // Enqueue q2 (to withdraw) and q3
+    let q2: Value = serde_json::from_str(&h.ok(&[
+        "session", "inbox", "send", sid1, "withdraw me", "--mode", "queue", "--json",
+    ]))
+    .unwrap();
+    let q2_id = q2["message"]["id"].as_str().unwrap();
+    h.ok(&["session", "inbox", "withdraw", sid1, q2_id, "--json"]);
+    let q3: Value = serde_json::from_str(&h.ok(&[
+        "session", "inbox", "send", sid1, "third queued", "--mode", "queue", "--json",
+    ]))
+    .unwrap();
+    let q3_id = q3["message"]["id"].as_str().unwrap();
+
+    // Explicit Stop: cancels active run, pauses auto-dispatch, preserves q1 & q3 as queued!
+    let stopped: Value = serde_json::from_str(&h.ok(&["session", "stop", sid1, "--json"])).unwrap();
+    assert_eq!(stopped["auto_dispatch_paused"], true, "{stopped}");
+    assert_eq!(stopped["preserved_queued"], 2, "{stopped}");
+    h.wait(&run1, &["cancelled", "completed", "failed"]);
+    std::thread::sleep(Duration::from_millis(200));
+    let inbox_after_stop: Value =
+        serde_json::from_str(&h.ok(&["session", "inbox", "list", sid1, "--json"])).unwrap();
+    assert_eq!(
+        inbox_after_stop["session_state"]["auto_dispatch_paused"], true,
+        "{inbox_after_stop}"
+    );
+    assert_eq!(
+        inbox_after_stop["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["state"] == "queued")
+            .count(),
+        2,
+        "Stop must preserve queued messages without auto-sending: {inbox_after_stop}"
+    );
+
+    // Resume auto-dispatch -> q1 runs first with model=small, then q3 runs in FIFO order; q2 never runs!
+    h.ok(&["session", "inbox", "resume", sid1, "--json"]);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let list = h.api("GET", &format!("/api/sessions/{sid1}/inbox"), Value::Null);
+        let msgs = list["messages"].as_array().unwrap();
+        let m1_done = msgs.iter().any(|m| m["id"] == q1_id && m["state"] == "delivered");
+        let m3_done = msgs.iter().any(|m| m["id"] == q3_id && m["state"] == "delivered");
+        if m1_done && m3_done {
+            break;
+        }
+        assert!(Instant::now() < deadline, "queued messages did not drain after resume: {list}");
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    let history = h.api(
+        "GET",
+        &format!("/api/agents/v1-inbox/history?session_id={sid1}"),
+        Value::Null,
+    );
+    let runs = history["runs"].as_array().unwrap();
+    let prompts: Vec<&str> = runs.iter().map(|r| r["prompt"].as_str().unwrap()).collect();
+    assert!(prompts.contains(&"first queued edited"), "{prompts:?}");
+    assert!(prompts.contains(&"third queued"), "{prompts:?}");
+    assert!(!prompts.contains(&"withdraw me"), "{prompts:?}");
+    let q1_run = runs.iter().find(|r| r["prompt"] == "first queued edited").unwrap();
+    assert_eq!(
+        q1_run["run"]["effective_config"][0]["currentValue"], "small",
+        "queued message must honor saved config_snapshot: {q1_run}"
+    );
+
+    // 2. v2 Steer: live mid-turn prompt with NO session/cancel, rejects conflicting config, never steals Queue!
+    let run2 = h.start("v2-inbox", "steer-window", None);
+    h.wait(&run2, &["running"]);
+    let sid2 = run2["session_id"].as_str().unwrap();
+
+    // Enqueue a Queue message while v2 is running
+    let v2_queued = h.api(
+        "POST",
+        &format!("/api/sessions/{sid2}/inbox"),
+        json!({"delivery_mode":"queue","body":"queued-after-v2-steer"}),
+    );
+    let v2_q_id = v2_queued["message"]["id"].as_str().unwrap().to_owned();
+
+    // Steer with conflicting config (model=small while Turn runs large) MUST be rejected!
+    let (conflict_status, conflict_body) = h.http(
+        "POST",
+        &format!("/api/sessions/{sid2}/inbox"),
+        json!({"delivery_mode":"steer","body":"bad cfg","config_snapshot":{"model":"small"}}),
+    );
+    assert_ne!(conflict_status, 200, "conflicting Steer config must be rejected: {conflict_body}");
+
+    // Valid Steer on v2 succeeds with protocol_message_id distinct from Rein message ID!
+    let steer_ok = h.api(
+        "POST",
+        &format!("/api/sessions/{sid2}/inbox"),
+        json!({"delivery_mode":"steer","body":"live-v2-steer"}),
+    );
+    assert_eq!(steer_ok["message"]["state"], "accepted", "{steer_ok}");
+    assert!(
+        steer_ok["message"]["protocol_message_id"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("v2-steer-") && p != steer_ok["message"]["id"].as_str().unwrap()),
+        "Rein ID and protocol messageId must be tracked separately: {steer_ok}"
+    );
+
+    let done2 = h.wait(&run2, &["completed", "failed"]);
+    assert_eq!(done2["run"]["state"], "completed", "{done2}");
+    let out2: String = done2["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"]["type"] == "text" && e["event"]["complete"] == true)
+        .filter_map(|e| e["event"]["text"].as_str())
+        .collect();
+    assert!(
+        out2.contains("steered=live-v2-steer"),
+        "v2 Turn must absorb Steer in-place: {out2}"
+    );
+    // Protocol trace MUST contain ZERO session/cancel!
+    let v2_trace = std::fs::read_to_string(&trace_v2).unwrap();
+    assert!(
+        !v2_trace.contains("\"session/cancel\""),
+        "v2 Steer MUST NOT send session/cancel: {v2_trace}"
+    );
+    // Queued message was NOT stolen by Steer and delivers cleanly after Turn 1 finishes!
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let list = h.api("GET", &format!("/api/sessions/{sid2}/inbox"), Value::Null);
+        if list["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == v2_q_id && m["state"] == "delivered")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "v2 queued message did not deliver after Steer turn: {list}");
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    // 3. Restart recovery: in-flight `delivering` message becomes `uncertain` (never blindly resent!)
+    let db_path = h.0.path().join("reind.sqlite");
+    std::process::Command::new("sqlite3")
+        .arg(&db_path)
+        .arg(format!(
+            "INSERT INTO acp_inbox_messages(id,session_id,seq,sender_kind,sender_id,delivery_mode,body,config_snapshot,state) VALUES('inflight-msg-1','{sid1}',999,'user','','queue','in flight before crash','{{}}','delivering');"
+        ))
+        .status()
+        .unwrap();
+    h.ok(&["daemon", "stop"]);
+    h.ok(&["daemon", "start"]);
+    let after_restart = h.api("GET", &format!("/api/sessions/{sid1}/inbox"), Value::Null);
+    let recovered = after_restart["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "inflight-msg-1")
+        .unwrap();
+    assert_eq!(recovered["state"], "uncertain", "{after_restart}");
+    assert_eq!(after_restart["session_state"]["auto_dispatch_paused"], true);
+    // Resume blocked until uncertain delivery is explicitly resolved
+    assert_ne!(
+        h.http("POST", &format!("/api/sessions/{sid1}/inbox/resume"), Value::Null).0,
+        200
+    );
+    h.ok(&[
+        "session",
+        "inbox",
+        "resolve",
+        sid1,
+        "inflight-msg-1",
+        "--action",
+        "confirmed",
+        "--json",
+    ]);
+    h.ok(&["session", "inbox", "resume", sid1, "--json"]);
+
+    // 4. Agent-to-agent authorization: authorized same-requirement Notify succeeds without wakeup; cross-scope & spoofed sender rejected!
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"v1-inbox","coding_agents":["v1-inbox"],"review_agents":["v2-inbox"],"automatic":false}),
+    );
+    let proj = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":proj,"name":"A2A Proj","directories":[dir_v1]}}),
+    );
+    let req_a = h.requirement(proj, "Req A");
+    let req_b = h.requirement(proj, "Req B");
+    // Create a Spec session under Req A (peer) and another under Req B (foreign)
+    let spec_a = h.api(
+        "POST",
+        "/api/specs",
+        json!({"requirement_id":req_a,"title":"Spec A","description":"peer spec"}),
+    )["spec"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let spec_b = h.api(
+        "POST",
+        "/api/specs",
+        json!({"requirement_id":req_b,"title":"Spec B","description":"foreign spec"}),
+    )["spec"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let peer_chat = h.api(
+        "POST",
+        &format!("/api/specs/{spec_a}/sessions"),
+        json!({"session_id":null}),
+    );
+    let peer_sid = peer_chat["session_id"].as_str().unwrap();
+    let foreign_chat = h.api(
+        "POST",
+        &format!("/api/specs/{spec_b}/sessions"),
+        json!({"session_id":null}),
+    );
+    let foreign_sid = foreign_chat["session_id"].as_str().unwrap();
+
+    // Start a task under Req A to capture its scoped agent bearer token
+    let tok_file = h.0.path().join("a2a.token");
+    let mut c1_tok: Value = serde_json::from_slice(&std::fs::read(&p1).unwrap()).unwrap();
+    c1_tok["env"]["REIN_FAKE_CAPTURE_TOKEN"] = json!(tok_file);
+    std::fs::write(&p1, c1_tok.to_string()).unwrap();
+    let task_a = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":req_a,"title":"A2A Task","description":"fixture-review-auth-probe","role":"review"}),
+    )["task"]
+        .clone();
+    // Run directly on v1-inbox as a task with hold-task so token stays live while we test A2A HTTP!
+    std::fs::write(dir_v1.join("hold-task"), "1").unwrap();
+    let task_live = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":req_a,"title":"Live A2A","description":"fixture-cli-report","role":"coding"}),
+    )["task"]
+        .clone();
+    let _ = task_a;
+    let live_tid = task_live["id"].as_str().unwrap();
+    h.api("POST", &format!("/api/tasks/{live_tid}/action"), json!({"action":"start"}));
+    let running_wf = h.wait_workflow(|s| {
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == live_tid && t["run_id"].is_string())
+    });
+    let live_rid = running_wf["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == live_tid)
+        .unwrap()["run_id"]
+        .as_str()
+        .unwrap();
+    // Wait for lease file to appear in acp-leases
+    let lease_dir = h.0.path().join("acp-leases");
+    let mut bearer = String::new();
+    let tok_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < tok_deadline {
+        if let Ok(entries) = std::fs::read_dir(&lease_dir) {
+            for e in entries.flatten() {
+                if let Ok(t) = std::fs::read_to_string(e.path())
+                    && !t.trim().is_empty()
+                {
+                    bearer = t.trim().to_owned();
+                    break;
+                }
+            }
+        }
+        if !bearer.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!bearer.is_empty(), "expected active scoped bearer token for {live_rid}");
+    let base = h.url();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let client = reqwest::Client::new();
+
+    // Same-requirement Notify succeeds with dedup and does NOT wake target session
+    let (ok_status, a2a_json): (u16, Value) = rt.block_on(async {
+        let resp = client
+            .post(format!("{base}/api/sessions/{peer_sid}/inbox"))
+            .header("Authorization", format!("Bearer {bearer}"))
+            .json(&json!({"delivery_mode":"notify","body":"peer status update","idempotency_key":"a2a-1"}))
+            .send()
+            .await
+            .unwrap();
+        (resp.status().as_u16(), resp.json().await.unwrap())
+    });
+    assert_eq!(ok_status, 200, "{a2a_json}");
+    assert_eq!(a2a_json["message"]["sender_kind"], "agent");
+    assert_eq!(a2a_json["message"]["sender_id"], "v1-inbox");
+    assert_eq!(a2a_json["message"]["state"], "unread");
+
+    // Cross-requirement target MUST be rejected!
+    let cross_status = rt.block_on(async {
+        client
+            .post(format!("{base}/api/sessions/{foreign_sid}/inbox"))
+            .header("Authorization", format!("Bearer {bearer}"))
+            .json(&json!({"delivery_mode":"notify","body":"cross-scope leak"}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    });
+    assert_ne!(cross_status, 200, "cross-requirement A2A inbox delivery must be denied");
+
+    // Spoofed sender_id MUST be rejected!
+    let spoof_status = rt.block_on(async {
+        client
+            .post(format!("{base}/api/sessions/{peer_sid}/inbox"))
+            .header("Authorization", format!("Bearer {bearer}"))
+            .json(&json!({"delivery_mode":"notify","sender_id":"forged-agent","body":"spoof"}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    });
+    assert_ne!(spoof_status, 200, "spoofed sender_id must be denied");
+
+    let _ = std::fs::remove_file(dir_v1.join("hold-task"));
+    let _ = h.wait_workflow(|s| {
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == live_tid && t["status"] == "done")
+    });
+}
+
+#[test]
+fn acp_taskrun_inbox_settlement_matrix_receipt_queue_notify_stop_and_no_cross_attempt() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let work = h.0.path().join("task-settle");
+    std::fs::create_dir_all(&work).unwrap();
+
+    h.workflow_agent("codex", "worker");
+    let p = h.0.path().join("agents/worker.json");
+    let mut cfg: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    cfg["directory"] = json!(work);
+    cfg["timeouts"]["idle_ttl_seconds"] = json!(30);
+    std::fs::write(&p, cfg.to_string()).unwrap();
+
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"worker","coding_agents":["worker"],"review_agents":["worker"],"automatic":false}),
+    );
+    let proj = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":proj,"name":"Settle Proj","directories":[work]}}),
+    );
+    let req = h.requirement(proj, "Settlement Req");
+
+    // Case A: Queued follow-up runs on SAME attempt before missing-receipt judgment, then submits receipt -> Done!
+    std::fs::write(work.join("hold-task"), "1").unwrap();
+    let task_a = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":req,"title":"Queue Submits Receipt","description":"no-receipt-first","role":"coding"}),
+    )["task"]
+        .clone();
+    let tid_a = task_a["id"].as_str().unwrap();
+    h.api("POST", &format!("/api/tasks/{tid_a}/action"), json!({"action":"start"}));
+    let wf_a = h.wait_workflow(|s| {
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == tid_a && t["run_id"].is_string())
+    });
+    let rid_a = wf_a["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == tid_a)
+        .unwrap()["run_id"]
+        .as_str()
+        .unwrap();
+    let sid_a = h.api("GET", &format!("/api/runs/{rid_a}"), Value::Null)["run"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Enqueue a follow-up that will actually call rein todo result submit!
+    let q_a = h.api(
+        "POST",
+        &format!("/api/sessions/{sid_a}/inbox"),
+        json!({"delivery_mode":"queue","body":"submit-coding-receipt"}),
+    );
+    assert_eq!(q_a["message"]["task_id"], tid_a);
+    assert_eq!(q_a["message"]["attempt_id"], format!("{tid_a}:a1"));
+    std::fs::remove_file(work.join("hold-task")).unwrap();
+    let settled_a = h.wait_workflow(|s| {
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == tid_a && t["status"] == "done")
+    });
+    let done_a = settled_a["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == tid_a)
+        .unwrap();
+    assert_eq!(done_a["attempt"], 1, "queued follow-up must complete within same attempt a1");
+    assert_eq!(done_a["result"]["outcome"], "passed");
+    assert_eq!(
+        done_a["result"]["summary"],
+        "Queued follow-up submitted receipt"
+    );
+
+    // Enqueueing onto already-settled task attempt MUST be rejected!
+    let (closed_status, _) = h.http(
+        "POST",
+        &format!("/api/sessions/{sid_a}/inbox"),
+        json!({"delivery_mode":"queue","body":"too late"}),
+    );
+    assert_ne!(closed_status, 200, "closed/settled task attempt must reject new enqueue");
+
+    // Case B: Receipt arrives first while a queued message is waiting -> settles Done & preserves queued message (NOT dispatched!)
+    std::fs::write(work.join("hold-task"), "1").unwrap();
+    let task_b = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":req,"title":"Receipt First","description":"fixture-cli-report","role":"coding"}),
+    )["task"]
+        .clone();
+    let tid_b = task_b["id"].as_str().unwrap();
+    h.api("POST", &format!("/api/tasks/{tid_b}/action"), json!({"action":"start"}));
+    let wf_b = h.wait_workflow(|s| {
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == tid_b && t["run_id"].is_string())
+    });
+    let rid_b = wf_b["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == tid_b)
+        .unwrap()["run_id"]
+        .as_str()
+        .unwrap();
+    let sid_b = h.api("GET", &format!("/api/runs/{rid_b}"), Value::Null)["run"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let q_b = h.api(
+        "POST",
+        &format!("/api/sessions/{sid_b}/inbox"),
+        json!({"delivery_mode":"queue","body":"do not dispatch after receipt"}),
+    );
+    let q_b_id = q_b["message"]["id"].as_str().unwrap().to_owned();
+    std::fs::remove_file(work.join("hold-task")).unwrap();
+    h.wait_workflow(|s| {
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == tid_b && t["status"] == "done")
+    });
+    let inbox_b = h.api("GET", &format!("/api/sessions/{sid_b}/inbox"), Value::Null);
+    let preserved = inbox_b["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == q_b_id)
+        .unwrap();
+    assert_eq!(
+        preserved["state"], "queued",
+        "queued message after valid receipt must be preserved, not dispatched: {inbox_b}"
+    );
+
+    // Case C: Notify alone NEVER blocks missing-receipt settlement
+    std::fs::write(work.join("hold-task"), "1").unwrap();
+    let task_c = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":req,"title":"Notify Only","description":"no-receipt-task","role":"coding"}),
+    )["task"]
+        .clone();
+    let tid_c = task_c["id"].as_str().unwrap();
+    h.api("POST", &format!("/api/tasks/{tid_c}/action"), json!({"action":"start"}));
+    let wf_c = h.wait_workflow(|s| {
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == tid_c && t["run_id"].is_string())
+    });
+    let rid_c = wf_c["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == tid_c)
+        .unwrap()["run_id"]
+        .as_str()
+        .unwrap();
+    let sid_c = h.api("GET", &format!("/api/runs/{rid_c}"), Value::Null)["run"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    h.api(
+        "POST",
+        &format!("/api/sessions/{sid_c}/inbox"),
+        json!({"delivery_mode":"notify","body":"just a note"}),
+    );
+    std::fs::remove_file(work.join("hold-task")).unwrap();
+    let settled_c = h.wait_workflow(|s| {
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == tid_c && t["status"] == "todo" && t["paused"] == true)
+    });
+    let task_c_final = settled_c["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == tid_c)
+        .unwrap();
+    assert!(
+        task_c_final["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("artifacts are invalid")),
+        "Notify must not block missing-receipt settlement: {task_c_final}"
+    );
+
+    // Case D: Stop preserves queued messages & retry attempt a2 MUST NOT auto-forward a1's preserved message!
+    std::fs::write(work.join("hold-task"), "1").unwrap();
+    let task_d = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":req,"title":"Stop No Cross Attempt","description":"no-receipt-stop","role":"coding"}),
+    )["task"]
+        .clone();
+    let tid_d = task_d["id"].as_str().unwrap();
+    h.api("POST", &format!("/api/tasks/{tid_d}/action"), json!({"action":"start"}));
+    let wf_d = h.wait_workflow(|s| {
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == tid_d && t["run_id"].is_string())
+    });
+    let rid_d = wf_d["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == tid_d)
+        .unwrap()["run_id"]
+        .as_str()
+        .unwrap();
+    let sid_d = h.api("GET", &format!("/api/runs/{rid_d}"), Value::Null)["run"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let q_d = h.api(
+        "POST",
+        &format!("/api/sessions/{sid_d}/inbox"),
+        json!({"delivery_mode":"queue","body":"submit-coding-receipt"}),
+    );
+    let q_d_id = q_d["message"]["id"].as_str().unwrap().to_owned();
+    // Explicitly stop the task
+    h.api("POST", &format!("/api/tasks/{tid_d}/action"), json!({"action":"stop"}));
+    let _ = std::fs::remove_file(work.join("hold-task"));
+    h.wait_workflow(|s| {
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == tid_d && t["status"] == "todo" && t["paused"] == true)
+    });
+    // Start attempt a2 (which will run without receipt) -> MUST NOT auto-claim a1's preserved message!
+    h.api("POST", &format!("/api/tasks/{tid_d}/action"), json!({"action":"start"}));
+    let wf_d2 = h.wait_workflow(|s| {
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == tid_d && t["attempt"] == 2 && t["status"] == "todo" && t["paused"] == true)
+    });
+    let task_d2 = wf_d2["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == tid_d)
+        .unwrap();
+    assert_ne!(
+        task_d2["status"], "done",
+        "attempt a2 must NOT auto-forward attempt a1's preserved queued message: {task_d2}"
+    );
+    let inbox_d = h.api("GET", &format!("/api/sessions/{sid_d}/inbox"), Value::Null);
+    assert_eq!(
+        inbox_d["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == q_d_id)
+            .unwrap()["state"],
+        "queued"
+    );
+}
+
+#[test]
+fn acp_config_removes_legacy_modes_rejects_unsupported_and_silent_swap_and_pauses_invalid_queue() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+
+    let make_agent = |name: &str, extra_env: Value| {
+        let dir = h.0.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        h.workflow_agent("codex", name);
+        let p = h.0.path().join(format!("agents/{name}.json"));
+        let mut cfg: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        cfg["directory"] = json!(dir);
+        cfg["timeouts"]["idle_ttl_seconds"] = json!(30);
+        if let Some(obj) = extra_env.as_object() {
+            for (k, v) in obj {
+                cfg["env"][k] = v.clone();
+            }
+        }
+        std::fs::write(&p, cfg.to_string()).unwrap();
+    };
+
+    // 1. Legacy-modes-only Agent: NO legacy modes conversion, default run works, explicit --mode fails!
+    make_agent("legacy-only", json!({"REIN_FAKE_LEGACY_MODES_ONLY": "1"}));
+    let legacy_probe = h.api("POST", "/api/agents/legacy-only/probe", json!({}));
+    assert_eq!(
+        legacy_probe["config_options"].as_array().unwrap().len(),
+        0,
+        "legacy modes must NOT be converted to configOptions: {legacy_probe}"
+    );
+    let legacy_ok = h.start("legacy-only", "hello", None);
+    assert_eq!(
+        h.wait(&legacy_ok, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
+    let legacy_explicit = h.api(
+        "POST",
+        "/api/runs",
+        json!({
+            "agent_id": "legacy-only",
+            "prompt": "hello",
+            "request_id": Uuid::new_v4().to_string(),
+            "config": {"mode": "legacy-plan"}
+        }),
+    )["run"]
+        .clone();
+    let legacy_fail = h.wait(&legacy_explicit, &["completed", "failed"]);
+    assert_eq!(
+        legacy_fail["run"]["state"], "failed",
+        "explicit unsupported mode on legacy-only agent must fail: {legacy_fail}"
+    );
+
+    // 2. No-config-options Agent: default run works, explicit --model fails!
+    make_agent("no-cfg", json!({"REIN_FAKE_NO_CONFIG_OPTIONS": "1"}));
+    let no_cfg_ok = h.start("no-cfg", "hello", None);
+    assert_eq!(
+        h.wait(&no_cfg_ok, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
+    let no_cfg_explicit = h.api(
+        "POST",
+        "/api/runs",
+        json!({
+            "agent_id": "no-cfg",
+            "prompt": "hello",
+            "request_id": Uuid::new_v4().to_string(),
+            "config": {"model": "small"}
+        }),
+    )["run"]
+        .clone();
+    let no_cfg_fail = h.wait(&no_cfg_explicit, &["completed", "failed"]);
+    assert_eq!(no_cfg_fail["run"]["state"], "failed", "{no_cfg_fail}");
+
+    // 3. Silent-swap protection: Agent ignoring requested model change MUST fail!
+    make_agent("silent-swap", json!({"REIN_FAKE_SILENT_SWAP": "1"}));
+    let swap_run = h.api(
+        "POST",
+        "/api/runs",
+        json!({
+            "agent_id": "silent-swap",
+            "prompt": "hello",
+            "request_id": Uuid::new_v4().to_string(),
+            "config": {"model": "small"}
+        }),
+    )["run"]
+        .clone();
+    let swap_done = h.wait(&swap_run, &["completed", "failed"]);
+    assert_eq!(
+        swap_done["run"]["state"], "failed",
+        "silent model substitution must be rejected: {swap_done}"
+    );
+
+    // 4. ConfigOptionUpdate does NOT rewrite finished Turn history, and invalid queued config pauses instead of silently swapping!
+    make_agent("dyn-cfg", json!({}));
+    let r1 = h.start("dyn-cfg", "hello", None);
+    let r1_done = h.wait(&r1, &["completed", "failed"]);
+    assert_eq!(r1_done["run"]["state"], "completed");
+    let sid = r1["session_id"].as_str().unwrap();
+    // Turn 2 triggers agent-initiated ConfigOptionUpdate narrowing model=small & thought=[low]
+    let r2 = h.start("dyn-cfg", "config-update", Some(sid));
+    let r2_done = h.wait(&r2, &["completed", "failed"]);
+    assert_eq!(r2_done["run"]["state"], "completed");
+    // Turn 1's finished record MUST still show model=large (never rewritten by Turn 2's ConfigOptionUpdate!)
+    let r1_after = h.api("GET", &format!("/api/runs/{}", r1["run_id"].as_str().unwrap()), Value::Null);
+    assert_eq!(
+        r1_after["run"]["effective_config"][0]["currentValue"], "large",
+        "ConfigOptionUpdate must never rewrite finished run history: {r1_after}"
+    );
+    // Queue a message whose saved config snapshot asks for thought_level=high (now invalid under small!)
+    let bad_q = h.api(
+        "POST",
+        &format!("/api/sessions/{sid}/inbox"),
+        json!({
+            "delivery_mode": "queue",
+            "body": "should pause on invalid config",
+            "config_snapshot": {"thought_level": "high"}
+        }),
+    );
+    let bad_q_id = bad_q["message"]["id"].as_str().unwrap();
+    // Wait briefly for dispatcher to check and pause session
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let st = h.api("GET", &format!("/api/sessions/{sid}/state"), Value::Null);
+        if st["auto_dispatch_paused"] == true
+            && st["pause_reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("config invalid"))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "invalid queued config must pause session: {st}");
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    let inbox = h.api("GET", &format!("/api/sessions/{sid}/inbox"), Value::Null);
+    assert_eq!(
+        inbox["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == bad_q_id)
+            .unwrap()["state"],
+        "queued",
+        "invalid queued message must be preserved in queued state after pause: {inbox}"
+    );
+}
+
+#[test]
+fn acp_quota_context_turn_usage_cost_dedup_fork_exhausted_and_cli() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+
+    let make_agent = |name: &str, extra_env: Value| {
+        let dir = h.0.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        h.workflow_agent("codex", name);
+        let p = h.0.path().join(format!("agents/{name}.json"));
+        let mut cfg: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        cfg["directory"] = json!(dir);
+        cfg["timeouts"]["idle_ttl_seconds"] = json!(30);
+        if let Some(obj) = extra_env.as_object() {
+            for (k, v) in obj {
+                cfg["env"][k] = v.clone();
+            }
+        }
+        std::fs::write(&p, cfg.to_string()).unwrap();
+    };
+
+    // 1. v2 multi-pool quota + live push + quota-exhausted hint + USD context/cost + fork dedup
+    make_agent(
+        "q-multi",
+        json!({"REIN_FAKE_ACP_VERSION": "2", "REIN_FAKE_QUOTA": "multi", "REIN_FAKE_USAGE_MODE": "cost_usd"}),
+    );
+    let q_multi: Value =
+        serde_json::from_str(&h.ok(&["agent", "quota", "q-multi", "--refresh", "--json"])).unwrap();
+    assert_eq!(q_multi["status"], "ok", "{q_multi}");
+    assert_eq!(q_multi["pools"].as_array().unwrap().len(), 2, "{q_multi}");
+    assert_eq!(q_multi["pools"][0]["meters"].as_array().unwrap().len(), 2);
+
+    // Run turn 1 triggering quota/status_update push -> full snapshot replacement!
+    let r1 = h.start("q-multi", "quota-push", None);
+    let r1_done = h.wait(&r1, &["completed", "failed"]);
+    assert_eq!(r1_done["run"]["state"], "completed", "{r1_done}");
+    let q_pushed: Value =
+        serde_json::from_str(&h.ok(&["agent", "quota", "q-multi", "--json"])).unwrap();
+    assert_eq!(q_pushed["pools"].as_array().unwrap().len(), 1, "{q_pushed}");
+    assert_eq!(q_pushed["pools"][0]["meters"][0]["usedPercent"], 80.0);
+
+    let sid = r1["session_id"].as_str().unwrap();
+    let s_usage: Value =
+        serde_json::from_str(&h.ok(&["session", "usage", sid, "--json"])).unwrap();
+    assert_eq!(s_usage["context"]["used"], 4096, "{s_usage}");
+    assert_eq!(s_usage["context"]["size"], 128000, "{s_usage}");
+    assert_eq!(s_usage["totals"]["total_tokens"], 20, "{s_usage}");
+    assert_eq!(s_usage["session_cost"]["currency"], "USD");
+    assert!((s_usage["cost_by_currency"]["USD"].as_f64().unwrap() - 0.05).abs() < 1e-6);
+
+    // Soft Fork from r1: forked child session MUST NOT double-count parent's turn usage!
+    let forked = h.api(
+        "POST",
+        &format!("/api/runs/{}/fork", r1["run_id"].as_str().unwrap()),
+        json!({"prompt": "hello fork", "request_id": Uuid::new_v4().to_string()}),
+    );
+    let fork_run = forked["run"].clone();
+    assert_eq!(
+        h.wait(&fork_run, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
+    let fork_sid = fork_run["session_id"].as_str().unwrap();
+    let fork_usage: Value =
+        serde_json::from_str(&h.ok(&["session", "usage", fork_sid, "--json"])).unwrap();
+    assert_eq!(
+        fork_usage["turn_count"], 1,
+        "forked session must only count its own turns, never parent history: {fork_usage}"
+    );
+
+    // Quota-exhausted (-32003): surfaces known resetsAt hint & does NOT auto-switch agent/model!
+    let r_ex = h.start("q-multi", "quota-exhausted", Some(sid));
+    let r_ex_done = h.wait(&r_ex, &["completed", "failed"]);
+    assert_eq!(r_ex_done["run"]["state"], "failed", "{r_ex_done}");
+    assert!(
+        r_ex_done["run"]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("2026-12-20T02:00:00Z")),
+        "quota-exhausted error must include known reset hint: {r_ex_done}"
+    );
+
+    // 2. Empty snapshot -> unreported; Real zero -> ok; Query failure -> query_failed (normal run still succeeds!); Unsupported -> unsupported (normal run still succeeds!)
+    make_agent("q-empty", json!({"REIN_FAKE_ACP_VERSION": "2", "REIN_FAKE_QUOTA": "empty"}));
+    let qe: Value =
+        serde_json::from_str(&h.ok(&["agent", "quota", "q-empty", "--refresh", "--json"])).unwrap();
+    assert_eq!(qe["status"], "unreported", "{qe}");
+
+    make_agent("q-zero", json!({"REIN_FAKE_ACP_VERSION": "2", "REIN_FAKE_QUOTA": "zero"}));
+    let qz: Value =
+        serde_json::from_str(&h.ok(&["agent", "quota", "q-zero", "--refresh", "--json"])).unwrap();
+    assert_eq!(qz["status"], "ok", "{qz}");
+    assert_eq!(qz["pools"][0]["meters"][0]["used"], 0.0);
+
+    make_agent("q-fail", json!({"REIN_FAKE_ACP_VERSION": "2", "REIN_FAKE_QUOTA": "fail"}));
+    let qf: Value =
+        serde_json::from_str(&h.ok(&["agent", "quota", "q-fail", "--refresh", "--json"])).unwrap();
+    assert_eq!(qf["status"], "query_failed", "{qf}");
+    // Quota query failure MUST NOT block normal execution!
+    let qf_run = h.start("q-fail", "hello", None);
+    assert_eq!(
+        h.wait(&qf_run, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
+
+    make_agent("q-unsup", json!({"REIN_FAKE_USAGE_MODE": "no_turn_usage"}));
+    let qu: Value =
+        serde_json::from_str(&h.ok(&["agent", "quota", "q-unsup", "--refresh", "--json"])).unwrap();
+    assert_eq!(qu["status"], "unsupported", "{qu}");
+    let qu_run = h.start("q-unsup", "hello", None);
+    assert_eq!(
+        h.wait(&qu_run, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
+    let qu_usage: Value = serde_json::from_str(&h.ok(&[
+        "session",
+        "usage",
+        qu_run["session_id"].as_str().unwrap(),
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(qu_usage["incomplete"], true, "{qu_usage}");
+
+    // 3. Cost reset protection: Turn 1 (0.10 USD) -> Turn 2 (0.03 USD reset) -> Turn 2 cost_delta is null!
+    make_agent(
+        "q-reset",
+        json!({"REIN_FAKE_ACP_VERSION": "2", "REIN_FAKE_USAGE_MODE": "cost_reset"}),
+    );
+    let cr1 = h.start("q-reset", "hello", None);
+    assert_eq!(h.wait(&cr1, &["completed", "failed"])["run"]["state"], "completed");
+    let cr_sid = cr1["session_id"].as_str().unwrap();
+    let cr2 = h.start("q-reset", "hello", Some(cr_sid));
+    assert_eq!(h.wait(&cr2, &["completed", "failed"])["run"]["state"], "completed");
+    let cr_usage: Value =
+        serde_json::from_str(&h.ok(&["session", "usage", cr_sid, "--json"])).unwrap();
+    assert_eq!(cr_usage["turns"].as_array().unwrap().len(), 2, "{cr_usage}");
+    assert!(
+        cr_usage["turns"][1]["cost_delta"].is_null(),
+        "cumulative cost reset must not extrapolate per-turn delta: {cr_usage}"
+    );
+
+    // 4. Task-level usage aggregation via `rein todo usage <tid> --json`
+    make_agent("q-task", json!({"REIN_FAKE_USAGE_MODE": "cost_usd"}));
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"q-task","coding_agents":["q-task"],"review_agents":["q-task"],"automatic":false}),
+    );
+    let proj = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":proj,"name":"Usage Proj","directories":[h.0.path().join("q-task")]}}),
+    );
+    let req = h.requirement(proj, "Usage Req");
+    let task = h.api(
+        "POST",
+        "/api/tasks",
+        json!({"requirement_id":req,"title":"Usage Task","description":"fixture-cli-report","role":"coding"}),
+    )["task"]
+        .clone();
+    let tid = task["id"].as_str().unwrap();
+    h.api("POST", &format!("/api/tasks/{tid}/action"), json!({"action":"start"}));
+    h.wait_workflow(|s| {
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == tid && t["status"] == "done")
+    });
+    let t_usage: Value = serde_json::from_str(&h.ok(&["todo", "usage", tid, "--json"])).unwrap();
+    assert_eq!(t_usage["totals"]["total_tokens"], 150, "{t_usage}");
+    assert_eq!(t_usage["totals"]["thought_tokens"], 20, "{t_usage}");
+    assert_eq!(t_usage["totals"]["cached_read_tokens"], 30, "{t_usage}");
+    assert!((t_usage["cost_by_currency"]["USD"].as_f64().unwrap() - 0.04).abs() < 1e-6);
 }

@@ -98,7 +98,7 @@ fn scoped_review_cli(input: Option<&Value>) -> bool {
     matches!(
         arguments.as_slice(),
         ["rein", "context", "--json"]
-            | ["rein", "context", "checkpoint", "save", ..]
+            | ["rein", "context", "checkpoint", "save" | "get" | "list", ..]
             | [
                 "rein",
                 "todo",
@@ -145,6 +145,14 @@ impl ControlHandle {
 
     pub fn cancel(&self) {
         self.0.lock().unwrap().cancelled.cancel();
+    }
+
+    pub fn cancellation_token(&self) -> CancellationToken {
+        self.0.lock().unwrap().cancelled.clone()
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.lock().unwrap().cancelled.is_cancelled()
     }
 
     pub fn session_id(&self) -> Option<String> {
@@ -439,6 +447,18 @@ impl EventStream {
                 )?))
                 .await?
             }
+            SessionUpdate::UsageUpdate(usage) => {
+                self.send(Payload::ContextUsage(json!({
+                    "turn_id": self.turn_id,
+                    "used": usage.used,
+                    "size": usage.size,
+                    "cost": usage.cost.map(|c| json!({
+                        "amount": c.amount,
+                        "currency": c.currency,
+                    })),
+                })))
+                .await?
+            }
             _ => {}
         }
         Ok(())
@@ -521,10 +541,8 @@ impl AcpRuntime {
                     continue;
                 };
                 match next {
-                    Event::Initialized(response) => {
-                        stream
-                            .send(Payload::Capabilities(serde_json::to_value(response)?))
-                            .await?
+                    Event::Initialized(init) => {
+                        stream.send(Payload::Capabilities(init.raw)).await?
                     }
                     Event::Config(options) => {
                         stream
@@ -537,6 +555,70 @@ impl AcpRuntime {
                             .await?
                     }
                     Event::Recovery(method) => stream.send(Payload::Recovery(method)).await?,
+                    Event::PromptAccepted { message_id } => {
+                        stream
+                            .send(Payload::PromptAccepted(json!({
+                                "message_id": message_id,
+                                "turn_id": stream.turn_id,
+                            })))
+                            .await?
+                    }
+                    Event::StateUpdate {
+                        foreground,
+                        stop_reason,
+                        background,
+                        usage,
+                    } => {
+                        stream
+                            .send(Payload::SessionState(json!({
+                                "foreground": foreground.as_str(),
+                                "stop_reason": stop_reason,
+                                "background": background,
+                            })))
+                            .await?;
+                        if foreground == super::protocol::ForegroundState::RequiresAction
+                            && stream.current_state != event::RunState::WaitingApproval
+                        {
+                            stream.state(event::RunState::WaitingInput).await?;
+                        }
+                        if let Some(usage) = usage {
+                            stream
+                                .send(Payload::TurnUsage(json!({
+                                    "turn_id": stream.turn_id,
+                                    "protocol_version": 2,
+                                    "source": "v2_state_update",
+                                    "usage": usage,
+                                })))
+                                .await?;
+                            stream
+                                .send(Payload::Usage(event::UsageEvent {
+                                    model: String::new(),
+                                    input_tokens: usage.input_tokens.unwrap_or(0),
+                                    output_tokens: usage.output_tokens.unwrap_or(0),
+                                    cache_read_tokens: usage.cached_read_tokens.unwrap_or(0),
+                                    cache_write_tokens: usage.cached_write_tokens.unwrap_or(0),
+                                }))
+                                .await?;
+                        }
+                    }
+                    Event::ReplayBoundary { replaying } => {
+                        stream
+                            .send(Payload::SessionState(json!({ "replaying": replaying })))
+                            .await?
+                    }
+                    Event::AutonomousTurnStarted => {
+                        let auto_id = Uuid::new_v4().to_string();
+                        stream
+                            .send(Payload::TurnStarted(json!({
+                                "id": auto_id,
+                                "prompt": "",
+                                "origin": "autonomous",
+                                "requested_config": config,
+                                "instruction_id": Value::Null,
+                            })))
+                            .await?
+                    }
+                    Event::QuotaSnapshot(quota) => stream.send(Payload::Quota(quota)).await?,
                     Event::Session(id) => {
                         control.0.lock().unwrap().session_id = Some(id.to_string());
                         stream.state(event::RunState::Running).await?;
@@ -629,15 +711,79 @@ impl AcpRuntime {
             }
             stream.finish_text().await?;
             let result = result.context("ACP execution did not return")?;
-            let turn_state = match &result {
-                Ok(response) if response.stop_reason == StopReason::EndTurn => "completed",
-                Ok(response) if response.stop_reason == StopReason::Cancelled => "cancelled",
-                _ => "failed",
+            let (turn_state, proto_ver, stop_label, msg_id) = match &result {
+                Ok(response) if response.stop_reason_label.starts_with("error") => (
+                    "failed",
+                    Some(response.protocol_version),
+                    Some(response.stop_reason_label.clone()),
+                    response.message_id.clone(),
+                ),
+                Ok(response) if response.stop_reason == StopReason::EndTurn => (
+                    "completed",
+                    Some(response.protocol_version),
+                    Some(response.stop_reason_label.clone()),
+                    response.message_id.clone(),
+                ),
+                Ok(response) if response.stop_reason == StopReason::Cancelled => (
+                    "cancelled",
+                    Some(response.protocol_version),
+                    Some(response.stop_reason_label.clone()),
+                    response.message_id.clone(),
+                ),
+                Ok(response) => (
+                    "failed",
+                    Some(response.protocol_version),
+                    Some(response.stop_reason_label.clone()),
+                    response.message_id.clone(),
+                ),
+                Err(_) => ("failed", None, None, None),
             };
+            if let Ok(response) = &result {
+                if response.protocol_version == 1 {
+                    let source = if response.usage.is_some() {
+                        "v1_prompt_response"
+                    } else {
+                        "unknown"
+                    };
+                    stream
+                        .send(Payload::TurnUsage(json!({
+                            "turn_id": stream.turn_id,
+                            "protocol_version": 1,
+                            "source": source,
+                            "usage": response.usage,
+                        })))
+                        .await?;
+                    if let Some(usage) = &response.usage {
+                        stream
+                            .send(Payload::Usage(event::UsageEvent {
+                                model: String::new(),
+                                input_tokens: usage.input_tokens.unwrap_or(0),
+                                output_tokens: usage.output_tokens.unwrap_or(0),
+                                cache_read_tokens: usage.cached_read_tokens.unwrap_or(0),
+                                cache_write_tokens: usage.cached_write_tokens.unwrap_or(0),
+                            }))
+                            .await?;
+                    }
+                } else if response.usage.is_none() {
+                    stream
+                        .send(Payload::TurnUsage(json!({
+                            "turn_id": stream.turn_id,
+                            "protocol_version": 2,
+                            "source": "unknown",
+                            "usage": Value::Null,
+                        })))
+                        .await?;
+                }
+            }
             stream
-                .send(Payload::TurnFinished(
-                    json!({"id":stream.turn_id,"state":turn_state,"instruction_id":instruction_id}),
-                ))
+                .send(Payload::TurnFinished(json!({
+                    "id": stream.turn_id,
+                    "state": turn_state,
+                    "instruction_id": instruction_id,
+                    "protocol_version": proto_ver,
+                    "stop_reason": stop_label,
+                    "message_id": msg_id,
+                })))
                 .await?;
             let next = loop {
                 let queued = {
@@ -679,6 +825,11 @@ impl AcpRuntime {
             }
         };
         let (state, stopped, failure) = match result {
+            Ok(response) if response.stop_reason_label.starts_with("error") => (
+                event::RunState::Failed,
+                true,
+                Some(response.stop_reason_label),
+            ),
             Ok(response) if response.stop_reason == StopReason::Cancelled => {
                 (event::RunState::Cancelled, true, None)
             }
@@ -728,6 +879,8 @@ mod review_cli_tests {
         for command in [
             "rein context --json",
             "/bin/zsh -lc 'rein context --json'",
+            "rein context checkpoint save --completed 'verified'",
+            "rein context checkpoint list --task t1",
             "rein todo review submit --outcome passed --handoff-text 'review evidence'",
         ] {
             assert!(
@@ -737,14 +890,15 @@ mod review_cli_tests {
         }
         for command in [
             "rein daemon stop",
+            "rein todo result submit --outcome passed --handoff-text 'unauthorized'",
             "touch marker",
+            "cargo test",
             "rein context --json; touch marker",
             "rein todo get `touch marker`",
             "rein todo get $(touch marker)",
             "rein todo get x > marker",
             "rein todo get x | sh",
-            "rein todo get x
-sh",
+            "rein todo get x\nsh",
         ] {
             assert!(
                 !scoped_review_cli(Some(&json!({"command": command}))),

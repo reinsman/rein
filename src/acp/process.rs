@@ -124,6 +124,10 @@ impl Process {
         self.child.wait().await
     }
 
+    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
+    }
+
     /// Terminate an unresponsive process immediately after the ACP cancellation grace.
     pub async fn force_shutdown(&mut self) -> Result<()> {
         self.signal_group(rustix::process::Signal::KILL);

@@ -265,6 +265,13 @@ pub(crate) fn route(request: &Request) -> Result<Route> {
                 AgentOps::Capabilities { name } | AgentOps::Models { name } => {
                     (GET, format!("{}/capabilities", agent(name)?))
                 }
+                AgentOps::Quota { name, refresh } => {
+                    if *refresh {
+                        (POST, format!("{}/quota/refresh", agent(name)?))
+                    } else {
+                        (GET, format!("{}/quota", agent(name)?))
+                    }
+                }
 
                 AgentOps::Permission(PermissionOps::Get { name }) => {
                     (GET, format!("{}/permissions", agent(name)?))
@@ -328,6 +335,58 @@ pub(crate) fn route(request: &Request) -> Result<Route> {
             Operation::Session(SessionOps::Config(
                 SessionConfigOps::Set { id, .. } | SessionConfigOps::Reset { id, .. },
             )) => (PUT, format!("/api/sessions/{}/config", segment(id)?)),
+            Operation::Session(SessionOps::State { id }) => {
+                (GET, format!("/api/sessions/{}/state", segment(id)?))
+            }
+            Operation::Session(SessionOps::Usage { id }) => {
+                (GET, format!("/api/sessions/{}/usage", segment(id)?))
+            }
+            Operation::Session(SessionOps::Stop { id }) => {
+                (POST, format!("/api/sessions/{}/stop", segment(id)?))
+            }
+            Operation::Session(SessionOps::Inbox(op)) => match op {
+                SessionInboxOps::List { id } => {
+                    (GET, format!("/api/sessions/{}/inbox", segment(id)?))
+                }
+                SessionInboxOps::Send { id, .. } => {
+                    (POST, format!("/api/sessions/{}/inbox", segment(id)?))
+                }
+                SessionInboxOps::Edit { id, message_id, .. } => (
+                    PATCH,
+                    format!(
+                        "/api/sessions/{}/inbox/{}",
+                        segment(id)?,
+                        segment(message_id)?
+                    ),
+                ),
+                SessionInboxOps::Withdraw { id, message_id } => (
+                    DELETE,
+                    format!(
+                        "/api/sessions/{}/inbox/{}",
+                        segment(id)?,
+                        segment(message_id)?
+                    ),
+                ),
+                SessionInboxOps::Read { id, message_id } => (
+                    POST,
+                    format!(
+                        "/api/sessions/{}/inbox/{}/read",
+                        segment(id)?,
+                        segment(message_id)?
+                    ),
+                ),
+                SessionInboxOps::Resolve { id, message_id, .. } => (
+                    POST,
+                    format!(
+                        "/api/sessions/{}/inbox/{}/resolve",
+                        segment(id)?,
+                        segment(message_id)?
+                    ),
+                ),
+                SessionInboxOps::Resume { id } => {
+                    (POST, format!("/api/sessions/{}/inbox/resume", segment(id)?))
+                }
+            },
             Operation::Run(op) => match op {
                 RunOps::Start { .. } => (POST, "/api/runs".into()),
 
@@ -365,6 +424,7 @@ pub(crate) fn route(request: &Request) -> Result<Route> {
                 ),
                 TodoOps::Delete { id } => (DELETE, task(id)?),
                 TodoOps::Artifacts { id } => (GET, format!("{}/artifacts", task(id)?)),
+                TodoOps::Usage { id } => (GET, format!("{}/usage", task(id)?)),
                 TodoOps::Instruct { id, .. } => (POST, format!("{}/instruction", task(id)?)),
                 TodoOps::Result(_) => (POST, "/api/context/task/result".into()),
                 TodoOps::Review(_) => (POST, "/api/context/task/review".into()),

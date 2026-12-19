@@ -62,6 +62,12 @@ pub enum AgentOps {
     Capabilities { name: String },
     /// List the Agent's advertised model options
     Models { name: String },
+    /// Inspect or refresh the Agent's ACP account quota snapshot
+    Quota {
+        name: String,
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Inspect effective execution permissions
     #[command(subcommand)]
     Permission(PermissionOps),
@@ -223,6 +229,65 @@ pub enum ChatOps {
 pub enum SessionOps {
     #[command(subcommand)]
     Config(SessionConfigOps),
+    /// Inspect session protocol, foreground, background and inbox pause state
+    State { id: String },
+    /// Inspect session context occupancy, cumulative turn token usage and cost
+    Usage { id: String },
+    /// Explicitly stop active execution and pause Inbox auto-dispatch (preserves queued messages)
+    Stop { id: String },
+    #[command(subcommand)]
+    Inbox(SessionInboxOps),
+}
+
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
+#[allow(clippy::large_enum_variant)]
+pub enum SessionInboxOps {
+    /// List Inbox messages and delivery records for a session
+    List { id: String },
+    /// Send a Queue, Steer, or Notify message to a session Inbox
+    Send {
+        id: String,
+        body: String,
+        #[arg(long, default_value = "queue")]
+        mode: String,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        thought_level: Option<String>,
+        #[arg(long = "mode-option")]
+        mode_option: Option<String>,
+        #[arg(long = "option")]
+        options: Vec<String>,
+        #[arg(long)]
+        task_id: Option<String>,
+        #[arg(long)]
+        attempt_id: Option<String>,
+        #[arg(long)]
+        reply_to: Option<String>,
+        #[arg(long)]
+        sender_id: Option<String>,
+    },
+    /// Edit an unsent queued message body (retains original config snapshot)
+    Edit {
+        id: String,
+        message_id: String,
+        body: String,
+    },
+    /// Withdraw an unsent queued message
+    Withdraw { id: String, message_id: String },
+    /// Mark a Notify message as read
+    Read { id: String, message_id: String },
+    /// Resolve an uncertain delivery after restart (confirmed or discard)
+    Resolve {
+        id: String,
+        message_id: String,
+        #[arg(long)]
+        action: String,
+    },
+    /// Resume paused Inbox auto-dispatch for a session
+    Resume { id: String },
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum SessionConfigOps {
@@ -475,6 +540,8 @@ pub enum TodoOps {
     /// Report acceptance results from the bound Review task
     #[command(subcommand)]
     Review(Submission),
+    /// Inspect aggregated token usage and cost for a task
+    Usage { id: String },
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum SyncOps {
@@ -498,7 +565,7 @@ pub struct Report {
     /// Path to a Markdown handoff, read locally by the CLI
     #[arg(long, default_value = "", conflicts_with = "handoff_text")]
     pub handoff: String,
-    /// Inline Markdown handoff for read-only review workflows
+    /// Inline Markdown handoff (alternative to --handoff file or stdin)
     #[arg(long, required_unless_present = "handoff")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_text: Option<String>,
@@ -530,7 +597,7 @@ impl Operation {
             Checkpoint(CheckpointOps::Save(_)) => "checkpoint.save",
             Checkpoint(CheckpointOps::Get { .. } | CheckpointOps::List { .. }) => "checkpoint.read",
             Agent(AgentOps::Probe { .. }) => "agent.probe",
-            Agent(AgentOps::Capabilities { .. } | AgentOps::Models { .. }) => "agent.capabilities",
+            Agent(AgentOps::Capabilities { .. } | AgentOps::Models { .. } | AgentOps::Quota { .. }) => "agent.capabilities",
             Agent(AgentOps::Permission(_)) => "agent.permission.get",
             Doctor(Some(Diagnostic::Permissions)) => "doctor.permissions",
             Doctor(Some(Diagnostic::Blockers { .. })) => "doctor.blockers",
@@ -570,7 +637,7 @@ impl Operation {
             UpdateDocument { .. } => "spec.document.update",
             Todo(TodoOps::Result(_)) => "todo.result.submit",
             Todo(TodoOps::Review(_)) => "todo.review.submit",
-            Todo(TodoOps::Artifacts { .. }) => "todo.artifacts",
+            Todo(TodoOps::Artifacts { .. } | TodoOps::Usage { .. }) => "todo.artifacts",
             Todo(TodoOps::Instruct { .. }) => "todo.instruct",
             Chat(ChatOps::History { .. }) => "chat.history",
             Chat(ChatOps::Send {
@@ -668,6 +735,68 @@ pub(crate) async fn execute(
         }
         Run(op) => run_operation(local, op).await,
         Checkpoint(op) => crate::context::checkpoint::execute(workflow, ctx, op).await,
+        Session(SessionOps::State { id }) => local.session_state(&id).await,
+        Session(SessionOps::Usage { id }) => local.session_usage(&id).await,
+        Session(SessionOps::Stop { id }) => {
+            ensure!(
+                ctx.is_none(),
+                crate::agent_access::error("ACCESS_DENIED", "only user may explicitly stop sessions")
+            );
+            local.stop_session(&id).await
+        }
+        Session(SessionOps::Inbox(op)) => match op {
+            SessionInboxOps::List { id } => local.inbox_list(&id).await,
+            SessionInboxOps::Send {
+                id,
+                body,
+                mode,
+                idempotency_key,
+                model,
+                thought_level,
+                mode_option,
+                options,
+                task_id,
+                attempt_id,
+                reply_to,
+                sender_id,
+            } => {
+                let delivery_mode = crate::acp::inbox::DeliveryMode::parse(&mode)?;
+                let cfg = config_selection(model, thought_level, mode_option, options)?;
+                let input = crate::acp::inbox::EnqueueInput {
+                    delivery_mode,
+                    body,
+                    idempotency_key,
+                    config_snapshot: (!cfg.is_empty()).then_some(cfg),
+                    sender_kind: if ctx.is_some() {
+                        crate::acp::inbox::SenderKind::Agent
+                    } else {
+                        crate::acp::inbox::SenderKind::User
+                    },
+                    sender_id: sender_id.unwrap_or_default(),
+                    task_id,
+                    attempt_id,
+                    reply_to_message_id: reply_to,
+                };
+                workflow.send_session_inbox(&id, ctx, input).await
+            }
+            SessionInboxOps::Edit {
+                id,
+                message_id,
+                body,
+            } => local.inbox_edit(&id, &message_id, &body, None).await,
+            SessionInboxOps::Withdraw { id, message_id } => {
+                local.inbox_withdraw(&id, &message_id).await
+            }
+            SessionInboxOps::Read { id, message_id } => {
+                local.inbox_mark_read(&id, &message_id).await
+            }
+            SessionInboxOps::Resolve {
+                id,
+                message_id,
+                action,
+            } => local.inbox_resolve(&id, &message_id, &action).await,
+            SessionInboxOps::Resume { id } => local.inbox_resume(&id).await,
+        },
         Session(SessionOps::Config(op)) => match op {
             SessionConfigOps::Get { id } => local.session_config(&id).await,
             SessionConfigOps::Set {
@@ -809,6 +938,13 @@ async fn agent_operation(local: &LocalRuntime, op: AgentOps, _brief: bool) -> Re
             Ok(
                 json!({"agent":name,"options":caps["config_options"].as_array().into_iter().flatten().filter(|option| option["category"] == "model").collect::<Vec<_>>()}),
             )
+        }
+        AgentOps::Quota { name, refresh } => {
+            if refresh {
+                local.refresh_agent_quota(&name).await
+            } else {
+                local.agent_quota(&name).await
+            }
         }
         AgentOps::Skill(SkillOps::Install { name, force }) => {
             let _guard = local.operations.lock().await;
@@ -1027,6 +1163,10 @@ async fn todo_operation(
             let task = visible_task(workflow, ctx, &id).await?;
             Ok(json!({"handoffs":task.handoffs,"result":task.result}))
         }
+        Usage { id } => {
+            let _ = visible_task(workflow, ctx, &id).await?;
+            workflow.local.task_usage(&id).await
+        }
         Instruct {
             id,
             text,
@@ -1046,13 +1186,12 @@ async fn todo_operation(
             )
             .await
         }
-        Result(Submission::Submit(report)) | Review(Submission::Submit(report)) => {
+        Result(Submission::Submit(report)) => {
             let ctx = ctx.context("requires an active task turn")?;
-            let role = match ctx.role {
-                RunRole::Coding => Role::Coding,
-                RunRole::Review => Role::Review,
-                _ => bail!("not an execution role"),
-            };
+            ensure!(
+                ctx.role == RunRole::Coding,
+                "coding result submission requires a coding role"
+            );
             let id = ctx.task_id.as_deref().context("no bound task")?;
             let result = TaskResult {
                 summary: report.summary,
@@ -1063,7 +1202,32 @@ async fn todo_operation(
             workflow
                 .submit_report(
                     id,
-                    role,
+                    Role::Coding,
+                    &ctx.agent_id,
+                    &ctx.run_id,
+                    &report.handoff,
+                    result,
+                )
+                .await?;
+            Ok(json!({"submitted":true,"task_id":id,"run_id":ctx.run_id}))
+        }
+        Review(Submission::Submit(report)) => {
+            let ctx = ctx.context("requires an active task turn")?;
+            ensure!(
+                ctx.role == RunRole::Review,
+                "review submission requires a review role"
+            );
+            let id = ctx.task_id.as_deref().context("no bound task")?;
+            let result = TaskResult {
+                summary: report.summary,
+                evidence: report.evidence,
+                outcome: report.outcome,
+                responsible_task_id: report.responsible_task,
+            };
+            workflow
+                .submit_report(
+                    id,
+                    Role::Review,
                     &ctx.agent_id,
                     &ctx.run_id,
                     &report.handoff,

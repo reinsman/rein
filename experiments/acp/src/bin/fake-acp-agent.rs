@@ -1,5 +1,7 @@
 #[path = "../fixture_workflow.rs"]
 mod fixture_workflow;
+#[path = "../v2_agent.rs"]
+mod v2_agent;
 use agent_client_protocol::v1::schema::*;
 use std::sync::{
     Arc, Mutex,
@@ -12,15 +14,22 @@ struct Settings {
     model: String,
     thought: String,
     mode: String,
+    fast_mode: bool,
+    style: String,
 }
 impl Settings {
     fn options(&self) -> Vec<SessionConfigOption> {
+        if std::env::var_os("REIN_FAKE_NO_CONFIG_OPTIONS").is_some()
+            || std::env::var_os("REIN_FAKE_LEGACY_MODES_ONLY").is_some()
+        {
+            return Vec::new();
+        }
         let thought_values = if self.model == "small" {
             vec!["low"]
         } else {
             vec!["low", "high"]
         };
-        vec![
+        let mut options = vec![
             SessionConfigOption::select(
                 "model",
                 "Model",
@@ -41,17 +50,61 @@ impl Settings {
                     .collect::<Vec<_>>(),
             )
             .category(SessionConfigOptionCategory::ThoughtLevel),
-            SessionConfigOption::select(
-                "mode",
-                "Mode",
-                self.mode.clone(),
-                vec![
-                    SessionConfigSelectOption::new("workspace-write", "Workspace"),
-                    SessionConfigSelectOption::new("read-only", "Read only"),
-                ],
-            )
-            .category(SessionConfigOptionCategory::Mode),
-        ]
+        ];
+        if std::env::var_os("REIN_FAKE_NO_MODE").is_none() {
+            options.push(
+                SessionConfigOption::select(
+                    "mode",
+                    "Agent Mode",
+                    self.mode.clone(),
+                    vec![
+                        SessionConfigSelectOption::new("workspace-write", "Workspace"),
+                        SessionConfigSelectOption::new("read-only", "Read only"),
+                    ],
+                )
+                .category(SessionConfigOptionCategory::Mode),
+            );
+        }
+        if std::env::var_os("REIN_FAKE_EXTRA_OPTIONS").is_some() {
+            options.push(
+                SessionConfigOption::boolean("fast-mode", "Fast Mode", self.fast_mode)
+                    .description("Enable fast inference routing"),
+            );
+            options.push(
+                SessionConfigOption::new(
+                    "output-style",
+                    "Output Style",
+                    SessionConfigKind::Select(SessionConfigSelect::new(
+                        self.style.clone(),
+                        SessionConfigSelectOptions::Grouped(vec![
+                            SessionConfigSelectGroup::new(
+                                "concise-group",
+                                "Concise",
+                                vec![SessionConfigSelectOption::new("brief", "Brief")],
+                            ),
+                            SessionConfigSelectGroup::new(
+                                "detailed-group",
+                                "Detailed",
+                                vec![SessionConfigSelectOption::new("verbose", "Verbose")],
+                            ),
+                        ]),
+                    )),
+                )
+                .description("Controls response formatting verbosity"),
+            );
+        }
+        options
+    }
+
+    fn legacy_modes() -> Option<SessionModeState> {
+        std::env::var_os("REIN_FAKE_LEGACY_MODES_ONLY")?;
+        Some(SessionModeState::new(
+            SessionModeId::new("legacy-default"),
+            vec![
+                SessionMode::new("legacy-default", "Legacy Default"),
+                SessionMode::new("legacy-plan", "Legacy Plan"),
+            ],
+        ))
     }
 }
 use agent_client_protocol::{Agent, Result, Stdio};
@@ -74,10 +127,15 @@ fn trace(method: &str, details: serde_json::Value) {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    if std::env::var("REIN_FAKE_ACP_VERSION").ok().as_deref() == Some("2") {
+        return v2_agent::run_v2().await;
+    }
     let settings = Arc::new(Mutex::new(Settings {
         model: "large".into(),
         thought: "high".into(),
         mode: "workspace-write".into(),
+        fast_mode: false,
+        style: "brief".into(),
     }));
     let initial = settings.clone();
     let loaded = settings.clone();
@@ -100,27 +158,85 @@ async fn main() -> Result<()> {
         .on_receive_request(
             async move |request: InitializeRequest, responder, _| {
                 trace("initialize", serde_json::Value::Null);
+                if std::env::var_os("REIN_FAKE_PROBE_HANG").is_some() {
+                    std::future::pending::<()>().await;
+                }
+                if let Some(ms) = std::env::var("REIN_FAKE_PROBE_DELAY_MS")
+                    .ok()
+                    .and_then(|v| v.parse::<u64>().ok())
+                {
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                }
+                if std::env::var_os("REIN_FAKE_UNSUPPORTED_VERSION").is_some() {
+                    return responder.respond_with_error(
+                        agent_client_protocol::Error::new(-32022, "unsupported protocol version"),
+                    );
+                }
+                if std::env::var_os("REIN_FAKE_AUTH_FAIL").is_some() {
+                    return responder.respond_with_error(
+                        agent_client_protocol::Error::new(-32000, "authentication required"),
+                    );
+                }
+                let mut caps = AgentCapabilities::new()
+                    .load_session(supports_restore)
+                    .session_capabilities(if supports_restore {
+                        let cap = SessionCapabilities::new()
+                            .options(SessionOptionsCapabilities::new())
+                            .additional_directories(SessionAdditionalDirectoriesCapabilities::new());
+                        if load_only {
+                            cap
+                        } else {
+                            cap.resume(SessionResumeCapabilities::new())
+                        }
+                    } else {
+                        SessionCapabilities::new()
+                    });
+                if std::env::var_os("REIN_FAKE_QUOTA").is_some() {
+                    caps = caps.quota(QuotaCapabilities::new());
+                }
                 responder.respond(
-                    InitializeResponse::new(request.protocol_version).agent_capabilities(
-                        AgentCapabilities::new()
-                            .load_session(supports_restore)
-                            .session_capabilities(if supports_restore {
-                                let cap=SessionCapabilities::new().options(SessionOptionsCapabilities::new()).additional_directories(SessionAdditionalDirectoriesCapabilities::new());
-                                if load_only {cap} else {cap.resume(SessionResumeCapabilities::new())}
-                            } else {
-                                SessionCapabilities::new()
-                            }),
-                    ),
+                    InitializeResponse::new(request.protocol_version).agent_capabilities(caps),
                 )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |_: QuotaStatusRequest, responder, _| {
+                trace("quota/status", serde_json::Value::Null);
+                let mode = std::env::var("REIN_FAKE_QUOTA").unwrap_or_default();
+                match mode.as_str() {
+                    "fail" => responder.respond_with_error(agent_client_protocol::Error::new(
+                        -32001,
+                        "quota backend unavailable",
+                    )),
+                    "empty" => responder.respond(QuotaStatusResponse::new(vec![])),
+                    _ => responder.respond(QuotaStatusResponse::new(vec![
+                        QuotaPool::new(
+                            "v1-pool",
+                            vec![
+                                QuotaMeter::new("daily")
+                                    .label("Daily quota")
+                                    .used_percent(10.0)
+                                    .window("P1D")
+                                    .resets_at("2026-12-20T00:00:00Z"),
+                            ],
+                        )
+                        .label("V1 Plan")
+                        .state(QuotaPoolState::Available),
+                    ])),
+                }
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
             async move |_: SessionOptionsRequest, responder, _| {
                 trace("session/options", serde_json::Value::Null);
-                responder.respond(
-                    SessionOptionsResponse::new().config_options(probed.lock().unwrap().options()),
-                )
+                let options = probed.lock().unwrap().options();
+                let mut resp = SessionOptionsResponse::new().config_options(options);
+                if let Some(modes) = Settings::legacy_modes() {
+                    resp = resp.modes(modes);
+                }
+                responder.respond(resp)
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -128,12 +244,12 @@ async fn main() -> Result<()> {
             async move |request: NewSessionRequest, responder, _| {
                 trace("session/new",serde_json::json!({"cwd":request.cwd,"additional_directories":request.additional_directories}));
                 let options = initial.lock().unwrap().options();
-                {
-                    responder.respond(
-                        NewSessionResponse::new(SessionId::new(new_id.clone()))
-                            .config_options(options),
-                    )
+                let mut resp = NewSessionResponse::new(SessionId::new(new_id.clone()))
+                    .config_options(options);
+                if let Some(modes) = Settings::legacy_modes() {
+                    resp = resp.modes(modes);
                 }
+                responder.respond(resp)
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -183,15 +299,36 @@ async fn main() -> Result<()> {
                 let mut settings = settings.lock().unwrap();
                 match (request.config_id.to_string().as_str(), value) {
                     ("model", "large" | "small") => {
-                        settings.model = value.into();
-                        if value == "small" {
-                            settings.thought = "low".into();
+                        if std::env::var_os("REIN_FAKE_SILENT_SWAP").is_some() {
+                            // Deliberately keep old model instead of applying requested one!
+                        } else {
+                            settings.model = value.into();
+                            if value == "small" {
+                                settings.thought = "low".into();
+                            }
                         }
                     }
-                    ("mode", "workspace-write" | "read-only") => settings.mode = value.into(),
+                    ("mode", "workspace-write" | "read-only")
+                        if std::env::var_os("REIN_FAKE_NO_MODE").is_none() =>
+                    {
+                        settings.mode = value.into()
+                    }
                     ("thought", "low") => settings.thought = value.into(),
                     ("thought", "high") if settings.model == "large" => {
                         settings.thought = value.into()
+                    }
+                    ("fast-mode", _) if std::env::var_os("REIN_FAKE_EXTRA_OPTIONS").is_some() => {
+                        if let Some(flag) = serde_json::to_value(&request.value)
+                            .ok()
+                            .and_then(|v| v["value"].as_bool())
+                        {
+                            settings.fast_mode = flag;
+                        }
+                    }
+                    ("output-style", "brief" | "verbose")
+                        if std::env::var_os("REIN_FAKE_EXTRA_OPTIONS").is_some() =>
+                    {
+                        settings.style = value.into();
                     }
                     _ => {
                         return responder
@@ -246,7 +383,7 @@ async fn main() -> Result<()> {
                         ))?;
                     }
                     if prompt == "checkpoint" {
-                        let result = tokio::task::spawn_blocking(||std::process::Command::new("rein").args(["context","checkpoint","save","--completed","fixture completed","--remaining","next task","--next-action","validate","--json"]).output()).await.map_err(agent_client_protocol::Error::into_internal_error)?.map_err(agent_client_protocol::Error::into_internal_error)?;
+                        let result = tokio::task::spawn_blocking(||std::process::Command::new("rein").args(["context","checkpoint","save","--completed","fixture completed","--remaining","next task","--changes","edited app.rs","--next-action","validate","--json"]).output()).await.map_err(agent_client_protocol::Error::into_internal_error)?.map_err(agent_client_protocol::Error::into_internal_error)?;
                         if !result.status.success() {
                             return responder.respond_with_error(agent_client_protocol::Error::internal_error().data(serde_json::json!({"message":String::from_utf8_lossy(&result.stderr)})));
                         }
@@ -360,6 +497,210 @@ async fn main() -> Result<()> {
                         cancelled.store(false, Ordering::SeqCst);
                         return responder.respond(PromptResponse::new(StopReason::Cancelled));
                     }
+                    if prompt.contains("fixture-review-readonly-cli") {
+                        let ask = |call_id: &str, cmd: &str| {
+                            RequestPermissionRequest::new(
+                                request.session_id.clone(),
+                                ToolCallUpdate::new(
+                                    call_id.to_owned(),
+                                    ToolCallUpdateFields::new()
+                                        .title(cmd.to_owned())
+                                        .raw_input(serde_json::json!({"command": cmd})),
+                                ),
+                                vec![
+                                    PermissionOption::new("allow", "Allow once", PermissionOptionKind::AllowOnce),
+                                    PermissionOption::new("deny", "Deny", PermissionOptionKind::RejectOnce),
+                                ],
+                            )
+                        };
+                        let outcome_id = |resp: RequestPermissionResponse| match resp.outcome {
+                            RequestPermissionOutcome::Selected(s) => s.option_id.to_string(),
+                            _ => "cancelled".into(),
+                        };
+                        let ckpt_cmd = "rein context checkpoint save --completed 'ro checkpoint' --json";
+                        let ckpt_decision = outcome_id(
+                            connection.send_request(ask("ro-ckpt", ckpt_cmd)).block_task().await?,
+                        );
+                        let forbidden_decision = outcome_id(
+                            connection.send_request(ask("ro-write", "touch forbidden.txt")).block_task().await?,
+                        );
+                        let review_cmd = "rein todo review submit --outcome passed --summary 'RO review' --evidence 'ro evidence' --handoff-text '# RO Review'";
+                        let review_decision = outcome_id(
+                            connection.send_request(ask("ro-submit", review_cmd)).block_task().await?,
+                        );
+                        let evidence = format!(
+                            "ckpt={ckpt_decision},forbidden={forbidden_decision},review={review_decision}"
+                        );
+                        if ckpt_decision == "allow" {
+                            let _ = tokio::task::spawn_blocking(|| {
+                                std::process::Command::new("rein")
+                                    .args(["context", "checkpoint", "save", "--completed", "ro checkpoint", "--json"])
+                                    .output()
+                            })
+                            .await;
+                        }
+                        if review_decision == "allow" {
+                            let ev = evidence.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                std::process::Command::new("rein")
+                                    .args([
+                                        "todo", "review", "submit",
+                                        "--outcome", "passed",
+                                        "--summary", "RO review",
+                                        "--evidence", &ev,
+                                        "--handoff-text", "# RO Review\nInline handoff.",
+                                        "--json",
+                                    ])
+                                    .output()
+                            })
+                            .await;
+                        }
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+                                TextContent::new(evidence),
+                            ))),
+                        ))?;
+                        return responder.respond(PromptResponse::new(StopReason::EndTurn));
+                    }
+                    if prompt.contains("fixture-review-approval-denied") {
+                        let response = connection
+                            .send_request(RequestPermissionRequest::new(
+                                request.session_id.clone(),
+                                ToolCallUpdate::new(
+                                    "review-exec",
+                                    ToolCallUpdateFields::new()
+                                        .title("Run verification script")
+                                        .raw_input(serde_json::json!({"command": "cargo test"})),
+                                ),
+                                vec![
+                                    PermissionOption::new("allow", "Allow once", PermissionOptionKind::AllowOnce),
+                                    PermissionOption::new("deny", "Deny", PermissionOptionKind::RejectOnce),
+                                ],
+                            ))
+                            .block_task()
+                            .await?;
+                        let decision = match response.outcome {
+                            RequestPermissionOutcome::Selected(s) => s.option_id.to_string(),
+                            _ => "cancelled".into(),
+                        };
+                        let evidence = if decision == "deny" {
+                            "verification gap: command execution denied by user; no privilege escalation attempted"
+                        } else {
+                            "verification command allowed"
+                        };
+                        let ev = evidence.to_owned();
+                        let out = tokio::task::spawn_blocking(move || {
+                            std::process::Command::new("rein")
+                                .args([
+                                    "todo", "review", "submit",
+                                    "--outcome", "failed",
+                                    "--summary", "Verification restricted",
+                                    "--evidence", &ev,
+                                    "--handoff-text", "# Verification Gap\nCommand execution was denied.",
+                                    "--json",
+                                ])
+                                .output()
+                        })
+                        .await
+                        .map_err(agent_client_protocol::Error::into_internal_error)?
+                        .map_err(agent_client_protocol::Error::into_internal_error)?;
+                        if !out.status.success() {
+                            return responder.respond_with_error(
+                                agent_client_protocol::Error::internal_error()
+                                    .data(serde_json::json!({"message": String::from_utf8_lossy(&out.stderr)})),
+                            );
+                        }
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+                                TextContent::new(evidence),
+                            ))),
+                        ))?;
+                        return responder.respond(PromptResponse::new(StopReason::EndTurn));
+                    }
+                    if prompt.contains("fixture-review-writable") {
+                        let cwd = std::env::current_dir().map_err(agent_client_protocol::Error::into_internal_error)?;
+                        let report_path = cwd.join("review-report.md");
+                        std::fs::write(&report_path, "# Writable Review Report\nChecks ran and business code preserved.")
+                            .map_err(agent_client_protocol::Error::into_internal_error)?;
+                        let report_str = report_path.to_string_lossy().into_owned();
+                        let out = tokio::task::spawn_blocking(move || {
+                            std::process::Command::new("rein")
+                                .args([
+                                    "todo", "review", "submit",
+                                    "--outcome", "passed",
+                                    "--summary", "Writable review passed",
+                                    "--evidence", "generated review-report.md without modifying business code",
+                                    "--handoff", &report_str,
+                                    "--json",
+                                ])
+                                .output()
+                        })
+                        .await
+                        .map_err(agent_client_protocol::Error::into_internal_error)?
+                        .map_err(agent_client_protocol::Error::into_internal_error)?;
+                        if !out.status.success() {
+                            return responder.respond_with_error(
+                                agent_client_protocol::Error::internal_error()
+                                    .data(serde_json::json!({"message": String::from_utf8_lossy(&out.stderr)})),
+                            );
+                        }
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+                                TextContent::new("writable review submitted"),
+                            ))),
+                        ))?;
+                        return responder.respond(PromptResponse::new(StopReason::EndTurn));
+                    }
+                    if prompt.contains("fixture-review-auth-probe") {
+                        let capture_token = std::env::var("REIN_FAKE_CAPTURE_TOKEN").ok();
+                        if let Some(path) = capture_token
+                            && let Ok(token_file) = std::env::var("REIN_RUN_ACCESS_FILE")
+                            && let Ok(token) = std::fs::read_to_string(&token_file)
+                        {
+                            let _ = std::fs::write(path, token);
+                        }
+                        let other_task = std::env::var("REIN_TEST_OTHER_TASK").unwrap_or_default();
+                        let out = tokio::task::spawn_blocking(move || -> serde_json::Value {
+                            let run_cli = |args: &[&str]| {
+                                let o = std::process::Command::new("rein").args(args).arg("--json").output().unwrap();
+                                serde_json::json!({"ok": o.status.success(), "stderr": String::from_utf8_lossy(&o.stderr)})
+                            };
+                            let coding_submit = run_cli(&[
+                                "todo", "result", "submit",
+                                "--outcome", "passed",
+                                "--summary", "illegal",
+                                "--evidence", "none",
+                                "--handoff-text", "# illegal",
+                            ]);
+                            let cross_task_stop = run_cli(&["todo", "stop", &other_task]);
+                            let cross_task_create = run_cli(&["todo", "create", "--title", "illegal", "--request-id", "illegal-1"]);
+                            let valid_review = run_cli(&[
+                                "todo", "review", "submit",
+                                "--outcome", "passed",
+                                "--summary", "auth probe done",
+                                "--evidence", "server rejected unauthorized ops",
+                                "--handoff-text", "# Auth Probe",
+                            ]);
+                            serde_json::json!({
+                                "coding_submit": coding_submit,
+                                "cross_task_stop": cross_task_stop,
+                                "cross_task_create": cross_task_create,
+                                "valid_review": valid_review,
+                            })
+                        })
+                        .await
+                        .map_err(agent_client_protocol::Error::into_internal_error)?;
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+                                TextContent::new(out.to_string()),
+                            ))),
+                        ))?;
+                        return responder.respond(PromptResponse::new(StopReason::EndTurn));
+                    }
                     if prompt == "permission" || prompt == "approval" || prompt == "long-approval" || task_approval || spec_control.as_deref()==Some("fixture-approval") {
                         connection.send_notification(SessionNotification::new(
                             request.session_id.clone(),
@@ -412,9 +753,56 @@ async fn main() -> Result<()> {
                             )),
                         ))?;
                     }
-                    if let Some(directory)=task_directory {
-                        let task_prompt=prompt.clone();
-                        tokio::task::spawn_blocking(move||fixture_workflow::submit_task(&task_prompt,&directory)).await.map_err(agent_client_protocol::Error::into_internal_error)?.map_err(|error|agent_client_protocol::Error::internal_error().data(serde_json::json!({"message":error.to_string()})))?;
+                    if prompt.contains("submit-coding-receipt") {
+                        let out = tokio::task::spawn_blocking(|| {
+                            std::process::Command::new("rein")
+                                .args([
+                                    "todo",
+                                    "result",
+                                    "submit",
+                                    "--outcome",
+                                    "passed",
+                                    "--summary",
+                                    "Queued follow-up submitted receipt",
+                                    "--evidence",
+                                    "submitted via queued inbox follow-up",
+                                    "--handoff-text",
+                                    "# Follow-up Handoff\nCompleted after queued follow-up.",
+                                    "--json",
+                                ])
+                                .output()
+                        })
+                        .await
+                        .map_err(agent_client_protocol::Error::into_internal_error)?
+                        .map_err(agent_client_protocol::Error::into_internal_error)?;
+                        if !out.status.success() {
+                            return responder.respond_with_error(
+                                agent_client_protocol::Error::internal_error().data(
+                                    serde_json::json!({"message": String::from_utf8_lossy(&out.stderr)}),
+                                ),
+                            );
+                        }
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                ContentBlock::Text(TextContent::new("queued receipt submitted")),
+                            )),
+                        ))?;
+                        return responder.respond(PromptResponse::new(StopReason::EndTurn));
+                    }
+                    if let Some(directory) = task_directory
+                        && !prompt.contains("no-receipt-")
+                    {
+                        let task_prompt = prompt.clone();
+                        tokio::task::spawn_blocking(move || {
+                            fixture_workflow::submit_task(&task_prompt, &directory)
+                        })
+                        .await
+                        .map_err(agent_client_protocol::Error::into_internal_error)?
+                        .map_err(|error| {
+                            agent_client_protocol::Error::internal_error()
+                                .data(serde_json::json!({"message": error.to_string()}))
+                        })?;
                     }
                     let receipt_prompt=prompt.clone();
                     let receipt=tokio::task::spawn_blocking(move||fixture_workflow::platform_receipt(&receipt_prompt)).await.map_err(agent_client_protocol::Error::into_internal_error)?.map_err(|error|agent_client_protocol::Error::internal_error().data(serde_json::json!({"message":error.to_string()})))?;
@@ -434,7 +822,26 @@ async fn main() -> Result<()> {
                             )),
                         ))?;
                     }
-                    responder.respond(PromptResponse::new(StopReason::EndTurn))
+                    if let Ok(usage_mode) = std::env::var("REIN_FAKE_USAGE_MODE") {
+                        let mut upd = UsageUpdate::new(2048, 64000);
+                        match usage_mode.as_str() {
+                            "cost_usd" => upd = upd.cost(Cost::new(0.04, "USD")),
+                            "cost_eur" => upd = upd.cost(Cost::new(0.03, "EUR")),
+                            _ => {}
+                        }
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::UsageUpdate(upd),
+                        ))?;
+                    }
+                    let mut resp = PromptResponse::new(StopReason::EndTurn);
+                    if std::env::var("REIN_FAKE_USAGE_MODE")
+                        .ok()
+                        .is_some_and(|m| m != "no_turn_usage")
+                    {
+                        resp = resp.usage(Usage::new(150, 100, 50).thought_tokens(20).cached_read_tokens(30));
+                    }
+                    responder.respond(resp)
                 })?;
                 Ok(())
             },

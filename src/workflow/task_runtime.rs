@@ -114,7 +114,7 @@ impl Workflow {
                         .iter()
                         .find(|p| p.requirements.iter().any(|r| r.id == task.requirement_id));
                     match project {
-                        Some(project) => self.directory_blocker(project, agent, task.role),
+                        Some(project) => self.directory_blocker(project, agent),
                         None => Some("REQUIREMENT_UNAVAILABLE"),
                     }
                 }
@@ -133,7 +133,6 @@ impl Workflow {
         &self,
         project: &crate::local::Project,
         agent: &crate::agents::AgentConfig,
-        role: Role,
     ) -> Option<&'static str> {
         let Some(main) = project
             .preferred_directory
@@ -154,13 +153,7 @@ impl Workflow {
                 paths.push(canonical);
             }
         }
-        let mode = if agent.permissions == Some(crate::agents::Permissions::ReadOnly)
-            || role == Role::Review
-        {
-            crate::execution::DirectoryLockMode::Shared
-        } else {
-            crate::execution::DirectoryLockMode::Exclusive
-        };
+        let mode = crate::execution::directory_lock_mode(agent.permissions);
         self.local.execution.pickup_blocker(&paths, mode)
     }
 
@@ -304,51 +297,171 @@ impl Workflow {
                 continue;
             }
             let stopped = task.paused || run.state != "completed";
-            if stopped {
-                let error = if task.paused {
-                    None
-                } else {
-                    Some(run.error.unwrap_or_else(|| {
-                        format!("Execution {}. Start explicitly to retry.", run.state)
-                    }))
-                };
-                task.status = TaskStatus::Todo;
-                task.paused = true;
-                task.manual = false;
-                task.error = error;
-            } else {
-                match self.read_task_result(task).await {
-                    Ok((result, file)) => {
-                        if task.role == Role::Coding && result.outcome != "passed" {
-                            task.status = TaskStatus::Todo;
-                            task.paused = true;
-                            task.error = Some(result.summary.clone());
-                        } else {
-                            task.status = TaskStatus::Done;
-                            task.error = None;
-                        }
-                        task.handoffs.push(Handoff {
-                            kind: if task.role == Role::Coding {
-                                "coding"
-                            } else {
-                                "review"
-                            }
-                            .into(),
-                            file,
-                            agent_id: task.agent_id.clone().unwrap_or_default(),
-                            run_id: task.run_id.clone(),
-                        });
-                        task.result = Some(result);
-                        task.manual = false;
-                    }
-                    Err(error) => {
+            let attempt_key = format!("{}:a{}", task.id, task.attempt);
+            let receipt_result = self.read_task_result(task).await;
+            let has_receipt = receipt_result.is_ok();
+            let settlement = crate::acp::inbox::evaluate_task_settlement(
+                &self.local.store.pool,
+                &run.session_id,
+                &attempt_key,
+                has_receipt,
+                stopped,
+            )
+            .await?;
+            match settlement {
+                crate::acp::inbox::TaskSettlementAction::WaitPendingOrUncertain { .. } => {
+                    // Pending or uncertain delivery: defer missing-receipt judgment!
+                    continue;
+                }
+                crate::acp::inbox::TaskSettlementAction::DispatchNext(msg) => {
+                    let cfg: crate::acp::config::ConfigOverrides =
+                        serde_json::from_value(msg.config_snapshot.clone()).unwrap_or_default();
+                    let cfg_view = self.local.session_config(&run.session_id).await?;
+                    let available: Vec<agent_client_protocol::v1::schema::SessionConfigOption> =
+                        serde_json::from_value(cfg_view["available"].clone()).unwrap_or_default();
+                    if !available.is_empty()
+                        && !cfg.is_empty()
+                        && let Err(err) = cfg.validate_available(&available)
+                    {
+                        let _ = crate::acp::inbox::requeue_message(&self.local.store.pool, &msg.id)
+                            .await;
+                        let reason = format!("queued message config invalid: {err}");
+                        let _ = crate::acp::inbox::pause_session(
+                            &self.local.store.pool,
+                            &run.session_id,
+                            &reason,
+                        )
+                        .await;
                         task.status = TaskStatus::Todo;
                         task.paused = true;
                         task.manual = false;
-                        task.error = Some(format!(
-                            "Execution ended but artifacts are invalid: {error:#}"
-                        ));
+                        task.error = Some(reason);
+                    } else if let Some(agent) = task.agent_id.clone() {
+                        let (project, _) = self.requirement(&task.requirement_id)?;
+                        let cwd = project
+                            .preferred_directory
+                            .clone()
+                            .or(project.directories.first().cloned());
+                        if let Some(cwd) = cwd {
+                            let mut ctx = self.task_run_context(task);
+                            ctx.directory = Some(cwd);
+                            ctx.project = Some(project);
+                            ctx.config = cfg;
+                            ctx.inbox_message_id = Some(msg.id.clone());
+                            ctx.fail_fast_if_busy = true;
+                            match self
+                                .local
+                                .start_with_context(
+                                    agent,
+                                    Some(run.session_id.clone()),
+                                    msg.body.clone(),
+                                    Uuid::new_v4().to_string(),
+                                    ctx,
+                                )
+                                .await
+                            {
+                                Ok(next_run) => {
+                                    let proto = cfg_view["session_state"]["protocol_version"]
+                                        .as_u64()
+                                        .unwrap_or(1) as u16;
+                                    let _ = crate::acp::inbox::record_delivery(
+                                        &self.local.store.pool,
+                                        &msg.id,
+                                        &run.session_id,
+                                        Some(&next_run.run_id),
+                                        Some(&attempt_key),
+                                        None,
+                                        crate::acp::inbox::DeliveryMode::Queue,
+                                        proto,
+                                        "sending",
+                                        None,
+                                    )
+                                    .await;
+                                    task.run_id = Some(next_run.run_id.clone());
+                                    task.last_run_id = Some(next_run.run_id);
+                                    continue;
+                                }
+                                Err(err) => {
+                                    let _ = crate::acp::inbox::requeue_message(
+                                        &self.local.store.pool,
+                                        &msg.id,
+                                    )
+                                    .await;
+                                    let reason = format!(
+                                        "failed to dispatch queued follow-up: {err:#}"
+                                    );
+                                    let _ = crate::acp::inbox::pause_session(
+                                        &self.local.store.pool,
+                                        &run.session_id,
+                                        &reason,
+                                    )
+                                    .await;
+                                    task.status = TaskStatus::Todo;
+                                    task.paused = true;
+                                    task.manual = false;
+                                    task.error = Some(reason);
+                                }
+                            }
+                        } else {
+                            let _ = crate::acp::inbox::requeue_message(
+                                &self.local.store.pool,
+                                &msg.id,
+                            )
+                            .await;
+                            task.status = TaskStatus::Todo;
+                            task.paused = true;
+                            task.manual = false;
+                            task.error = Some("configure a project working directory first".into());
+                        }
                     }
+                }
+                crate::acp::inbox::TaskSettlementAction::SettleWithReceipt { .. } => {
+                    let (result, file) = receipt_result.unwrap();
+                    if task.role == Role::Coding && result.outcome != "passed" {
+                        task.status = TaskStatus::Todo;
+                        task.paused = true;
+                        task.error = Some(result.summary.clone());
+                    } else {
+                        task.status = TaskStatus::Done;
+                        task.error = None;
+                    }
+                    task.handoffs.push(Handoff {
+                        kind: if task.role == Role::Coding {
+                            "coding"
+                        } else {
+                            "review"
+                        }
+                        .into(),
+                        file,
+                        agent_id: task.agent_id.clone().unwrap_or_default(),
+                        run_id: task.run_id.clone(),
+                    });
+                    task.result = Some(result);
+                    task.manual = false;
+                }
+                crate::acp::inbox::TaskSettlementAction::PauseStoppedOrFailed { .. } => {
+                    let error = if task.paused {
+                        None
+                    } else {
+                        Some(run.error.unwrap_or_else(|| {
+                            format!("Execution {}. Start explicitly to retry.", run.state)
+                        }))
+                    };
+                    task.status = TaskStatus::Todo;
+                    task.paused = true;
+                    task.manual = false;
+                    task.error = error;
+                }
+                crate::acp::inbox::TaskSettlementAction::SettleMissingReceipt => {
+                    let error = receipt_result.err().unwrap_or_else(|| {
+                        anyhow::anyhow!("missing CLI result/review submission receipt")
+                    });
+                    task.status = TaskStatus::Todo;
+                    task.paused = true;
+                    task.manual = false;
+                    task.error = Some(format!(
+                        "Execution ended but artifacts are invalid: {error:#}"
+                    ));
                 }
             }
             let report = if let Some(result) = &task.result {
@@ -472,6 +585,7 @@ impl Workflow {
                                                     .clone()
                                                     .or(spec.document_revision.clone())
                                             }),
+                                        fail_fast_if_busy: true,
                                         ..self.task_run_context(t)
                                     },
                                 )
@@ -709,10 +823,10 @@ impl Workflow {
         let role = if task.role == Role::Coding {
             "CODING: implement only this task. Run relevant checks; do not mark unrelated tasks complete."
         } else {
-            "REVIEW: validate only this acceptance criterion against the requirements and actual implementation. Run checks and record evidence. Do not modify the code. If it fails, analyze which coding task is responsible; use its UUID as responsible_task_id when evidence supports the association. If no task can be associated, return null and describe the required fix. Do not invent a passing result."
+            "REVIEW: validate only this acceptance criterion against the requirements and actual implementation. You may run builds, tests, temporary verification scripts, or generate reports and screenshots as permitted by your Agent policy. Preserve the business code under review and hand any fixes back to Coding. If your environment restricts commands or writes, report the verification gap without attempting to escalate privileges. If it fails, analyze which coding task is responsible; use its UUID as responsible_task_id when evidence supports the association. If no task can be associated, return null and describe the required fix. Do not invent a passing result."
         };
         Ok(format!(
-            "REIN TASK RUNTIME\nTASK_ID: {}\nROLE: {:?}\nTITLE: {}\nDESCRIPTION: {}\n{}\n{}\nRead repair handoffs with rein todo handoff <task-id> <file>: {:?}\nOperate inside {} (your shell already starts there). Task runtime owns ordering and status. Preserve unrelated changes. Do not start other tasks or agents or change task checkboxes.\n{BROWSER_TEST_GUIDANCE}\nRun rein context --json, then use rein context checkpoint save to record progress where useful. Submit your result through rein todo result submit (Coding) or rein todo review submit (Review) with --outcome passed|failed --summary TEXT --evidence TEXT --handoff LOCAL_MARKDOWN_FILE and optional --responsible-task ID for failed Spec review. Use --handoff-text with inline Markdown, --handoff - for stdin, or prepare a Markdown file. For Review, use --handoff-text in a single rein command to preserve read-only access. A successful CLI receipt is required for task completion. If submission fails, report the problem and stop. Never write internal Rein result or handoff files or task state. Stop after submitting.",
+            "REIN TASK RUNTIME\nTASK_ID: {}\nROLE: {:?}\nTITLE: {}\nDESCRIPTION: {}\n{}\n{}\nRead repair handoffs with rein todo handoff <task-id> <file>: {:?}\nOperate inside {} (your shell already starts there). Task runtime owns ordering and status. Preserve unrelated changes. Do not start other tasks or agents or change task checkboxes.\n{BROWSER_TEST_GUIDANCE}\nRun rein context --json, then use rein context checkpoint save to record progress where useful. Submit your result through rein todo result submit (Coding) or rein todo review submit (Review) with --outcome passed|failed --summary TEXT --evidence TEXT --handoff LOCAL_MARKDOWN_FILE and optional --responsible-task ID for failed Spec review. Submit your handoff as a Markdown file (--handoff PATH), stdin (--handoff -), or inline Markdown (--handoff-text TEXT) according to your Agent policy. A successful CLI receipt is required for task completion. If submission fails, report the problem and stop. Never write internal Rein result or handoff files or task state. Stop after submitting.",
             task.id,
             task.role,
             task.title,
@@ -722,5 +836,98 @@ impl Workflow {
             repairs,
             working_dir.display()
         ))
+    }
+
+    /// Unified, serialized Session Inbox send enforcing TaskRun attempt status + receipt guards
+    /// and Agent-to-Agent sender/scope authorization.
+    pub(crate) async fn send_session_inbox(
+        &self,
+        session_id: &str,
+        agent_ctx: Option<&crate::agent_access::AgentContext>,
+        mut input: crate::acp::inbox::EnqueueInput,
+    ) -> Result<serde_json::Value> {
+        let state = self.state.lock().await;
+        // Identify if target session is bound to a TaskRun (via latest run or explicit task_id).
+        let run_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM local_runs WHERE session_id=? ORDER BY rowid DESC LIMIT 20",
+        )
+        .bind(session_id)
+        .fetch_all(&self.local.store.pool)
+        .await?;
+        let bound_task = state.tasks.iter().find(|t| {
+            input.task_id.as_deref() == Some(t.id.as_str())
+                || t.run_id
+                    .as_deref()
+                    .is_some_and(|rid| run_ids.iter().any(|r| r == rid))
+                || t.last_run_id
+                    .as_deref()
+                    .is_some_and(|rid| run_ids.iter().any(|r| r == rid))
+        });
+
+        // Agent-to-agent sender & scope authorization.
+        if let Some(ctx) = agent_ctx {
+            if !input.sender_id.is_empty() && input.sender_id != ctx.agent_id {
+                return Err(crate::agent_access::error(
+                    "ACCESS_DENIED",
+                    "sender_id must match authenticated agent identity",
+                ));
+            }
+            input.sender_kind = crate::acp::inbox::SenderKind::Agent;
+            input.sender_id = ctx.agent_id.clone();
+
+            let target_req: Option<String> = if let Some(task) = bound_task {
+                Some(task.requirement_id.clone())
+            } else if let Some(spec) = state
+                .specs
+                .iter()
+                .find(|s| s.session_id == session_id)
+            {
+                Some(spec.requirement_id.clone())
+            } else {
+                let chat_ctx: Option<String> = sqlx::query_scalar(
+                    "SELECT chat_context FROM local_sessions WHERE id=?",
+                )
+                .bind(session_id)
+                .fetch_optional(&self.local.store.pool)
+                .await?
+                .flatten();
+                chat_ctx
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                    .and_then(|v| v["requirement_id"].as_str().map(str::to_owned))
+            };
+            let authorized = match (&ctx.requirement_id, &target_req) {
+                (Some(caller_req), Some(target_req)) => caller_req == target_req,
+                _ => false,
+            };
+            if !authorized {
+                return Err(crate::agent_access::error(
+                    "ACCESS_DENIED",
+                    "agent cannot deliver inbox messages outside its authorized requirement scope",
+                ));
+            }
+        }
+
+        if let Some(task) = bound_task {
+            let expected_attempt = format!("{}:a{}", task.id, task.attempt);
+            if task.status != TaskStatus::Running || task.result.is_some() {
+                anyhow::bail!("task attempt is already closed or settled");
+            }
+            if self.read_task_result(task).await.is_ok() {
+                anyhow::bail!("task attempt already has a final receipt and is settling");
+            }
+            if let Some(req_attempt) = &input.attempt_id {
+                ensure!(
+                    req_attempt == &expected_attempt,
+                    "stale task attempt_id '{req_attempt}'; active attempt is '{expected_attempt}'"
+                );
+            }
+            input.task_id = Some(task.id.clone());
+            input.attempt_id = Some(expected_attempt);
+        }
+
+        let result = self.local.inbox_send(session_id, input).await;
+        drop(state);
+        result
     }
 }

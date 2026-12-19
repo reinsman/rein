@@ -15,6 +15,13 @@ pub struct ConfigOverrides {
 }
 
 impl ConfigOverrides {
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none()
+            && self.thought_level.is_none()
+            && self.mode.is_none()
+            && self.options.is_empty()
+    }
+
     pub fn from_options(options: &[SessionConfigOption]) -> Self {
         use agent_client_protocol::v1::schema::SessionConfigKind;
         let mut selected = Self::default();
@@ -95,6 +102,35 @@ impl ConfigOverrides {
                 options.iter().any(|option| option.id.to_string() == *id),
                 "configuration option {id} is unavailable"
             );
+        }
+        for option in options {
+            if let Some(wanted) = self.value_for(option)
+                && let agent_client_protocol::v1::schema::SessionConfigKind::Select(select) =
+                    &option.kind
+            {
+                let wanted_id = wanted.as_value_id().map(ToString::to_string);
+                let allowed = match &select.options {
+                    agent_client_protocol::v1::schema::SessionConfigSelectOptions::Ungrouped(
+                        items,
+                    ) => items
+                        .iter()
+                        .any(|i| Some(i.value.to_string()) == wanted_id),
+                    agent_client_protocol::v1::schema::SessionConfigSelectOptions::Grouped(
+                        groups,
+                    ) => groups.iter().any(|g| {
+                        g.options
+                            .iter()
+                            .any(|i| Some(i.value.to_string()) == wanted_id)
+                    }),
+                    _ => true,
+                };
+                anyhow::ensure!(
+                    allowed,
+                    "configuration value {:?} is not available for option {}",
+                    wanted_id.unwrap_or_default(),
+                    option.id
+                );
+            }
         }
         Ok(())
     }

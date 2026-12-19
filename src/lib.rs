@@ -26,6 +26,55 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 pub const ENDPOINT_FILE: &str = "daemon-http.json";
+pub const CONFIG_FILE: &str = "config.toml";
+pub const DEFAULT_MAX_PROCESSES: usize = 4;
+pub const DEFAULT_MAX_PROBE_PROCESSES: usize = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RuntimeConfig {
+    pub max_processes: usize,
+    pub max_probe_processes: usize,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            max_processes: DEFAULT_MAX_PROCESSES,
+            max_probe_processes: DEFAULT_MAX_PROBE_PROCESSES,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlobalConfig {
+    pub runtime: RuntimeConfig,
+}
+
+impl GlobalConfig {
+    pub fn load(directory: &std::path::Path) -> Result<Self> {
+        let path = directory.join(CONFIG_FILE);
+        let config: Self = match fs::read_to_string(&path) {
+            Ok(raw) => toml::from_str(&raw)
+                .with_context(|| format!("invalid configuration in {}", path.display()))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(error) => {
+                return Err(error).with_context(|| format!("read {}", path.display()));
+            }
+        };
+        anyhow::ensure!(
+            config.runtime.max_processes >= 1,
+            "[runtime].max_processes must be a positive integer (>= 1)"
+        );
+        anyhow::ensure!(
+            config.runtime.max_probe_processes >= 1,
+            "[runtime].max_probe_processes must be a positive integer (>= 1)"
+        );
+        Ok(config)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Endpoint {
     pub pid: u32,
@@ -398,6 +447,33 @@ pub fn daemon_pid() -> Result<Option<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_runtime_config_defaults_custom_and_rejects_invalid_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let default = GlobalConfig::load(dir.path()).unwrap();
+        assert_eq!(default.runtime.max_processes, 4);
+        assert_eq!(default.runtime.max_probe_processes, 2);
+
+        fs::write(
+            dir.path().join(CONFIG_FILE),
+            "[runtime]\nmax_processes = 2\nmax_probe_processes = 3\n",
+        )
+        .unwrap();
+        let custom = GlobalConfig::load(dir.path()).unwrap();
+        assert_eq!(custom.runtime.max_processes, 2);
+        assert_eq!(custom.runtime.max_probe_processes, 3);
+
+        for invalid in [
+            "[runtime]\nmax_processes = 0\n",
+            "[runtime]\nmax_probe_processes = 0\n",
+            "[runtime]\nmax_processes = -1\n",
+            "[runtime]\nmax_processes = \"two\"\n",
+        ] {
+            fs::write(dir.path().join(CONFIG_FILE), invalid).unwrap();
+            assert!(GlobalConfig::load(dir.path()).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn rotate_daemon_log_rotates_only_above_threshold() {

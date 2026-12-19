@@ -63,6 +63,9 @@ import { RunChanges } from './RunChanges'
 import { HandoffLinks } from './HandoffLinks'
 import { chatEnter, steerShortcut, useChatDraft } from './chatDraft'
 import { FollowupStatus } from './FollowupStatus'
+import { SessionInboxPanel } from './SessionInboxPanel'
+import { useSessionInbox } from './sessionInbox'
+import { SessionUsageBadge } from './UsageIndicator'
 import { BranchHeader, BranchHistory } from './ChatBranch'
 import { minimumPaneWidth } from '../constants'
 
@@ -535,10 +538,14 @@ export function AgentChat({
     })),
   ].sort((a, b) => a.time - b.time)
   const active = visible.find((record) => !terminalRun(record.run))
+  const useBackendInbox = !contextPath
+  const inboxSessionId = useBackendInbox ? (active?.run.sessionId || session || undefined) : undefined
+  const inbox = useSessionInbox(inboxSessionId, Boolean(active), visible.length)
   const canGuide =
     !readOnly &&
     active?.run.state === 'RUN_STATE_RUNNING' &&
-    !active.run.cancelRequested
+    !active.run.cancelRequested &&
+    (!useBackendInbox || inbox.canSteer)
   const running = Boolean(active || sending || starting || loading)
   useEffect(() => {
     onActiveChange?.(running)
@@ -597,7 +604,7 @@ export function AgentChat({
       loading ||
       sending ||
       !agent.online ||
-      (steer ? !canGuide : queued)
+      (steer ? !canGuide : !useBackendInbox && queued)
     )
       return
     if (spec && hasUnsavedSpec?.()) {
@@ -611,6 +618,25 @@ export function AgentChat({
     }
     setError('')
     if (active && !steer) {
+      if (useBackendInbox) {
+        setSending(true)
+        try {
+          const config = snapshotConfig(await acpConfig.session(active.run.sessionId))
+          await localService.sendInbox(active.run.sessionId, {
+            delivery_mode: 'queue',
+            body: text,
+            idempotency_key: crypto.randomUUID(),
+            config_snapshot: config as Record<string, unknown>,
+          })
+          finishSend()
+          await inbox.reload()
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : '排队消息发送失败，请重试。')
+        } finally {
+          setSending(false)
+        }
+        return
+      }
       try {
         const config = snapshotConfig(await acpConfig.session(active.run.sessionId))
         await queueFollowup(active.run.id, async (text, requestId) => {
@@ -626,11 +652,20 @@ export function AgentChat({
     setSending(true)
     try {
       if (steer && active) {
-        const ack = await localService.instruct(active.run, text, sendRequest.current.id)
-        const error = instructionError(ack)
-        if (error) {
-          if (ack.state === 'COMMAND_ACK_STATE_REJECTED') sendRequest.current = null
-          throw new Error(error)
+        if (useBackendInbox) {
+          await localService.sendInbox(active.run.sessionId, {
+            delivery_mode: 'steer',
+            body: text,
+            idempotency_key: sendRequest.current.id,
+          })
+          await inbox.reload()
+        } else {
+          const ack = await localService.instruct(active.run, text, sendRequest.current.id)
+          const error = instructionError(ack)
+          if (error) {
+            if (ack.state === 'COMMAND_ACK_STATE_REJECTED') sendRequest.current = null
+            throw new Error(error)
+          }
         }
         finishSend()
       } else {
@@ -714,7 +749,12 @@ export function AgentChat({
     }
     setCancelling(run.id)
     try {
-      await localService.cancel(run, command)
+      if (useBackendInbox) {
+        await localService.stopSession(run.sessionId)
+        await inbox.reload()
+      } else {
+        await localService.cancel(run, command)
+      }
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '取消请求失败，请重试。')
     } finally {
@@ -961,6 +1001,26 @@ export function AgentChat({
             </Fragment>
           ),
         )}
+        {useBackendInbox &&
+          inbox.steerMessages.map((msg) => (
+            <article key={msg.id} className="message message-user message-steer">
+              <div className="message-content">
+                <div className="message-author">
+                  <strong>你 · 指导（Steer）</strong>
+                  <span className="muted">
+                    {msg.state === 'accepted' || msg.state === 'delivered'
+                      ? 'Agent 已接收'
+                      : msg.state === 'delivering'
+                        ? '正在发送…'
+                        : msg.state}
+                  </span>
+                </div>
+                <Paper elevation={0} className="message-bubble">
+                  <ChatText text={msg.body} />
+                </Paper>
+              </div>
+            </article>
+          ))}
         {!fork && !visible.length && !sessionMessages.length && (
           <div className="empty-message">
             <Icon name="chat" />
@@ -997,6 +1057,23 @@ export function AgentChat({
           </div>
         )}
         {queued && <FollowupStatus followup={queued} onWithdraw={withdrawFollowup} />}
+        {useBackendInbox && (
+          <SessionInboxPanel
+            pendingMessages={inbox.pendingMessages}
+            paused={inbox.paused}
+            pauseReason={inbox.pauseReason}
+            busyId={inbox.busyId}
+            resuming={inbox.resuming}
+            inboxError={inbox.inboxError}
+            onEdit={inbox.editMessage}
+            onWithdraw={async (id) => {
+              const text = await inbox.withdrawMessage(id)
+              if (text) setDraft(draft ? `${text}\n\n${draft}` : text)
+            }}
+            onResolve={inbox.resolveUncertain}
+            onResume={inbox.resume}
+          />
+        )}
         {readOnly ? (
           <p className="hub-chat-context">
             {contextId ? '此主 Agent 的历史会话仅供查看' : '请在所属需求或 Spec 中继续此会话'}
@@ -1039,14 +1116,27 @@ export function AgentChat({
                 {active
                   ? canGuide
                     ? `Enter 排队 · ${steerShortcut} 立即指导`
-                    : 'Enter 排队，结束后发送'
+                    : useBackendInbox && inbox.protocolVersion === 1
+                      ? 'ACP v1 不支持运行中指导，请使用排队发送'
+                      : 'Enter 排队，结束后发送'
                   : 'ACP Agent'}
               </span>
               <span className="spacer" />
-              {canGuide && (
+              <SessionUsageBadge
+                sessionId={
+                  active?.run.sessionId || session || visible[visible.length - 1]?.run.sessionId || undefined
+                }
+                tick={`${visible.length}:${visible[visible.length - 1]?.run.state || ''}:${visible[visible.length - 1]?.events.length || 0}`}
+              />
+              {active && !readOnly && (canGuide || useBackendInbox) && (
                 <Button
                   size="small"
-                  disabled={loading || sending || !agent.online || !draft.trim()}
+                  title={
+                    canGuide
+                      ? `${steerShortcut} 立即指导（Steer）`
+                      : '当前连接不支持运行中 Steer（需要已验证的 ACP v2），请使用排队发送（Queue）'
+                  }
+                  disabled={!canGuide || loading || sending || !agent.online || !draft.trim()}
                   onClick={() => void send(true)}
                 >
                   发送指导
@@ -1058,7 +1148,12 @@ export function AgentChat({
                 active={!!active}
                 canGuide={canGuide}
                 disabled={
-                  loading || switching || sending || !!queued || !agent.online || !draft.trim()
+                  loading ||
+                  switching ||
+                  sending ||
+                  (!useBackendInbox && !!queued) ||
+                  !agent.online ||
+                  !draft.trim()
                 }
                 className="send-button"
               />

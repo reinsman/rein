@@ -28,6 +28,33 @@ impl LocalStore {
         sqlx::raw_sql(include_str!("../migrations/0005_acp.sql"))
             .execute(&pool)
             .await?;
+        sqlx::raw_sql(include_str!("../migrations/0007_v2_inbox.sql"))
+            .execute(&pool)
+            .await?;
+        sqlx::raw_sql(include_str!("../migrations/0008_quota_usage.sql"))
+            .execute(&pool)
+            .await?;
+        for (table, column, definition) in [
+            ("acp_turns", "session_id", "TEXT"),
+            ("acp_turns", "protocol_version", "INTEGER"),
+            ("acp_turns", "origin", "TEXT NOT NULL DEFAULT 'message'"),
+            ("acp_turns", "stop_reason", "TEXT"),
+            ("acp_turns", "started_at", "TEXT"),
+            ("acp_turns", "finished_at", "TEXT"),
+            ("acp_attempts", "protocol_version", "INTEGER"),
+            ("acp_attempts", "stop_reason", "TEXT"),
+        ] {
+            let exists: bool = sqlx::query_scalar(&format!(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name='{column}')"
+            ))
+            .fetch_one(&pool)
+            .await?;
+            if !exists {
+                sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))
+                    .execute(&pool)
+                    .await?;
+            }
+        }
         let has_group_config: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('group_dispatches') WHERE name='config')",
         ).fetch_one(&pool).await?;

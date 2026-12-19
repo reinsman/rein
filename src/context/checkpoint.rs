@@ -34,6 +34,8 @@ pub struct CheckpointInput {
     #[arg(long, default_value = "")]
     pub decisions: String,
     #[arg(long, default_value = "")]
+    pub changes: String,
+    #[arg(long, default_value = "")]
     pub validation: String,
     #[arg(long, default_value = "")]
     pub risks: String,
@@ -83,6 +85,7 @@ pub(crate) async fn execute(
                 &input.completed,
                 &input.remaining,
                 &input.decisions,
+                &input.changes,
                 &input.validation,
                 &input.risks,
                 &input.next_action,
@@ -99,7 +102,6 @@ pub(crate) async fn execute(
                 .working_directory
                 .as_deref()
                 .context("run has no workspace")?;
-            let snapshot = super::workspace::capture(workspace).await;
             let mut scope = ctx
                 .map(|ctx| {
                     (
@@ -146,9 +148,10 @@ pub(crate) async fn execute(
                 "id":id,"agent_id":record.agent_id,"session_id":record.run.session_id,"run_id":run_id,
                 "attempt_id":record.run.attempt_id,"project_id":scope.0,"requirement_id":scope.1,
                 "spec_id":scope.2,"spec_revision":revision,"task_id":scope.3,
+                "working_directory":workspace,
                 "completed_work":input.completed,"remaining_work":input.remaining,"decisions":input.decisions,
-                "changed_files":snapshot.status,"validation_results":input.validation,"risks":input.risks,"next_action":input.next_action,
-                "workspace_snapshot":snapshot,"created_at":created_at,"effective_config":record.run.effective_config,
+                "changed_files":input.changes,"validation_results":input.validation,"risks":input.risks,"next_action":input.next_action,
+                "created_at":created_at,"effective_config":record.run.effective_config,
             });
             sqlx::query("INSERT INTO acp_checkpoints(id,session_id,run_id,agent_id,task_id,spec_id,requirement_id,snapshot,created_at) VALUES(?,?,?,?,?,?,?,?,?)")
                 .bind(&id).bind(value["session_id"].as_str()).bind(&run_id).bind(value["agent_id"].as_str()).bind(scope.3).bind(scope.2).bind(scope.1).bind(value.to_string()).bind(created_at).execute(&local.store.pool).await?;

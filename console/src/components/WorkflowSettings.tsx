@@ -226,8 +226,8 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
             </select>
           </label>
           <p className="muted">
-            关闭自动领取后仍可手动开始任务。自动返修达到上限时会自动暂停并提醒你介入。只读、验收与规划支持目录共享并发，写入任务独占目录，全局最多
-            4 个执行。
+            关闭自动领取后仍可手动开始任务。自动返修达到上限时会自动暂停并提醒你介入。仅显式设为只读权限策略的
+            Agent 使用目录共享锁，其余任务（含 Review 与 Spec）均使用独占目录锁。
           </p>
           <Button variant="contained" disabled={busy} onClick={() => void save()}>
             保存角色配置

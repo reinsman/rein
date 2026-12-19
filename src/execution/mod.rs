@@ -2,10 +2,12 @@
 pub mod events;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 
 use anyhow::Result;
 use events::{self as pb, execution_event};
@@ -39,6 +41,7 @@ pub struct LocalRun {
     #[serde(default)]
     pub effective_config: Value,
     #[serde(default)]
+    #[serde(skip_serializing_if = "Value::is_null")]
     pub workspace_baseline: Value,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fork: bool,
@@ -69,41 +72,154 @@ pub enum DirectoryLockMode {
     Exclusive,
 }
 
-type ActiveLocks = HashMap<String, (Vec<PathBuf>, DirectoryLockMode)>;
-
-#[derive(Clone, Default)]
-pub struct ExecutionManager(Arc<Mutex<ActiveLocks>>);
-pub struct ExecutionPermit {
-    manager: ExecutionManager,
-    id: String,
-}
-impl Drop for ExecutionPermit {
-    fn drop(&mut self) {
-        self.manager.0.lock().unwrap().remove(&self.id);
+/// Shared directory locks are granted ONLY when the effective permission policy
+/// is explicitly `Permissions::ReadOnly`. Review, Spec, and Coding never relax
+/// directory locks based on role or ACP mode names.
+pub fn directory_lock_mode(permissions: Option<crate::agents::Permissions>) -> DirectoryLockMode {
+    if permissions == Some(crate::agents::Permissions::ReadOnly) {
+        DirectoryLockMode::Shared
+    } else {
+        DirectoryLockMode::Exclusive
     }
 }
-impl ExecutionManager {
-    fn blocker(
-        active: &HashMap<String, (Vec<PathBuf>, DirectoryLockMode)>,
-        directories: &[PathBuf],
-        mode: DirectoryLockMode,
-    ) -> Option<&'static str> {
-        if active.len() >= 4 {
-            return Some("CAPACITY_REACHED");
+
+struct ActiveExecution {
+    directories: Vec<PathBuf>,
+    mode: DirectoryLockMode,
+    session_key: String,
+}
+
+struct QueuedWaiter {
+    id: String,
+    session_key: String,
+    directories: Vec<PathBuf>,
+    mode: DirectoryLockMode,
+    cancel: CancellationToken,
+    granted: oneshot::Sender<ExecutionPermit>,
+}
+
+struct SchedulerState {
+    max_processes: usize,
+    active: HashMap<String, ActiveExecution>,
+    waiters: VecDeque<QueuedWaiter>,
+}
+
+impl SchedulerState {
+    fn new(max_processes: usize) -> Self {
+        Self {
+            max_processes: max_processes.max(1),
+            active: HashMap::new(),
+            waiters: VecDeque::new(),
         }
-        if active.values().any(|(locked_dirs, locked_mode)| {
-            if mode == DirectoryLockMode::Shared && *locked_mode == DirectoryLockMode::Shared {
+    }
+
+    fn directory_conflicts(&self, directories: &[PathBuf], mode: DirectoryLockMode) -> bool {
+        self.active.values().any(|entry| {
+            if mode == DirectoryLockMode::Shared && entry.mode == DirectoryLockMode::Shared {
                 return false;
             }
-            locked_dirs.iter().any(|locked| {
+            entry.directories.iter().any(|locked| {
                 directories
                     .iter()
                     .any(|path| path.starts_with(locked) || locked.starts_with(path))
             })
-        }) {
+        })
+    }
+
+    fn blocker(&self, directories: &[PathBuf], mode: DirectoryLockMode) -> Option<&'static str> {
+        if self.active.len() >= self.max_processes {
+            return Some("CAPACITY_REACHED");
+        }
+        if self.directory_conflicts(directories, mode) {
             return Some("DIRECTORY_BUSY");
         }
         None
+    }
+
+    fn prune_cancelled(&mut self) {
+        self.waiters
+            .retain(|waiter| !waiter.cancel.is_cancelled() && !waiter.granted.is_closed());
+    }
+
+    fn drain_runnable(&mut self, manager: &ExecutionManager) {
+        self.prune_cancelled();
+        loop {
+            if self.active.len() >= self.max_processes {
+                break;
+            }
+            let next_index = self.waiters.iter().position(|waiter| {
+                !waiter.cancel.is_cancelled()
+                    && !waiter.granted.is_closed()
+                    && !self.directory_conflicts(&waiter.directories, waiter.mode)
+            });
+            let Some(index) = next_index else {
+                break;
+            };
+            let waiter = self.waiters.remove(index).unwrap();
+            let id = waiter.id.clone();
+            self.active.insert(
+                id.clone(),
+                ActiveExecution {
+                    directories: waiter.directories,
+                    mode: waiter.mode,
+                    session_key: waiter.session_key,
+                },
+            );
+            let permit = ExecutionPermit {
+                manager: manager.clone(),
+                id: id.clone(),
+            };
+            if waiter.granted.send(permit).is_err() {
+                self.active.remove(&id);
+            }
+        }
+    }
+}
+
+pub enum ReserveOutcome {
+    Granted(ExecutionPermit),
+    Queued(oneshot::Receiver<ExecutionPermit>),
+}
+
+#[derive(Clone)]
+pub struct ExecutionManager(Arc<Mutex<SchedulerState>>);
+
+impl Default for ExecutionManager {
+    fn default() -> Self {
+        Self::new(crate::DEFAULT_MAX_PROCESSES)
+    }
+}
+
+pub struct ExecutionPermit {
+    manager: ExecutionManager,
+    id: String,
+}
+
+impl Drop for ExecutionPermit {
+    fn drop(&mut self) {
+        let mut state = self.manager.0.lock().unwrap();
+        state.active.remove(&self.id);
+        state.drain_runnable(&self.manager);
+    }
+}
+
+impl ExecutionManager {
+    pub fn new(max_processes: usize) -> Self {
+        Self(Arc::new(Mutex::new(SchedulerState::new(max_processes))))
+    }
+
+    pub fn max_processes(&self) -> usize {
+        self.0.lock().unwrap().max_processes
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.0.lock().unwrap().active.len()
+    }
+
+    pub fn queued_count(&self) -> usize {
+        let mut state = self.0.lock().unwrap();
+        state.prune_cancelled();
+        state.waiters.len()
     }
 
     pub(crate) fn pickup_blocker(
@@ -111,7 +227,9 @@ impl ExecutionManager {
         directories: &[PathBuf],
         mode: DirectoryLockMode,
     ) -> Option<&'static str> {
-        Self::blocker(&self.0.lock().unwrap(), directories, mode)
+        let mut state = self.0.lock().unwrap();
+        state.prune_cancelled();
+        state.blocker(directories, mode)
     }
 
     pub fn reserve(
@@ -119,18 +237,84 @@ impl ExecutionManager {
         directories: Vec<PathBuf>,
         mode: DirectoryLockMode,
     ) -> Result<ExecutionPermit> {
-        let mut active = self.0.lock().unwrap();
-        match Self::blocker(&active, &directories, mode) {
+        self.try_reserve(Uuid::new_v4().to_string(), String::new(), directories, mode)
+    }
+
+    pub fn try_reserve(
+        &self,
+        id: String,
+        session_key: String,
+        directories: Vec<PathBuf>,
+        mode: DirectoryLockMode,
+    ) -> Result<ExecutionPermit> {
+        let mut state = self.0.lock().unwrap();
+        state.prune_cancelled();
+        match state.blocker(&directories, mode) {
             Some("CAPACITY_REACHED") => anyhow::bail!("execution capacity reached"),
             Some(_) => anyhow::bail!("directory already has an active execution"),
             None => {}
         }
-        let id = Uuid::new_v4().to_string();
-        active.insert(id.clone(), (directories, mode));
+        state.active.insert(
+            id.clone(),
+            ActiveExecution {
+                directories,
+                mode,
+                session_key,
+            },
+        );
         Ok(ExecutionPermit {
             manager: self.clone(),
             id,
         })
+    }
+
+    pub fn reserve_or_queue(
+        &self,
+        id: String,
+        session_key: String,
+        directories: Vec<PathBuf>,
+        mode: DirectoryLockMode,
+        cancel: CancellationToken,
+    ) -> ReserveOutcome {
+        let (tx, mut rx) = oneshot::channel();
+        {
+            let mut state = self.0.lock().unwrap();
+            state.prune_cancelled();
+            state.waiters.push_back(QueuedWaiter {
+                id,
+                session_key,
+                directories,
+                mode,
+                cancel,
+                granted: tx,
+            });
+            state.drain_runnable(self);
+        }
+        match rx.try_recv() {
+            Ok(permit) => ReserveOutcome::Granted(permit),
+            Err(_) => ReserveOutcome::Queued(rx),
+        }
+    }
+
+    pub fn cancel_queued(&self, id: &str) -> bool {
+        let mut state = self.0.lock().unwrap();
+        let before = state.waiters.len();
+        state.waiters.retain(|waiter| waiter.id != id);
+        let removed = state.waiters.len() < before;
+        if removed {
+            state.drain_runnable(self);
+        }
+        removed
+    }
+
+    pub fn active_session_keys(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .active
+            .values()
+            .map(|entry| entry.session_key.clone())
+            .collect()
     }
 }
 
@@ -204,6 +388,11 @@ pub(crate) fn local_event(event: pb::ExecutionEvent) -> LocalEvent {
         execution_event::Payload::Recovery(v) => json!({"type":"session_recovery","method":v}),
         execution_event::Payload::TurnStarted(v) => json!({"type":"turn_started","turn":v}),
         execution_event::Payload::TurnFinished(v) => json!({"type":"turn_finished","turn":v}),
+        execution_event::Payload::PromptAccepted(v) => json!({"type":"prompt_accepted","receipt":v}),
+        execution_event::Payload::SessionState(v) => json!({"type":"session_state","session_state":v}),
+        execution_event::Payload::Quota(v) => json!({"type":"quota","quota":v}),
+        execution_event::Payload::ContextUsage(v) => json!({"type":"context_usage","context":v}),
+        execution_event::Payload::TurnUsage(v) => json!({"type":"turn_usage","usage":v}),
         execution_event::Payload::Result(v) => {
             json!({"type":"result","state":state_name(v.state),"output":v.output,"execution_stopped":v.execution_stopped})
         }
@@ -269,5 +458,85 @@ mod tests {
             Some("DIRECTORY_BUSY")
         );
         drop(exclusive_repo);
+    }
+
+    #[tokio::test]
+    async fn unified_scheduler_queues_fifo_skips_dir_conflict_without_starvation_and_cancels() {
+        let manager = ExecutionManager::new(2);
+        let dir_a = PathBuf::from("/tmp/sched-a");
+        let dir_b = PathBuf::from("/tmp/sched-b");
+        let dir_c = PathBuf::from("/tmp/sched-c");
+
+        let ReserveOutcome::Granted(p1) = manager.reserve_or_queue(
+            "r1".into(),
+            "s1".into(),
+            vec![dir_a.clone()],
+            DirectoryLockMode::Exclusive,
+            CancellationToken::new(),
+        ) else {
+            panic!("expected immediate grant for r1");
+        };
+        let ReserveOutcome::Granted(p2) = manager.reserve_or_queue(
+            "r2".into(),
+            "s2".into(),
+            vec![dir_b.clone()],
+            DirectoryLockMode::Exclusive,
+            CancellationToken::new(),
+        ) else {
+            panic!("expected immediate grant for r2");
+        };
+
+        let c4 = CancellationToken::new();
+        let ReserveOutcome::Queued(mut rx3) = manager.reserve_or_queue(
+            "r3".into(),
+            "s3".into(),
+            vec![dir_a.clone()],
+            DirectoryLockMode::Exclusive,
+            CancellationToken::new(),
+        ) else {
+            panic!("expected queued r3");
+        };
+        let ReserveOutcome::Queued(mut rx4) = manager.reserve_or_queue(
+            "r4".into(),
+            "s4".into(),
+            vec![dir_c.clone()],
+            DirectoryLockMode::Exclusive,
+            c4.clone(),
+        ) else {
+            panic!("expected queued r4");
+        };
+        let ReserveOutcome::Queued(mut rx5) = manager.reserve_or_queue(
+            "r5".into(),
+            "s5".into(),
+            vec![dir_c.clone()],
+            DirectoryLockMode::Exclusive,
+            CancellationToken::new(),
+        ) else {
+            panic!("expected queued r5");
+        };
+        assert_eq!(manager.active_count(), 2);
+        assert_eq!(manager.queued_count(), 3);
+
+        c4.cancel();
+        assert!(manager.cancel_queued("r4"));
+        assert!(rx4.try_recv().is_err());
+        assert_eq!(manager.queued_count(), 2);
+
+        drop(p2);
+        assert!(rx3.try_recv().is_err(), "r3 still blocked by dir_a");
+        let p5 = rx5
+            .try_recv()
+            .expect("unrelated r5 must advance past dir_a conflict");
+        assert_eq!(manager.active_count(), 2);
+        assert_eq!(manager.queued_count(), 1);
+
+        drop(p1);
+        let p3 = rx3
+            .try_recv()
+            .expect("r3 must acquire once dir_a frees");
+        assert_eq!(manager.active_count(), 2);
+        assert_eq!(manager.queued_count(), 0);
+        drop((p3, p5));
+        assert_eq!(manager.active_count(), 0);
     }
 }

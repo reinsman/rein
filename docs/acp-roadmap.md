@@ -221,59 +221,103 @@ Rein Session 是逻辑会话与业务历史的权威记录。ACP Session 标识�
 
 ### Phase 8 Review 角色调整与发布验收
 
-状态：待实施。以下项目按执行顺序排列。
+状态：8.1–8.6.1 已有阶段验收记录，8.5.2 尚缺 Gemini CLI 真实执行，8.7 双版本切换已通过，双 Agent 闭环待复跑，8.8 未完成。接手请从[收尾执行计划](#收尾执行计划)开始。
 
-- [ ] **8.1 复现基线**：在独立 checkout 验证新增模块、迁移与测试夹具完整，记录 Rust、ACP 实验、CLI/API、Console 和 Playwright 回归结果。
-  - [ ] 预检四个真实入口的版本、认证、候选模型与额度可见性，填写下方能力矩阵。提前准备 v1、v2 各两个可用模型。未上报额度不代表额度不足，预检不能替代 8.7。
-- [ ] **8.2 解除角色与执行模式的绑定**：移除运行时按 Review 强制只读、自动拒绝工具或限制 Agent 选择的逻辑。保留显式配置、用户审批与取消路径。检查新建、恢复、重试及配置覆盖行为。
-  - [ ] 同步移除 Review 与 Spec 按角色申请共享锁的路径。验证显式只读时受限的 Rein CLI 仍能按授权提交本任务的 Checkpoint 和 Review 收据，需审批时尊重拒绝，不扩大通用命令权限。
-- [ ] **8.3 对齐 Skill 与业务授权**：更新 Review 指令、CLI 帮助和 Console 提示。允许按 Agent 策略用文件或内联文本提交 Handoff。验证越权提交 Coding 结果、跨任务操作及失效令牌均被服务端拒绝。
-- [ ] **8.4 验证 Review 行为**：用 Fake Agent 覆盖无 mode、非只读 mode、显式只读和审批拒绝。验证允许写入时可运行测试、生成报告并提交收据，限制执行时能报告验证缺口且不自动提权。
-  - [ ] 验证同目录两个可写 Review、Review 与 Spec 互斥，两个显式只读任务可共享。覆盖跨项目目录冲突、取消释放与调度预检一致性。
-- [ ] **8.5 实现全局进程容量配置与自动排队，验证运行与恢复**
-  - [ ] 用全局配置替换硬编码的 `MAX_PROCESSES`，验证默认值、自定义上限、非法值和跨项目共享容量。
-  - [ ] 验证会话池满载时探测仍可完成，同范围请求合并、不同授权隔离、超时和失败后进程回收。验证两个上限及合计上限，目录冲突时无关项目可前进，取消后不遗留锁或容量。
-  - [ ] 将上限设为 2，保持两个会话忙碌，依次提交另外三个会话并取消中间一个。验证等待状态可见、其余两个按顺序自动启动、已取消请求不执行，会话进程数始终不超过 2。
-  - [ ] 验证空闲保活进程可及时回收，任务完成、取消、超时或进程异常退出后能继续调度。检查重启后的队列状态，避免重复执行。
-  - [ ] 移除 Rein 自动调用 Git、扫描工作目录、保存工作区基线和向恢复上下文注入工作区快照的逻辑。取消工作区基线比较，更新接力 Skill，让 Agent 自行核查文件。
-  - [ ] 验证任务启动、Checkpoint 保存、恢复和跨 Agent 交接均不触发 Rein 的 Git 调用或目录扫描。在无 Git 环境中验证 Checkpoint 可保存和读取、Handoff 可提交和获取、Spec Revision 变化仍有提示。
-- [ ] **8.5.1 按 v2 生命周期重构 Runtime，执行层同时支持 v1 和 v2**
-  - [ ] 先为 8.5.1 与 8.5.2 统一设计一份 SQLite 迁移，覆盖 Inbox 消息、配置快照、投递记录、Turn 关联、唯一约束与恢复状态。Runtime 与 Dispatcher 分步实现、分别验收。
-  - [ ] 用官方 SDK 和两版 Fake Agent 验证优先协商 v2、选择 v1、无共同版本、重连及认证失败。验证两种版本的会话可以同时运行，业务层无需按 Provider 分支。
-  - [ ] 用 Fake Agent 覆盖 v1 原连接复用与 SDK 二次调用工厂两条路径，核对进程组清理与峰值容量。验证后台未上报、空列表、非空、异常漏报、超时和停止，以及回放完成前禁止派发。
-  - [ ] 分离 SQLite 消息与执行记录。验证同一 Turn 多条消息、Agent 自主启动、回执与状态乱序、历史回放去重，以及消息接收或前台空闲均不会提前完成业务任务。
-  - [ ] 覆盖两版的流式输出、审批、停止、失败、恢复、配置和 CLI/Console 状态一致性。验证 v2 等待用户、状态未知、前台空闲但后台仍运行时的派发和回收行为。
+- [x] **8.1 复现基线**：在独立 checkout 验证新增模块、迁移与测试夹具完整，记录 Rust、ACP 实验、CLI/API、Console 和 Playwright 回归结果。
+  - [x] 预检四个真实入口的版本、认证、候选模型与额度可见性，填写下方能力矩阵。提前准备 v1、v2 各两个可用模型。未上报额度不代表额度不足，预检不能替代 8.7。
+- [x] **8.2 解除角色与执行模式的绑定**：移除运行时按 Review 强制只读、自动拒绝工具或限制 Agent 选择的逻辑。保留显式配置、用户审批与取消路径。检查新建、恢复、重试及配置覆盖行为。
+  - [x] 同步移除 Review 与 Spec 按角色申请共享锁的路径。验证显式只读时受限的 Rein CLI 仍能按授权提交本任务的 Checkpoint 和 Review 收据，需审批时尊重拒绝，不扩大通用命令权限。
+- [x] **8.3 对齐 Skill 与业务授权**：更新 Review 指令、CLI 帮助和 Console 提示。允许按 Agent 策略用文件或内联文本提交 Handoff。验证越权提交 Coding 结果、跨任务操作及失效令牌均被服务端拒绝。
+- [x] **8.4 验证 Review 行为**：用 Fake Agent 覆盖无 mode、非只读 mode、显式只读和审批拒绝。验证允许写入时可运行测试、生成报告并提交收据，限制执行时能报告验证缺口且不自动提权。
+  - [x] 验证同目录两个可写 Review、Review 与 Spec 互斥，两个显式只读任务可共享。覆盖跨项目目录冲突、取消释放与调度预检一致性。
+- [x] **8.5 实现全局进程容量配置与自动排队，验证运行与恢复**
+  - [x] 用全局配置替换硬编码的 `MAX_PROCESSES`，验证默认值、自定义上限、非法值和跨项目共享容量。
+  - [x] 验证会话池满载时探测仍可完成，同范围请求合并、不同授权隔离、超时和失败后进程回收。验证两个上限及合计上限，目录冲突时无关项目可前进，取消后不遗留锁或容量。
+  - [x] 将上限设为 2，保持两个会话忙碌，依次提交另外三个会话并取消中间一个。验证等待状态可见、其余两个按顺序自动启动、已取消请求不执行，会话进程数始终不超过 2。
+  - [x] 验证空闲保活进程可及时回收，任务完成、取消、超时或进程异常退出后能继续调度。检查重启后的队列状态，避免重复执行。
+  - [x] 移除 Rein 自动调用 Git、扫描工作目录、保存工作区基线和向恢复上下文注入工作区快照的逻辑。取消工作区基线比较，更新接力 Skill，让 Agent 自行核查文件。
+  - [x] 验证任务启动、Checkpoint 保存、恢复和跨 Agent 交接均不触发 Rein 的 Git 调用或目录扫描。在无 Git 环境中验证 Checkpoint 可保存和读取、Handoff 可提交和获取、Spec Revision 变化仍有提示。
+- [x] **8.5.1 按 v2 生命周期重构 Runtime，执行层同时支持 v1 和 v2**
+  - [x] 先为 8.5.1 与 8.5.2 统一设计一份 SQLite 迁移，覆盖 Inbox 消息、配置快照、投递记录、Turn 关联、唯一约束与恢复状态。Runtime 与 Dispatcher 分步实现、分别验收。
+  - [x] 用官方 SDK 和两版 Fake Agent 验证优先协商 v2、选择 v1、无共同版本、重连及认证失败。验证两种版本的会话可以同时运行，业务层无需按 Provider 分支。
+  - [x] 用 Fake Agent 覆盖 v1 原连接复用与 SDK 二次调用工厂两条路径，核对进程组清理与峰值容量。验证后台未上报、空列表、非空、异常漏报、超时和停止，以及回放完成前禁止派发。
+  - [x] 分离 SQLite 消息与执行记录。验证同一 Turn 多条消息、Agent 自主启动、回执与状态乱序、历史回放去重，以及消息接收或前台空闲均不会提前完成业务任务。
+  - [x] 覆盖两版的流式输出、审批、停止、失败、恢复、配置和 CLI/Console 状态一致性。验证 v2 等待用户、状态未知、前台空闲但后台仍运行时的派发和回收行为。
 - [ ] **8.5.2 统一 Session Inbox，分离 Queue、Steer 与 Stop**
-  - [ ] 梳理现有 Console 草稿、后端指导、Coordination、Delegation 和主 Agent 唤醒路径。复用现有 Session 与 SQLite，统一消息 ID、状态与投递接口，避免前后端重复发送。
-  - [ ] 将私聊和 TaskRun 的 Queue 从前端内存迁入 Inbox。验证 CLI 与 Console 状态同步、刷新恢复、顺序、配置快照、编辑撤回、重复提交和重启时投递结果不明的处理。
-  - [ ] 按 TaskRun 结算表覆盖收据先到、排队补充后提交、仅 Notify、Stop、失败、迟到回执和入队与结算并发。验证未发消息不会丢失或跨 Attempt 自动执行。
-  - [ ] 通过生产 Runtime 复验四个真实入口的协商和会话执行。用 Fake Agent 和支持 v2 的真实 Agent 验证运行中追加消息、延迟插入和接收确认；v1 验证 Queue、Notify、Stop 可用且 Steer 禁用。
-  - [ ] 用协议日志和 Playwright 验证 Steer 不发送 `session/cancel`，不撤销审批或抢走已排队消息。验证显式 Stop 暂停投递，恢复后继续，覆盖执行恰好结束的情况。
-  - [ ] 为 Agent 间通信预留发送方、目标 Session、任务与回复关联。用两个测试会话验证授权投递、越权拒绝、隔离、去重和 Notify 不唤醒。后续逐步接入协作通知，本阶段保留现有业务收据与唤醒规则。
-- [ ] **8.6 统一 ACP 动态配置与 Console 展示**
-  - [ ] Playwright 从未探测、无缓存的新 Agent 开始，不预先调用探测接口。打开私聊后直接在输入框底部选择模型和思考强度，验证首条消息按所选配置执行。
-  - [ ] 覆盖已有会话选项缺失、缓存过期、自动加载失败及重试。验证刷新能力不会覆盖用户已有的选择，切换 Agent 后不显示上一位 Agent 的选项。
-  - [ ] 验证有 `mode` 时按 Agent 返回的名称与选项展示，无 `mode` 时隐藏。其他配置仅在「更多」菜单中展示，窄屏仍能直接操作模型和思考强度。
-  - [ ] 探测、新建和恢复会话均通过官方 SDK 读取 `configOptions`。动态修改统一调用 `session/set_config_option`，移除旧版模式转换及回退路径，不引入 Provider 私有分支。
-  - [ ] 用仅返回旧版 `modes` 和完全不提供配置选项的 Agent 验证默认执行、控件隐藏及显式指定不支持选项时报错。
-  - [ ] 验证模型、思考强度和模式联动。切换模型或收到 `config_option_update` 后，根据 Agent 最新返回的选项重新校验其余配置，提示失效的选择。
-  - [ ] ACP v1、v2 分别通过 Rein 生产 Runtime 验证真实模型动态切换。同一会话内第一轮使用模型 A，待前台工作正常结束后，通过 Console 或 CLI 切换到不同的模型 B，再完成第二轮。以 Agent 返回的 `configOptions` 和 Rein 记录的 `effective_config` 核对两轮实际模型。仅改变思考强度、模型自述或仅收到配置请求成功响应均不足以通过。
-  - [ ] 验证第二轮能引用第一轮约定的随机标记，历史记录仍显示第一轮使用 A、第二轮使用 B。核对模型 B 可用的思考强度与模式，恢复会话后重新确认生效配置。用 Fake Agent 补测不支持的模型、联动选项失效和静默替换防护。
-  - [ ] 验证排队消息保留提交时的配置快照。核对 Run、Attempt、Turn 的请求值与 Agent 确认的实际值，确保 CLI、Console 和历史记录一致，明确区分当前生效与下一轮待生效的配置。
-  - [ ] 验证 Steer 配置冲突、编辑 Queue 保留快照、恢复后选项失效暂停，以及主动配置通知不改写历史。
-  - [ ] 验证更多选项的搜索、分组、恢复默认及窄屏显示。
-- [ ] **8.6.1 账户额度、用量与费用**
-  - [ ] 核对锁定 SDK 的 `unstable_quota`、`unstable_end_turn_token_usage` 与 `unstable_protocol_v2`，分别验证 v1/v2 的额度查询、通知、上下文、费用和轮次用量，记录实际字段与缺口。
-  - [ ] 用 Fake Agent 覆盖多池、多周期、重置、空快照、缺失字段、零值、刷新失败、无能力及额度耗尽。验证无额外凭证依赖，不支持或查询失败时普通执行正常。
-  - [ ] 验证多消息同一 Turn、模型切换、重试、恢复、回放和分叉下的去重与归属。覆盖部分统计、累计费用重置及不同币种。
-  - [ ] 用 CLI 与 Playwright 核对额度刷新、输入框上下文、会话费用、执行明细与任务汇总，验证授权隔离、窄屏和未知状态。
+  - [x] 梳理现有 Console 草稿、后端指导、Coordination、Delegation 和主 Agent 唤醒路径。复用现有 Session 与 SQLite，统一消息 ID、状态与投递接口，避免前后端重复发送。
+  - [x] 将私聊和 TaskRun 的 Queue 从前端内存迁入 Inbox。验证 CLI 与 Console 状态同步、刷新恢复、顺序、配置快照、编辑撤回、重复提交和重启时投递结果不明的处理。
+  - [x] 按 TaskRun 结算表覆盖收据先到、排队补充后提交、仅 Notify、Stop、失败、迟到回执和入队与结算并发。验证未发消息不会丢失或跨 Attempt 自动执行。
+  - [x] 通过生产 Runtime 复验 Codex、Pi、OpenCode 的协商和会话执行。用 Fake Agent 和支持 v2 的真实 Agent 验证运行中追加消息、延迟插入和接收确认；v1 验证 Queue、Notify、Stop 可用且 Steer 禁用。
+  - [ ] 第四个入口 Gemini CLI 缺少 `GEMINI_API_KEY`，认证可用后补验生产协商及会话执行。
+  - [x] 用协议日志和 Playwright 验证 Steer 不发送 `session/cancel`，不撤销审批或抢走已排队消息。验证显式 Stop 暂停投递，恢复后继续，覆盖执行恰好结束的情况。
+  - [x] 为 Agent 间通信预留发送方、目标 Session、任务与回复关联。用两个测试会话验证授权投递、越权拒绝、隔离、去重和 Notify 不唤醒。后续逐步接入协作通知，本阶段保留现有业务收据与唤醒规则。
+- [x] **8.6 统一 ACP 动态配置与 Console 展示**（真实切换证据见文末 8.7 复核记录）
+  - [x] Playwright 从未探测、无缓存的新 Agent 开始，不预先调用探测接口。打开私聊后直接在输入框底部选择模型和思考强度，验证首条消息按所选配置执行。
+  - [x] 覆盖已有会话选项缺失、缓存过期、自动加载失败及重试。验证刷新能力不会覆盖用户已有的选择，切换 Agent 后不显示上一位 Agent 的选项。
+  - [x] 验证有 `mode` 时按 Agent 返回的名称与选项展示，无 `mode` 时隐藏。其他配置仅在「更多」菜单中展示，窄屏仍能直接操作模型和思考强度。
+  - [x] 探测、新建和恢复会话均通过官方 SDK 读取 `configOptions`。动态修改统一调用 `session/set_config_option`，移除旧版模式转换及回退路径，不引入 Provider 私有分支。
+  - [x] 用仅返回旧版 `modes` 和完全不提供配置选项的 Agent 验证默认执行、控件隐藏及显式指定不支持选项时报错。
+  - [x] 验证模型、思考强度和模式联动。切换模型或收到 `config_option_update` 后，根据 Agent 最新返回的选项重新校验其余配置，提示失效的选择。
+  - [x] ACP v1、v2 分别通过 Rein 生产 Runtime 验证真实模型动态切换。同一会话内第一轮使用模型 A，待前台工作正常结束后，通过 Console 或 CLI 切换到不同的模型 B，再完成第二轮。以 Agent 返回的 `configOptions` 和 Rein 记录的 `effective_config` 核对两轮实际模型。仅改变思考强度、模型自述或仅收到配置请求成功响应均不足以通过。
+  - [x] 验证第二轮能引用第一轮约定的随机标记，历史记录仍显示第一轮使用 A、第二轮使用 B。核对模型 B 可用的思考强度与模式，恢复会话后重新确认生效配置。用 Fake Agent 补测不支持的模型、联动选项失效和静默替换防护。
+  - [x] 验证排队消息保留提交时的配置快照。核对 Run、Attempt、Turn 的请求值与 Agent 确认的实际值，确保 CLI、Console 和历史记录一致，明确区分当前生效与下一轮待生效的配置。
+  - [x] 验证 Steer 配置冲突、编辑 Queue 保留快照、恢复后选项失效暂停，以及主动配置通知不改写历史。
+  - [x] 验证更多选项的搜索、分组、恢复默认及窄屏显示。
+- [x] **8.6.1 账户额度、用量与费用**
+  - [x] 核对锁定 SDK 的 `unstable_quota`、`unstable_end_turn_token_usage` 与 `unstable_protocol_v2`，分别验证 v1/v2 的额度查询、通知、上下文、费用和轮次用量，记录实际字段与缺口。
+  - [x] 用 Fake Agent 覆盖多池、多周期、重置、空快照、缺失字段、零值、刷新失败、无能力及额度耗尽。验证无额外凭证依赖，不支持或查询失败时普通执行正常。
+  - [x] 验证多消息同一 Turn、模型切换、重试、恢复、回放和分叉下的去重与归属。覆盖部分统计、累计费用重置及不同币种。
+  - [x] 用 CLI 与 Playwright 核对额度刷新、输入框上下文、会话费用、执行明细与任务汇总，验证授权隔离、窄屏和未知状态。
 - [ ] **8.7 真实双 Agent 闭环与双版本模型切换验收**
   - [ ] 用生产 Runtime 复核四入口能力矩阵，记录脱敏样例、未支持项与阻塞原因。额度不可见时仍按实际模型调用结果验收。
   - [ ] 安排无只读模式的 Agent 承担 Review，完成 Coding → Review → Repair → 复审 → 用户确认，记录测试产物、收据和实际配置。
-  - [ ] ACP v1：优先使用 Pi 或其他可用两个不同模型的真实 Agent，确认生产 `reind` 连接实际协商为 v1，完成 8.6 的同会话 A → B 验收。
-  - [ ] ACP v2：优先使用 Codex ACP，确认生产 `reind` 连接实际协商为 v2，完成相同验收。按 `state_update` 的 `idle` 和停止原因确认两轮正常结束，不能用 `messageId` 代替执行完成。
-  - [ ] 两版分别留存脱敏证据，包括 Agent 名称与版本、协商版本、会话与两轮执行标识、请求和实际模型 ID、配置联动、上下文连续性及恢复结果。若协商降级、无第二个可用模型或额度不足，记录对应版本未通过的原因并待复验。独立 SDK 实验和 Fake Agent 测试不能替代真实验收。
+  - [x] ACP v1：优先使用 Pi 或其他可用两个不同模型的真实 Agent，确认生产 `reind` 连接实际协商为 v1，完成 8.6 的同会话 A → B 验收。
+  - [x] ACP v2：优先使用 Codex ACP，确认生产 `reind` 连接实际协商为 v2，完成相同验收。按 `state_update` 的 `idle` 和停止原因确认两轮正常结束，不能用 `messageId` 代替执行完成。
+  - [x] 两版分别留存脱敏证据，包括 Agent 名称与版本、协商版本、会话与两轮执行标识、请求和实际模型 ID、配置联动、上下文连续性及恢复结果。若协商降级、无第二个可用模型或额度不足，记录对应版本未通过的原因并待复验。独立 SDK 实验和 Fake Agent 测试不能替代真实验收。
 - [ ] **8.8 发布复核**：复跑全量回归，将独立 ACP 实验测试纳入 CI，核对文档与实测证据，记录剩余限制。
+
+### 收尾执行计划
+
+接手基线为本地 `acp` 分支的 `760132f` 加未提交工作区。**不要直接从该提交另建干净目录开始开发**，否则会遗漏 Phase 8 实现。先核实实际 HEAD 和工作区，按以下顺序执行。外部阻塞只暂停依赖它的验证，继续其余工作。
+
+#### 1. 保存现场，补齐专项测试
+
+- [ ] 检查 `git status --short`、已暂存及未暂存差异和新增文件。逐项确认迁移、夹具、前后端源码与文档已纳入本地快照，排除密钥、临时数据与无关改动。记录本地提交号，不重置或覆盖用户工作。
+- [ ] 为 `src/acp/usage.rs` 的多池判定增加直接断言。覆盖主池可用且附加池耗尽、全部耗尽、空池、未知状态、单池多周期。检查原始池状态和重置提示，避免用整体状态推断特定模型可用。复跑文末三项测试。
+- [ ] 认证可用后，在隔离环境补验 8.5.2 与 8.7 的 Gemini CLI 生产执行，更新矩阵。区分握手、探测与完成 Run，禁止以握手替代。
+
+#### 2. 重跑 8.7-C 双 Agent 闭环
+
+- [ ] 参考原交接目录的 `scratch/phase87_c.py`，在仓库 `scripts/acceptance/` 保存参数化、脱敏的真实验收脚本和运行说明。沿用 A/B 可复现步骤。每次创建独立临时 `REIND_HOME`、项目及端口，使用本次构建的生产二进制。失败时保留脱敏诊断和脚本退出码，关闭自建 daemon，仅清理本次创建的资源。
+- [ ] 修正脚本第 211 行的根目录。按 `REIND_HOME/specs/<task.directory>/<handoff.file>` 检查每个预期交接文件，断言清单非空、文件存在且内容有效，并用 `rein todo handoff` 交叉验证。保留原断言，不为迁就脚本修改存储路径。
+- [ ] Codex 首稿 → 无只读模式的 Pi 审查失败 → Codex 返修 → Pi 逐项复审。记录每个任务的 ID、round、criterion_id、superseded、Attempt、Run、实际配置、收据及 `result.outcome`。按当前 Spec 的有效任务检查每轮每个条件仅创建一次 Review，区分重试和新任务。首轮首项失败、第二轮两项通过时，三个 Review 符合预期。
+- [ ] 验证首稿失败证据、修复后测试退出码 0 和 `CALC_OK`、两项验收条件均通过、交接可读及 `ready_complete`。只对隔离测试 Spec 执行 `rein spec complete`，重新读取确认 `phase=complete`。任一断言失败保留未完成状态，定位后重跑。
+
+#### 3. 执行 8.8 全量回归和独立审查
+
+- [ ] 将独立 ACP 实验测试加入 CI。对照 CI 默认并发方式与本地串行结果，定位并修复失败，不删除、跳过或放宽原有断言。
+- [ ] 审查进程容量与目录锁获取顺序、降级重建、子进程回收、后台超时、审批取消、凭证与任务令牌隔离。
+- [ ] 审查 Inbox 在 Stop、Steer、队列领取、收据提交和重启间的竞争，验证未知投递不重发、历史回放无副作用、返修与复审结算幂等。
+- [ ] 审查配置快照、实际模型与历史一致性、额度授权隔离、用量去重及费用归属。每个确认的缺陷先记录复现与影响，再补回归测试、修复并复验。
+- [ ] 同步 `docs/` 下的 architecture、agents、cli、development、cli-testing 和 acp-test-migration 文档。将修复分批提交至本地 acp，在最终候选提交的独立 checkout 中重新执行下列命令。Console 构建后重建内嵌静态资源的 reind，确认 E2E 使用该版本。
+
+```bash
+set -e
+export npm_config_cache="$(mktemp -d)"
+(cd console && npm ci --no-audit --no-fund && npm run lint && npm run typecheck && npm run build)
+cargo +1.89.0 check --all-targets --locked
+cargo +1.89.0 clippy --all-targets --locked -- -D warnings
+cargo +1.89.0 build --locked --bins
+cargo +1.89.0 test --locked
+cargo +1.89.0 test --locked --test cli -- --test-threads=1
+cargo +1.89.0 test --locked --manifest-path experiments/acp/Cargo.toml
+(cd console && npx playwright install chromium && npm run test:e2e)
+```
+
+#### 4. 出具验收结论
+
+- [ ] 每项验收后更新本页，记录候选提交、命令、通过/失败/跳过数、真实运行标识、缺陷修复与阻塞原因。串行复跑不重复计入用例总数。影响真实执行路径的修复须重跑对应真实场景。
+- [ ] 分开报告本地回归、远端 CI、真实 Agent 验收和未解决风险。核对发布条件后给出能否合并的结论。未验证项保留 `[ ]`，不合并 main、不推送、不发布。
 
 ## 验收与记录
 
@@ -290,14 +334,16 @@ Rein Session 是逻辑会话与业务历史的权威记录。ACP Session 标识�
 
 ### 额度与用量能力矩阵
 
+2026-12-19 生产复核中，Codex 主池可用、附加池耗尽，Pi 仅上报上下文，OpenCode 上报轮次用量和 USD 0.0。Gemini 的 v1 来自握手基线，本轮生产探测因缺少认证返回 400，额度查询失败，不能据此推断账户额度。
+
 8.1 预检，8.6.1 和 8.7 复核。记录实测日期、版本、协商结果和脱敏证据。分别标记已验证、明确不支持、未上报或受阻待复验。仅握手成功不能证明数据可用。
 
 | 入口 | 实际协议 | 额度查询 / 推送 | Turn Token | 上下文 | 会话费用 | 双模型候选 |
 | --- | --- | --- | --- | --- | --- | --- |
-| Codex ACP | 待测 | 待测 | 待测 | 待测 | 待测 | 待测 |
-| Pi ACP | 待测 | 待测 | 待测 | 待测 | 待测 | 待测 |
-| OpenCode | 待测 | 待测 | 待测 | 待测 | 待测 | 待测 |
-| Gemini CLI | 待测 | 待测 | 待测 | 待测 | 待测 | 待测 |
+| Codex ACP (`@agentclientprotocol/codex-acp` 2.16.1) | 已验证 v2 | 查询已验证（`quota/status` 返回 `codex` PT5H/P7D 池 + `credits` 池）；推送能力已声明，短提示未触发 | 已验证（v2 `state_update(idle).usage` 上报 `total`/`input`/`output`/`cachedRead`/`cachedWrite`/`thought`） | 已验证（`usage_update`: `used`/`size`） | 未上报 | 已验证：`gpt-6.3-astra`、`gpt-6-luna`（另有 `gpt-6.2-sol` 等） |
+| Pi ACP (`pi-acp` 0.0.36 + `pi` 1.4.0, Node 24.20.0) | 已验证 v1 | 明确不支持（未声明 `quota`） | 未上报（v1 `PromptResponse` 仅返回 `stopReason`） | 已验证（`usage_update`: `used`/`size`） | 未上报 | 已验证：`yicloud/DeepSeek-V4.1-Flash`、`yicloud/Kimi-K3`（注：`yicloud/GLM-5.3` 上游返回 400） |
+| OpenCode (`opencode-ai` 1.19.6) | 已验证 v1 | 明确不支持（未声明 `quota`） | 已验证（v1 `PromptResponse.usage` 上报 `input`/`output`/`total`/`thought`/`cachedRead`） | 已验证（`usage_update`: `used`/`size`） | 已验证（`usage_update.cost`: `amount: 0, currency: USD`） | 已验证：`opencode/big-pickle`、`opencode/deepseek-v4.1-flash-free`（另有 8 个免费模型） |
+| Gemini CLI (`@google/gemini-cli` 0.74.1) | 已验证 v1 | 明确不支持（未声明 `quota`） | 受阻待复验（缺 `GEMINI_API_KEY` 认证） | 受阻待复验（缺认证） | 受阻待复验（缺认证） | 受阻待复验（`session/new` 返回 `Gemini API key is missing or not configured.`） |
 
 ### 发布条件
 
@@ -422,3 +468,156 @@ Phase 1–7 为原始基线，当前发布须完成 Phase 8 验收。实际运�
     - `cargo +1.89.0 test --locked --test cli -- --test-threads=1`：**60/60 通过**
     - Console `oxlint`（**0 error / 0 warning**）、`tsc -b`（**0 error**）、`vite build` 通过
     - Playwright E2E（本机 Google Chrome + `fake-acp-agent`）：**55/55 全部通过（2.4m）**
+
+### Phase 8 执行记录
+
+#### 2026-12-19 · Phase 8.1 复现基线与四入口预检
+
+- **基线固化与独立 checkout**：将 Phase 1–7 工作区全部 87 个变更/新增文件（含 `src/acp/`、`src/context/`、`migrations/0005_acp.sql`、`migrations/0006_group_config.sql`、`experiments/acp/`、`console/tests/acp-config.spec.ts` 等）固化到本地 `acp` 分支提交 `760132f`（未合并 `main`、未推送远程）。随后克隆到独立临时目录 `/tmp/rein-p81-checkout` 执行全量验证。
+- **测试命令与结果（独立 checkout）**：
+  - Console `npm ci --no-audit --no-fund && npm run lint && npm run typecheck && npm run build`：`oxlint` **0 error / 0 warning**，`tsc -b` **0 error**，`vite build` 通过。
+  - `cargo +1.89.0 check --all-targets --locked`：通过。
+  - `cargo +1.89.0 clippy --all-targets --locked -- -D warnings`：通过。
+  - `cargo +1.89.0 test --locked --lib`：**14 passed, 0 failed, 0 skipped**。
+  - `cargo +1.89.0 test --locked --test acp_client`：**2 passed, 0 failed, 0 skipped**。
+  - `cargo +1.89.0 test --locked --test cli -- --test-threads=1`：**60 passed, 0 failed, 0 skipped**。
+  - `cargo +1.89.0 test --locked --manifest-path experiments/acp/Cargo.toml`：**10 passed, 0 failed, 0 skipped**。
+  - Console `npm run test:e2e`（本机 Google Chrome + `fake-acp-agent`）：**55 passed, 0 failed, 0 skipped**（2.5m）。
+- **四入口真实预检（隔离临时工作目录，仅握手与最小单轮探针，不替代 8.7 生产验收）**：
+  - `@agentclientprotocol/codex-acp` 2.16.1：协商 **ACP v2**；`quota/status` 返回实时 `codex`（5h 0%、7d 45%）与 `credits` 池；`configOptions` 含 `model`/`reasoning_effort`/`fast-mode`/`mode`/`collaboration_mode`；v2 `state_update(idle)` 上报完整 `usage`（含 cachedRead/thought），`usage_update` 上报上下文（`used`/`size`），未上报费用；已确认双候选模型 `gpt-6.3-astra` 与 `gpt-6-luna` 均可用。
+  - `pi-acp` 0.0.36 + `pi` 1.4.0（Node 24.20.0）：协商 **ACP v1**；未声明 `quota`；`configOptions` 含 `model` 与 `thought_level`（无标准 `mode`，仅 legacy `modes` 映射思考档位）；`usage_update` 上报上下文（`used`/`size`），未上报 Turn Token 与费用；已确认双候选模型 `yicloud/DeepSeek-V4.1-Flash` 与 `yicloud/Kimi-K3` 均可用（`yicloud/GLM-5.3` 上游返回 400）。
+  - `OpenCode` 1.19.6（`opencode-ai@1.19.6 acp`）：协商 **ACP v1**；未声明 `quota`；`configOptions` 含 `model`（10 个免费模型）与 `mode`（`build`/`plan`）；v1 `PromptResponse.usage` 上报 Turn Token，`usage_update` 上报上下文与 `cost: { amount: 0, currency: "USD" }`；已确认双候选模型 `opencode/big-pickle` 与 `opencode/deepseek-v4.1-flash-free` 均可用。
+  - `Gemini CLI` 0.74.1（`gemini --acp`）：协商 **ACP v1**；未声明 `quota`；`session/new` 因缺失 `GEMINI_API_KEY` 报错受阻，留待配置认证后复验。
+- **发现的问题与环境说明**：本机用户 `~/.npm/_cacache` 存在权限受限子目录，独立 checkout 使用隔离 `npm_config_cache` 后 `npm ci` 正常完成。
+- **下一阶段**：执行 Phase 8.2（解除 Review 角色与执行模式/共享锁的绑定）。
+
+#### 2026-12-19 · Phase 8.2 / 8.3 / 8.4 Review 解耦、Skill/业务授权对齐与目录锁矩阵验证
+
+- **主要代码修改**：
+  - `src/execution/mod.rs`：新增统一规则 `directory_lock_mode(Option<Permissions>)`，仅显式 `Permissions::ReadOnly` 返回 `Shared`，其余（含 Review、Spec、Coding）均返回 `Exclusive`。
+  - `src/local.rs` 与 `src/workflow/task_runtime.rs`：移除按 `RunRole::Review` / `RunRole::Spec` 强制只读、强制 `required_mode` 与共享锁降级；Workflow 调度预检与 Runtime 实际加锁共用 `directory_lock_mode`；`configuration` 指纹在显式 `ReadOnly` 下纳入 `read_only_mode`。
+  - `src/acp/runtime.rs`：显式 `Permissions::ReadOnly` 下继续仅放行字面受限 `rein` 命令（补充 `checkpoint get|list` 并在单测断言拒绝 `todo result submit`、`cargo test` 与 shell 注入）。
+  - `src/workflow/task_runtime.rs`、`src/platform.rs`、`skills/rein-platform/SKILL.md`、`src/agents/skills.rs`、`console/src/components/AgentSettings.tsx`、`console/src/components/WorkflowSettings.tsx`：对齐 Review 角色指令、CLI `--handoff-text` 帮助、Console 提示（移除"Review 只读模式"与"验收/规划共享锁"旧文案）；`platform.rs` 对 `todo result submit` / `todo review submit` 增加显式角色纵深校验。
+  - `experiments/acp/src/bin/fake-acp-agent.rs` 与 `tests/cli.rs`：支持 `REIN_FAKE_NO_MODE` 与 Review 行为/授权测试夹具，新增 3 项集成测试（`acp_review_role_decoupled_covers_no_mode_writable_explicit_readonly_and_approval_denial`、`acp_review_business_auth_rejects_coding_submit_cross_task_and_expired_token`、`acp_directory_lock_matrix_for_writable_review_spec_readonly_cross_project_and_cancel`）。
+- **测试命令与结果**：
+  - `cargo +1.89.0 test --locked --lib`：**14 passed, 0 failed, 0 skipped**。
+  - `cargo +1.89.0 test --locked --test cli -- --test-threads=1`（含新增 3 项后合计 63 项：先跑全量 60/60，再跑新增 3/3）：**63 passed, 0 failed, 0 skipped**。
+  - `cargo +1.89.0 clippy --all-targets --locked -- -D warnings`：通过。
+  - `cargo +1.89.0 test --locked --manifest-path experiments/acp/Cargo.toml`：**10 passed, 0 failed, 0 skipped**。
+  - Console `npm run lint && npm run typecheck && npm run build`：`oxlint` **0 error / 0 warning**，`tsc -b` **0 error**，`vite build` 通过。
+- **发现的问题与修复**：验证失效令牌时确认 Rein 代理令牌环境变量为 `REIN_RUN_ACCESS` / `REIN_RUN_ACCESS_FILE`（已同时覆盖直传和租约文件两种失效路径均被服务端拒绝）。
+- **下一阶段**：执行 Phase 8.5（全局进程容量配置、自动排队、独立 Probe 限流合并，以及彻底移除 Rein 自动 Git/工作区扫描与基线比较）。
+
+#### 2026-12-19 · Phase 8.5 全局进程容量、自动排队、独立 Probe 池与移除自动 Git/目录扫描
+
+- **主要代码修改**：
+  - `src/lib.rs`：新增 `GlobalConfig` / `RuntimeConfig`，从 `<REIND_HOME>/config.toml` 加载 `[runtime].max_processes`（默认 4）与 `[runtime].max_probe_processes`（默认 2），启动时严格校验正整数（拒绝 0、负数与非法类型）。
+  - `src/execution/mod.rs`：重构 `ExecutionManager` 为统一目录锁与进程容量 FIFO 调度器（`reserve_or_queue` / `try_reserve` / `cancel_queued`），等待时不占用另一项资源，目录冲突时不阻塞无关项目并保留原排队顺序防饥饿，取消后立即释放。
+  - `src/acp/pool.rs` 与 `src/acp/client.rs`：替换硬编码 `MAX_PROCESSES`，支持 LRU 空闲保活进程回收；新增独立 `ProbePool`（受 `max_probe_processes` 限制、按 `(agent_id, cwd, config_fingerprint, auth_scope)` 合并并发探测、超时/失败时强制回收进程组）。
+  - `src/local.rs` 与 `src/workflow/{task_runtime,group_chat,coordination}.rs`：接入全局容量配置与自动排队（直接执行可见 `queued` 状态并支持排队期取消，工作流轮询维持 `fail_fast_if_busy` 与 `todo explain` 一致）；`probe_agent` 不再在异步探测期间占用 `operations` 锁，写缓存前复核配置指纹防止旧响应覆盖新配置；重启时清理中断队列避免重复执行。
+  - 删除 `src/context/workspace.rs`，更新 `src/context/checkpoint.rs`、`src/local.rs`、`skills/rein-platform/SKILL.md`：彻底移除 Rein 自动 Git 调用、目录扫描、`workspace_baseline` 与 `workspace_snapshot` 采集；Checkpoint 新增可选 `--changes` 由 Agent 主动报告变更；恢复上下文仅传递 `working_directory`、历史、Checkpoint、Handoff 与 `spec_revision_matches`。
+  - 新增单测（`global_runtime_config_defaults_custom_and_rejects_invalid_values`、`unified_scheduler_queues_fifo_skips_dir_conflict_without_starvation_and_cancels`）与集成测试（`acp_capacity_queue_orders_cancels_evicts_idle_and_probes_independently`、`acp_no_auto_git_or_workspace_scan_and_non_git_checkpoint_handoff_spec_revision`）。
+- **测试命令与结果**：
+  - `cargo +1.89.0 test --locked --lib`：**16 passed, 0 failed, 0 skipped**。
+  - `cargo +1.89.0 test --locked --test acp_client`：**2 passed, 0 failed, 0 skipped**。
+  - `cargo +1.89.0 test --locked --test cli -- --test-threads=1`：**65 passed, 0 failed, 0 skipped**。
+  - `cargo +1.89.0 test --locked --manifest-path experiments/acp/Cargo.toml`：**10 passed, 0 failed, 0 skipped**。
+  - `cargo +1.89.0 clippy --all-targets --locked -- -D warnings`：通过。
+- **下一阶段**：执行 Phase 8.5.1（先统一设计 8.5.1 + 8.5.2 的 SQLite 迁移，再按 ACP v2 生命周期重构 Runtime 并同时支持官方 SDK 双版本 v2/v1 协商）。
+
+#### 2026-12-19 · Phase 8.5.1 ACP v2 生命周期 Runtime 与官方 SDK 双版本协商
+
+- **主要代码修改**：
+  - `Cargo.toml` 与 `experiments/acp/Cargo.toml`：在锁定官方 SDK `agent-client-protocol = "=5.9.0"` 上启用 `unstable_protocol_v2`、`unstable_quota`、`unstable_end_turn_token_usage` 并同步离线 `Cargo.lock`。
+  - `migrations/0007_v2_inbox.sql` 与 `src/store.rs`：一次性设计并落地 8.5.1 + 8.5.2 统一 SQLite 迁移，新增 `acp_session_state`、`acp_inbox_messages`（含 `(session_id, seq)` 与 `(session_id, idempotency_key)` 唯一约束）与 `acp_message_deliveries`（含 `(message_id, attempt_id)` 唯一约束），扩展 `acp_turns`（`session_id`/`protocol_version`/`origin`/`stop_reason`/`started_at`/`finished_at`）与 `acp_attempts`（`protocol_version`/`stop_reason`）。
+  - `src/acp/protocol.rs`、`src/acp/client.rs`、`src/acp/pool.rs`、`src/acp/process.rs`、`src/acp/runtime.rs`：使用官方 SDK `Client.protocol_connector().with_v2(...).with_v1(...)` 实现双版本协商；对齐 v1 初始化能力 `session.configOptions.boolean` 使无损降级至 v1 优先复用原连接（`spawn_count == 1`）；新增 `ManagedSlot` / `ManagedTransport` 在 SDK 二次调用传输工厂时先强杀回收旧进程组再启动替代进程（`spawn_count == 2`）；实现 v2 `run_turn_v2`（支持 `PromptResponse.message_id` 与 `StateUpdate(Idle)` 乱序到达、运行中非阻塞并发 `Steer` RPC、独立后台状态机 `Unreported`/`Empty`/`Active`/`Anomalous`、后台超时与显式停止进程组清理、`ReplayComplete` 回放门控与 `BackgroundSessionEvent` 自主轮次观测）。
+  - `src/local.rs`、`src/web.rs`、`src/execution/{events,mod}.rs`：持久化 `acp_session_state` 与自主轮次（`origin='autonomous'`、空 `prompt`、不虚构用户消息），新增 `GET /api/sessions/{id}/state` 并在 `session_config` 中返回 `session_state` 保持 CLI/API/Console 一致。
+  - `experiments/acp/src/v2_agent.rs`、`experiments/acp/src/bin/fake-acp-agent.rs`、`tests/acp_client.rs`、`tests/cli.rs`：为 Fake ACP Agent 补充完整 `Agent.v2()` 模式与故障/后台/乱序/Steer/回放/自主轮次/无收据夹具，新增 3 项契约测试与 1 项生产 `reind` 集成测试。
+- **测试命令与结果**：
+  - `cargo +1.89.0 clippy --all-targets --locked -- -D warnings`：通过（0 warning）。
+  - `cargo +1.89.0 test --locked --manifest-path experiments/acp/Cargo.toml`：**10 passed, 0 failed, 0 skipped**。
+  - `cargo +1.89.0 test --locked --lib`：**17 passed, 0 failed, 0 skipped**。
+  - `cargo +1.89.0 test --locked --test acp_client`：**5 passed, 0 failed, 0 skipped**。
+  - `cargo +1.89.0 test --locked --test cli -- --test-threads=1`：**66 passed, 0 failed, 0 skipped**。
+- **发现的问题与修复**：
+  - 初测发现 SDK `ClientProtocolConnector` 降级至 v1 时 `spawn_count == 2`，排查 SDK `normalize_v2_initialize_params_for_v1` 确认其自动附带 `session.configOptions.boolean`，在 `Launch::v1_initialize_request` 对齐该能力后实现 `spawn_count == 1` 原连接复用。
+  - 修复 `open_session_v2` 中 `ReplayComplete` 早于 `shared.turn` 注册导致未发出 `ReplayBoundary { replaying: false }` 的竞态。
+- **下一阶段**：执行 Phase 8.5.2（统一 Session Inbox，分离 Queue / Steer / Notify / Stop 与 TaskRun SQLite 串行结算，迁移 Console 队列并做真机 v2/v1 验证）。
+
+#### 2026-12-19 · Phase 8.5.2 统一 Session Inbox、Queue/Steer/Stop 分离与 TaskRun 结算
+
+- **主要代码修改**：
+  - `src/acp/inbox.rs` 与 `src/acp/mod.rs`：实现基于 `acp_inbox_messages` / `acp_message_deliveries` / `acp_session_state` 的统一 Session Inbox（`Queue` / `Steer` / `Notify`、幂等键去重、编辑保留 `config_snapshot`、撤回、重启时 `delivering`/`sending` 自动标为 `uncertain` 并暂停自动投递、人工确认/放弃解锁）以及严格按 Roadmap 五条规则执行的串行 SQLite `evaluate_task_settlement` 引擎。
+  - `src/local.rs`、`src/workflow/task_runtime.rs`、`src/web.rs`、`src/platform.rs`、`src/http_cli.rs`：新增 `/api/sessions/{id}/inbox`（GET/POST/PATCH/DELETE/read/resolve/resume）与 `/api/sessions/{id}/stop` 接口及 `rein session inbox` / `rein session stop` / `rein session state` CLI；严格限制 `Steer` 仅允许在已验证的活跃 ACP v2 连接执行且拒绝冲突配置、绝不发送 `session/cancel` 或静默转为 Queue；显式 `Stop` 暂停自动投递并保留未发队列；`Workflow::send_session_inbox` 串行校验 TaskRun 状态/Attempt 身份与 Agent 间通信发送方及需求作用域授权。
+  - `console/src/services/localService.ts`、`console/src/components/sessionInbox.ts`、`console/src/components/SessionInboxPanel.tsx`、`console/src/components/AgentChat.tsx`、`console/src/components/TaskRun.tsx`：将私聊与 TaskRun 的 Queue 迁入后端 Inbox，支持刷新恢复、CLI 同步、在线编辑/撤回、`uncertain` 确认、Stop 暂停与「恢复投递」按钮；v1 禁用 Steer 并提示改用 Queue，v2 运行中启用 Steer。
+  - 新增单测（`acp::inbox::tests`）、2 项生产 CLI/API 集成测试（`acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth`、`acp_taskrun_inbox_settlement_matrix_receipt_queue_notify_stop_and_no_cross_attempt`）与 Playwright E2E（`console/tests/inbox-v2.spec.ts`），同步更新 `local-console.spec.ts` / `task-session.spec.ts` 中旧的 Stop 自动发送与 v1 Steer 断言。
+- **测试命令与结果**：
+  - `cargo +1.89.0 clippy --all-targets --locked -- -D warnings`：通过（0 warning）。
+  - `cargo +1.89.0 test --locked --lib`：**18 passed, 0 failed, 0 skipped**。
+  - `cargo +1.89.0 test --locked --test acp_client`：**5 passed, 0 failed, 0 skipped**。
+  - `cargo +1.89.0 test --locked --test cli acp_inbox_queue_steer_notify` & `acp_taskrun_inbox_settlement`：**2 passed, 0 failed, 0 skipped**。
+  - Console `npm run lint && npm run typecheck && npm run build`：`oxlint` **0 error / 0 warning**，`tsc -b` **0 error**，`vite build` 通过。
+  - Playwright E2E（`inbox-v2.spec.ts` + `task-session.spec.ts` + `local-console.spec.ts`）：**22 passed, 0 failed, 0 skipped**（协议日志确认 v2 Steer 零 `session/cancel`）。
+- **四入口真实 Agent 生产 `reind` 验证（隔离临时 `REIND_HOME` + 临时目录）**：
+  - `codex-real`（`@agentclientprotocol/codex-acp` 2.16.1）：协商 **v2**；运行中实时 `Steer` 成功返回 `state=accepted` 与独立协议 `protocol_message_id`（与 Rein 消息 UUID 分离），Run 正常 `completed`（`stop_reason=end_turn`）。
+  - `pi-real`（`pi-acp` 0.0.36 + Node 24.20.0）：协商 **v1**；`Steer` 被拒绝并提示改用 Queue，`Notify` 持久为 `unread` 且不唤醒，`Queue` 正常投递完成，`Stop` 设置 `auto_dispatch_paused=true`。
+  - `opencode-real`（`opencode-ai` 1.19.6）：协商 **v1**，生产 Run 正常 `completed`。
+  - `gemini-real`（`@google/gemini-cli` 0.74.1）：因缺少 `GEMINI_API_KEY` 认证在探测阶段报错受阻，留待外部配置后复验。
+- **下一阶段**：执行 Phase 8.6（移除全部 legacy `modes`/`session/set_mode` 回退、实现未探测新 Agent 打开私聊自动加载能力、重构输入框工具栏与「更多」搜索/分组/恢复默认及配置联动校验）。
+
+#### 2026-12-19 · Phase 8.6 统一 ACP 动态配置与 Console 展示（自动化与 UI 收口）
+
+- **主要代码修改**：
+  - `src/acp/client.rs`：彻底删除 `legacy_mode`、`legacy_mode_option` 与 `SetSessionModeRequest` 回退路径；探测、新建与恢复均以官方 SDK `configOptions` 为唯一配置来源。
+  - `src/acp/config.rs`：强化 `ConfigOverrides::validate_available`，对每个 Select 选项校验请求值是否仍在最新可选集合内，确保联动选项失效时立即拒绝或暂停排队投递，绝不静默替换。
+  - `console/src/components/ComposerConfig.tsx`：打开私聊或会话选项缺失/缓存过期时自动触发探测（显示「正在加载配置能力…」占位、失败显示原因与「重试」按钮、刷新不覆盖用户草稿、切换 Agent 立即清理上一 Agent 选项）；工具栏直接展示 `model`/`thought_level` 及按 Agent 名称动态展示/隐藏的 `mode`；其余选项收进「更多配置」Popover（含搜索、描述、`<optgroup>` 分组与「恢复默认」）；联动失效时显式告警。
+  - `experiments/acp/src/bin/fake-acp-agent.rs`、`tests/cli.rs`、`console/tests/acp-config.spec.ts`：新增 `REIN_FAKE_LEGACY_MODES_ONLY`、`REIN_FAKE_NO_CONFIG_OPTIONS`、`REIN_FAKE_SILENT_SWAP`、`REIN_FAKE_EXTRA_OPTIONS` 夹具及 Rust/Playwright 自动化测试。
+- **测试命令与结果**：
+  - Console `npm run lint && npm run typecheck && npm run build`：`oxlint` **0 error / 0 warning**，`tsc -b` **0 error**，`vite build` 通过。
+  - `cargo +1.89.0 clippy --all-targets --locked -- -D warnings`：通过（0 warning）。
+  - `cargo +1.89.0 test --locked --test cli acp_config_removes_legacy_modes`：**1 passed, 0 failed, 0 skipped**。
+  - Playwright `tests/acp-config.spec.ts`：**2 passed, 0 failed, 0 skipped**（覆盖未探测新 Agent 自动加载、失败重试、更多搜索/分组、无 `mode` 隐藏、仅 legacy `modes` 隐藏且默认可执行、Agent 切换隔离与 390px 窄屏）。
+- **待在 8.7 完成的项**：ACP v1/v2 生产 Runtime 同会话真实模型 A → B 动态切换留待 8.7 统一执行并留存脱敏证据后勾选。
+- **下一阶段**：执行 Phase 8.6.1（账户额度 Quota、会话上下文与费用、轮次 Token 用量去重与归属，以及 Console/CLI 展示）。
+
+#### 2026-12-19 · Phase 8.6.1 账户额度、用量与费用
+
+- **SDK 5.9.0 能力核对与字段缺口**：
+  - `unstable_quota`：`quota/status` 返回 `QuotaSnapshot { pools: Vec<QuotaPool>, updated_at }`（含 `pool_id`/`label`/`state`/`meters`：`meter_id`/`label`/`window`/`used_percent`/`used`/`limit`/`remaining`/`unit`/`resets_at`）；同时支持 `quota/updated` 推送通知；按 `auth_scope` 隔离缓存与整份快照替换，缺口：仅 Codex 2.16.1 宣告支持，Pi/OpenCode/Gemini 均未声明，且无跨 Provider 统一重置文案（收到 `-32003` 时保留原始 `quota_reset_hint`）。
+  - `unstable_end_turn_token_usage`（v1）与 `unstable_protocol_v2`（v2）：v1 通过 `PromptResponse.usage` 上报单轮 Token，v2 通过 `StateUpdate(Idle).usage` 上报单轮 Token；`Usage::new(total_tokens, input_tokens, output_tokens)` 附带可选 `thought_tokens`/`cached_read_tokens`/`cached_write_tokens`；会话上下文与累计费用通过 `SessionUpdate::UsageUpdate { used, size, cost }` 上报，不将上下文占用计入轮次累计 Token；v2 `StopReason::Error` 无对应 v1 变体，Runtime 改按 `stop_reason_label.starts_with("error")` 显式判定 `RunState::Failed` 并保留错误文本。
+- **主要代码修改**：
+  - `migrations/0008_quota_usage.sql` 与 `src/store.rs`：新增 `acp_agent_quota`、`acp_session_context`、`acp_turn_usage` 三张持久化表。
+  - `src/acp/usage.rs`、`src/acp/{client,pool,runtime}.rs`、`src/execution/{events,mod}.rs`：实现整份快照替换与 `auth_scope` 变更标 `stale`、同币种单调累计费用差额（不外推、跨币种分列、重置后仅计增量）、按 `turn_id` 幂等归属去重（防回放/重连/分叉重复统计、`incomplete` 标记部分缺失）、`-32003` 额度耗尽状态与普通执行解耦。
+  - `src/local.rs`、`src/web.rs`、`src/platform.rs`、`src/http_cli.rs`：新增 `/api/agents/{name}/quota`（GET + `/refresh`）、`/api/sessions/{id}/usage`、`/api/tasks/{id}/usage` 与 `rein agent quota`、`rein session usage`、`rein todo usage` CLI。
+  - `console/src/components/UsageIndicator.tsx`、`AgentSettings.tsx`、`AgentChat.tsx`、`TaskRun.tsx`、`localService.ts`：新增账户额度面板与刷新按钮、输入框上下文占用按钮与可展开弹窗（会话累计 Token、部分统计告警、会话费用、逐轮执行明细、任务汇总），支持事件与状态变化实时刷新。
+  - `experiments/acp/src/{v2_agent.rs,bin/fake-acp-agent.rs}`、`tests/cli.rs`、`console/tests/quota-usage.spec.ts`：新增多池/空快照/零值/刷新失败/无能力/额度耗尽、USD/EUR/重置/缺轮次用量夹具与端到端测试。
+- **测试命令与结果**：
+  - `cargo +1.89.0 clippy --all-targets --locked -- -D warnings`：通过（0 warning）。
+  - `cargo +1.89.0 test --locked --lib acp::usage`：**1 passed, 0 failed, 0 skipped**。
+  - `cargo +1.89.0 test --locked --test cli acp_quota_context_turn_usage`：**1 passed, 0 failed, 0 skipped**。
+  - Console `npm run lint && npm run typecheck && npm run build`：`oxlint` **0 error / 0 warning**，`tsc -b` **0 error**，`vite build` 通过。
+  - Playwright `tests/quota-usage.spec.ts`：**1 passed, 0 failed, 0 skipped**（覆盖额度刷新、多池展示、上下文占用、累计 Token、费用、执行明细、390px 窄屏与不支持/未知降级）。
+- **发现的问题与修复**：
+  - 发现 `AgentChat.tsx` / `TaskRun.tsx` 中 `<SessionUsageBadge>` 传入 `tick={visible.length}` 在首轮 Run 由 `RUNNING` 转为 `COMPLETED` 时未变化导致未重拉用量，改为基于运行状态与事件数的组合 key 后即时刷新。
+- **下一阶段**：执行 Phase 8.7（通过生产 `reind` 复核四入口能力矩阵、无只读模式 Agent 承担 Review 的完整双 Agent 闭环，以及 ACP v1 与 v2 同会话真实模型 A → B 动态切换验收）。
+
+#### 2026-12-19 · Phase 8.7 生产验收与交接复核
+
+以下真实运行由 Gemini 执行，Codex 复核脚本、输出和源码。原始交接位于本机 `~/.gemini/antigravity/brain/1ef6fea0-c068-48c7-a70d-989bbe7eb9e4/`。参考 `handoff-phase8.md`、`scratch/phase87_ab.py`、`.system_generated/steps/1193/output.txt` 和 `.system_generated/tasks/task-1223.log`。后续验收应在仓库保存脱敏证据，避免依赖本机目录。
+
+- **8.7-A** 见能力矩阵。三个入口完成生产执行，Gemini CLI 缺少 `GEMINI_API_KEY`，四入口完整验收待复验。
+- **8.7-B** 两版均由 CLI 在同一会话切换，首两轮共用进程。下表按执行顺序列出 Run ID 前缀。请求与生效模型一致，第二轮及重启 reind 后第三轮均复述首轮标记，历史归属为 A/B/B。原脚本使用固定标记，后续每次复跑生成新标记。
+
+| Agent / 协议 | Session | Run 前缀（A / B / 恢复） | 请求与实际模型、配置联动 |
+| --- | --- | --- | --- |
+| Pi ACP 0.0.36 / v1 | `4870e8cf-d642-4430-85bf-f2b4c22522f7` | `local-6ddf218a` / `local-1e786974` / `local-04f6bc7e` | `yicloud/DeepSeek-V4.1-Flash` → `yicloud/Kimi-K3`，high → medium，无 mode |
+| Codex ACP 2.16.1 / v2 | `a0a2479a-bf83-4c38-88c2-0536cb7428fe` | `local-68ef436f` / `local-42bdf5db` / `local-855ea745` | `gpt-6.3-astra` → `gpt-6-luna`，思考选项 7 → 5，保持 low 与 agent-full-access，三轮均 idle / end_turn |
+
+- **8.7-C 未通过** 流程到达第二轮 `ready_complete`，测试输出 `CALC_OK`。脚本从项目目录检查交接文件而失败，未执行最终确认。原临时目录已清理，无法追溯文件实况。依据 `src/workflow/mod.rs` 的 `task_dir` 及 `spec_runtime.rs` 的逐条件调度规则，路径错误已定位，三个 Review 尚需按轮次和条件核实。
+- **Codex 专项复跑** 额度聚合由任一池耗尽改为全部池耗尽后，以下命令各通过 1 项，均无失败。仅代表筛选测试结果，未覆盖完整多池组合及全量回归。
+
+```bash
+cargo +1.89.0 test --locked --lib acp::usage
+cargo +1.89.0 test --locked --test cli acp_quota_context_turn_usage
+cargo +1.89.0 test --locked --test cli workflow_roles_sequence_handoffs_and_responsible_task_repair
+```
