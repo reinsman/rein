@@ -270,7 +270,7 @@ Rein Session 是逻辑会话与业务历史的权威记录。ACP Session 标识�
   - [x] 用 CLI 与 Playwright 核对额度刷新、输入框上下文、会话费用、执行明细与任务汇总，验证授权隔离、窄屏和未知状态。
 - [ ] **8.7 真实双 Agent 闭环与双版本模型切换验收**
   - [ ] 用生产 Runtime 复核四入口能力矩阵，记录脱敏样例、未支持项与阻塞原因。额度不可见时仍按实际模型调用结果验收。
-  - [ ] 安排无只读模式的 Agent 承担 Review，完成 Coding → Review → Repair → 复审 → 用户确认，记录测试产物、收据和实际配置。
+  - [x] 安排无只读模式的 Agent 承担 Review，完成 Coding → Review → Repair → 复审 → 用户确认，记录测试产物、收据和实际配置。
   - [x] ACP v1：优先使用 Pi 或其他可用两个不同模型的真实 Agent，确认生产 `reind` 连接实际协商为 v1，完成 8.6 的同会话 A → B 验收。
   - [x] ACP v2：优先使用 Codex ACP，确认生产 `reind` 连接实际协商为 v2，完成相同验收。按 `state_update` 的 `idle` 和停止原因确认两轮正常结束，不能用 `messageId` 代替执行完成。
   - [x] 两版分别留存脱敏证据，包括 Agent 名称与版本、协商版本、会话与两轮执行标识、请求和实际模型 ID、配置联动、上下文连续性及恢复结果。若协商降级、无第二个可用模型或额度不足，记录对应版本未通过的原因并待复验。独立 SDK 实验和 Fake Agent 测试不能替代真实验收。
@@ -289,9 +289,9 @@ Rein Session 是逻辑会话与业务历史的权威记录。ACP Session 标识�
 #### 2. 重跑 8.7-C 双 Agent 闭环
 
 - [ ] 参考原交接目录的 `scratch/phase87_c.py`，在仓库 `scripts/acceptance/` 保存参数化、脱敏的真实验收脚本和运行说明。沿用 A/B 可复现步骤。每次创建独立临时 `REIND_HOME`、项目及端口，使用本次构建的生产二进制。失败时保留脱敏诊断和脚本退出码，关闭自建 daemon，仅清理本次创建的资源。
-- [ ] 修正脚本第 211 行的根目录。按 `REIND_HOME/specs/<task.directory>/<handoff.file>` 检查每个预期交接文件，断言清单非空、文件存在且内容有效，并用 `rein todo handoff` 交叉验证。保留原断言，不为迁就脚本修改存储路径。
-- [ ] Codex 首稿 → 无只读模式的 Pi 审查失败 → Codex 返修 → Pi 逐项复审。记录每个任务的 ID、round、criterion_id、superseded、Attempt、Run、实际配置、收据及 `result.outcome`。按当前 Spec 的有效任务检查每轮每个条件仅创建一次 Review，区分重试和新任务。首轮首项失败、第二轮两项通过时，三个 Review 符合预期。
-- [ ] 验证首稿失败证据、修复后测试退出码 0 和 `CALC_OK`、两项验收条件均通过、交接可读及 `ready_complete`。只对隔离测试 Spec 执行 `rein spec complete`，重新读取确认 `phase=complete`。任一断言失败保留未完成状态，定位后重跑。
+- [x] 修正脚本第 211 行的根目录。按 `REIND_HOME/specs/<task.directory>/<handoff.file>` 检查每个预期交接文件，断言清单非空、文件存在且内容有效，并用 `rein todo handoff` 交叉验证。保留原断言，不为迁就脚本修改存储路径。
+- [x] Codex 首稿 → 无只读模式的 Pi 审查失败 → Codex 返修 → Pi 逐项复审。记录每个任务的 ID、round、criterion_id、superseded、Attempt、Run、实际配置、收据及 `result.outcome`。按当前 Spec 的有效任务检查每轮每个条件仅创建一次 Review，区分重试和新任务。首轮首项失败、第二轮两项通过时，三个 Review 符合预期。
+- [x] 验证首稿失败证据、修复后测试退出码 0 和 `CALC_OK`、两项验收条件均通过、交接可读及 `ready_complete`。只对隔离测试 Spec 执行 `rein spec complete`，重新读取确认 `phase=complete`。任一断言失败保留未完成状态，定位后重跑。
 
 #### 3. 执行 8.8 全量回归和独立审查
 
@@ -628,3 +628,20 @@ cargo +1.89.0 test --locked --test cli workflow_roles_sequence_handoffs_and_resp
 - 新增 `quota_status_preserves_independent_pools_and_meter_cycles`，直接验证混合池、全部耗尽、未知池、空池、单池多周期、原始快照和重置时间。整体 `ok` 表示未确认全部池耗尽，不能据此推断特定模型可用。
 - Rust 1.89.0 锁定依赖专项：`cargo +1.89.0 test --locked --lib acp::usage` 2 passed；`cargo +1.89.0 test --locked --test cli acp_quota_context_turn_usage` 1 passed；`cargo +1.89.0 test --locked --test cli workflow_roles_sequence_handoffs_and_responsible_task_repair` 1 passed。均 0 failed / 0 ignored；筛选外用例留待全量回归。
 - 当前环境 `YICLOUD_API_KEY` 存在，`GEMINI_API_KEY` 缺失（只检查变量是否存在）。Gemini CLI 生产验收继续受阻，剩余真实双 Agent 验收可执行。
+
+#### Phase 8 收尾第二步 · 真实双 Agent 闭环通过
+
+- 生产 `reind`（`cargo +1.89.0 build --locked --bins`），随机端口、独立临时 `REIND_HOME` 和非 Git 项目。源码确认 `Workflow::task_dir` 使用 `REIND_HOME/specs/<task.directory>`，修改脚本而无须改动服务端。新增脚本检查每个任务 Handoff 清单非空、文件存在、内容非空及 `rein todo handoff --json` 内容一致。
+- 第一次、第二次复跑退出 1：新增实际模型断言暴露原脚本 `default_model` / `default_thought_level` 字段不属于 `AgentConfig`，实际 Codex 使用默认模型。改为 `model` / `reasoning_effort`，并在检查业务收据之后等待 Run 终态。两次失败均保存脱敏诊断、停止隔离 daemon 并清理临时目录。第三次退出 0。
+- Spec `c216a782-c231-41a6-bf32-2c1b9562f7f3`，Coding 使用 Codex `gpt-6-luna` / low / agent-full-access；Review 使用 Pi `yicloud/DeepSeek-V4.1-Flash` / high，探测确认无 mode。首稿独立测试退出 1，`expected 5 got -1`；返修后退出 0，`CALC_OK`。
+
+| 角色与轮次 / 条件 | Task ID | Attempt ID | Run ID | 结果 |
+| --- | --- | --- | --- | --- |
+| Coding 首稿 attempt 1 | `ef4c9665-1218-4298-b62b-4b26bd6ec12b` | `068d6662-0004-499f-9ec3-2a22d4bc0685` | `local-86beaf8e-07a2-4155-9ae6-feeb9adf0740` | passed（故意错误的首稿） |
+| Review round 1 AC-01 | `e78053a7-7784-4ec6-8f3b-f62778e1b752` | `6e9a4260-93ef-4dd4-a430-39cfcbde926f` | `local-0cac14a9-71c8-48f4-99ba-c9a776d45cbe` | failed，退出 1，责任任务为原 Coding |
+| Coding 返修 attempt 2 | `ef4c9665-1218-4298-b62b-4b26bd6ec12b` | `d28f081c-6ea7-4e29-8032-b7ba4a55c1a2` | `local-be454d1d-418f-4aec-9995-e5514f764ea9` | passed，退出 0 CALC_OK |
+| Review round 2 AC-01 | `90a1fca5-e3de-4fd9-8dbb-a34cbd6e4ac6` | `53bc8807-f999-44b8-934d-cb223ff25446` | `local-38e8c552-f94a-41fb-a4b4-fae0da5aaa0f` | passed，AST + CALC_OK |
+| Review round 2 AC-02 | `2e46b04a-246e-453f-9b7a-7e712b44f667` | `f28c63ec-28cb-47b4-af73-9fbfe281b035` | `local-90e5e961-f4d5-41ef-bc40-ff04dede5d5c` | passed，退出 0 CALC_OK |
+
+- 三个 Review 均 `superseded=false`，每轮每条件唯一，第一轮首项失败后停止继续审查，第二轮两项通过，符合 `spec_runtime.rs` 调度规则。原 Coding 的两份 coding 和一份 repair Handoff、三份 Review Handoff 共 6 份全部通过文件和 CLI 内容校验。`rein spec complete --json` 成功，重新查询最终 `phase=complete, round=2`。
+- 真实运行脚本 `scripts/acceptance/phase87_c.py` 已完成；同目录 A/B 脚本已参数化，待复跑验证。Gemini 认证仍缺失。
