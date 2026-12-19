@@ -1151,7 +1151,11 @@ test('main Agent uses bundled rein-spec and supports all three roles', async ({
     fullPage: true,
     animations: 'disabled',
   })
-  await page.keyboard.press('Escape')
+  const closeSettings = page.getByRole('button', { name: '关闭配置', exact: true })
+  await closeSettings.focus()
+  await expect(closeSettings).toBeFocused()
+  await closeSettings.press('Escape')
+  await expect(page.getByRole('dialog', { name: /配置 关闭配置/ })).toHaveCount(0)
   const roster = page
     .locator('.agent-roster-row')
     .filter({ has: page.getByRole('button', { name: '与pi对话', exact: true }) })
