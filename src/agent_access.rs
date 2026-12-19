@@ -35,12 +35,12 @@ pub(crate) struct AgentContext {
     #[serde(skip)]
     pub memory_enabled: bool,
     #[serde(skip)]
-    pub native_permissions: crate::agents::Permissions,
+    pub permission_policy: crate::agents::Permissions,
 }
 
 impl AgentContext {
     pub fn allowed_actions(&self) -> Vec<&'static str> {
-        let mut actions = vec!["context"];
+        let mut actions = vec!["context", "checkpoint.save", "checkpoint.read"];
         if self.memory_enabled {
             actions.extend([
                 "memory.search",
@@ -593,10 +593,9 @@ pub(crate) async fn workflow_command(
             let mut detail = spec_detail(workflow, &spec);
             if agent.is_none_or(|agent| {
                 matches!(agent.role, RunRole::System | RunRole::GroupCoordinator)
-            }) {
-                if let Some(coordination) = workflow.spec_coordination(&id).await? {
-                    detail["coordination"] = coordination;
-                }
+            }) && let Some(coordination) = workflow.spec_coordination(&id).await?
+            {
+                detail["coordination"] = coordination;
             }
             json!({"spec":detail})
         }
@@ -662,6 +661,18 @@ pub(crate) async fn workflow_command(
                 .await?
                 .pop()
                 .context("missing task status")?
+        }
+        Request::TaskConfigure {
+            id,
+            agent: preferred,
+            config,
+        } => {
+            ensure!(
+                agent.is_none(),
+                "only the user can configure task execution"
+            );
+            workflow.configure_task(&id, preferred, config).await?;
+            json!({"task":visible_task(workflow, None, &id).await?})
         }
         Request::TaskAction { id, action } => {
             visible_task(workflow, agent, &id).await?;

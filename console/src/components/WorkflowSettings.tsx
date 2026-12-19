@@ -23,7 +23,6 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
       setConnectionError(data.workflowError ?? data.agentError ?? '')
     })
   }, [])
-  const mainAgent = agents.find((agent) => agent.id === value?.main_agent)
   const skillStatus = skillCheck?.agent === value?.main_agent ? skillCheck?.status : undefined
   const checking = Boolean(value?.main_agent && skillCheck?.agent !== value.main_agent)
   useEffect(() => {
@@ -37,7 +36,6 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
         setSkillCheck({ agent, status })
         setConfirmInstall(
           !status.error &&
-            mainAgent?.skill_source === 'native' &&
             !status.rein_spec_installed &&
             !status.entries.some((skill) => skill.name === 'rein-spec' && skill.enabled),
         )
@@ -51,7 +49,7 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
     return () => {
       active = false
     }
-  }, [value?.main_agent, mainAgent?.skill_source])
+  }, [value?.main_agent])
   async function install() {
     if (!value?.main_agent) return
     setInstalling(true)
@@ -103,9 +101,7 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
               }}
             >
               <option value="">未配置</option>
-              {agents
-                .filter((agent) => !agent.retired_remote)
-                .map((agent) => (
+              {agents.map((agent) => (
                   <option key={agent.id} value={agent.id}>
                     {agent.name}
                     {agent.disabled ? '（已下线）' : ''}
@@ -125,7 +121,7 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
               <Alert
                 severity="warning"
                 action={
-                  mainAgent?.skill_source === 'native' && !skillStatus.rein_spec_installed ? (
+                  !skillStatus.rein_spec_installed ? (
                     <Button onClick={() => setConfirmInstall(true)}>安装 rein-spec</Button>
                   ) : undefined
                 }
@@ -251,7 +247,7 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
         fullWidth
       >
         <DialogTitle id="install-rein-spec-title">
-          为 {mainAgent?.name} 安装 rein-spec？
+          为 {value?.main_agent} 安装 rein-spec？
         </DialogTitle>
         <DialogContent>
           <p>rein-spec 帮助主 Agent 编写需求、设计和任务计划，并等待你逐阶段确认。</p>

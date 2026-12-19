@@ -1,0 +1,12 @@
+[package]
+name = "rein-acp-prototype"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+anyhow = "1"
+agent-client-protocol = { version = "=5.9.0", features = ["process", "stdio", "unstable_session_options"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+serde_json = "1"

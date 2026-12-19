@@ -1,11 +1,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use rein::platform::*;
-use rein::{
-    Request, Response,
-    agents::{AgentConfig, AgentType},
-    daemon_pid, runtime_dir, send_request,
-};
+use rein::{Request, Response, agents::AgentConfig, daemon_pid, runtime_dir, send_request};
 use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
@@ -54,6 +50,8 @@ enum Commands {
     /// Inspect and control individual runs
     #[command(subcommand)]
     Run(RunOps),
+    #[command(subcommand)]
+    Session(SessionOps),
     /// Manage named local agents
     Agent {
         #[command(subcommand)]
@@ -70,7 +68,10 @@ enum Commands {
         command: MemoryCommand,
     },
     /// Show the active Rein execution and its permitted actions
-    Context,
+    Context {
+        #[command(subcommand)]
+        command: Option<ContextCommand>,
+    },
     /// Manage Rein projects
     Project {
         #[command(subcommand)]
@@ -239,6 +240,20 @@ enum TodoCommand {
         #[arg(long)]
         description: String,
     },
+    /// Select an ACP Agent and execution settings for a pending task
+    Configure {
+        id: String,
+        #[arg(long, required_unless_present = "reset", conflicts_with = "reset")]
+        agent: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        thought_level: Option<String>,
+        #[arg(long)]
+        mode: Option<String>,
+        #[arg(long)]
+        reset: bool,
+    },
     /// Request manual pickup
     Start { id: String },
     /// Pause pickup and cancel active execution
@@ -298,6 +313,12 @@ enum AgentRoleCommand {
     },
 }
 #[derive(Subcommand)]
+enum ContextCommand {
+    #[command(subcommand)]
+    Checkpoint(CheckpointOps),
+}
+
+#[derive(Subcommand)]
 enum MemoryCommand {
     #[command(flatten)]
     Operations(MemoryOps),
@@ -333,22 +354,23 @@ enum AgentCommand {
 }
 #[derive(Args)]
 struct AddAgent {
-    #[arg(value_enum)]
-    provider: AgentType,
     name: String,
-    /// Standalone working directory (defaults to the Agent type directory)
+    #[arg(long, default_value = "")]
+    provider: String,
+    #[arg(long)]
+    command: PathBuf,
+    #[arg(long = "arg", allow_hyphen_values = true)]
+    args: Vec<String>,
     #[arg(long, visible_alias = "workspace")]
     directory: Option<PathBuf>,
     #[arg(long)]
-    executable: Option<PathBuf>,
-    /// Import from this native directory or file when the shared type config is first created
-    #[arg(long)]
-    native_config: Option<PathBuf>,
-    #[arg(long)]
     model: Option<String>,
-    /// Run Bash environment setup before starting the native agent
     #[arg(long)]
-    prepare: Option<String>,
+    thought_level: Option<String>,
+    #[arg(long)]
+    mode: Option<String>,
+    #[arg(long = "env-passthrough")]
+    env_passthrough: Vec<String>,
 }
 #[derive(Subcommand)]
 enum DaemonCommand {
@@ -565,11 +587,15 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
         Commands::Audit(op) => platform(Operation::Audit(op)),
         Commands::Chat(op) => platform(Operation::Chat(op)),
         Commands::Run(op) => platform(Operation::Run(op)),
+        Commands::Session(op) => platform(Operation::Session(op)),
         Commands::Doctor { target } => platform(Operation::Doctor(target)),
         Commands::Memory {
             command: MemoryCommand::Operations(op),
         } => platform(Operation::Memory(op)),
-        Commands::Context => Request::Context,
+        Commands::Context { command: None } => Request::Context,
+        Commands::Context {
+            command: Some(ContextCommand::Checkpoint(op)),
+        } => platform(Operation::Checkpoint(op)),
         Commands::Project { command } => match command {
             ProjectCommand::Create {
                 name,
@@ -673,6 +699,27 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                 id,
                 action: rein::TodoAction::Update { description },
             },
+            TodoCommand::Configure {
+                id,
+                agent,
+                model,
+                thought_level,
+                mode,
+                reset,
+            } => Request::TaskConfigure {
+                id,
+                agent,
+                config: if reset {
+                    Default::default()
+                } else {
+                    rein::acp::config::ConfigOverrides {
+                        model,
+                        thought_level,
+                        mode,
+                        ..Default::default()
+                    }
+                },
+            },
             TodoCommand::Start { id } => Request::TaskAction {
                 id,
                 action: rein::TodoAction::Start,
@@ -689,8 +736,16 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                 if let TodoOps::Result(Submission::Submit(report))
                 | TodoOps::Review(Submission::Submit(report)) = &mut op
                 {
-                    report.handoff =
-                        std::fs::read_to_string(&report.handoff).context("read handoff")?;
+                    report.handoff = if let Some(text) = report.handoff_text.take() {
+                        text
+                    } else if report.handoff == "-" {
+                        let mut text = String::new();
+                        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                            .context("read handoff stdin")?;
+                        text
+                    } else {
+                        std::fs::read_to_string(&report.handoff).context("read handoff")?
+                    };
                 }
                 platform(Operation::Todo(op))
             }
@@ -803,43 +858,36 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
             },
             AgentCommand::Rm { name } => Request::RemoveAgent { name },
             AgentCommand::Add(options) => {
-                let executable = options
-                    .executable
-                    .map(|p| {
-                        if p.components().count() > 1 {
-                            std::fs::canonicalize(p)
-                        } else {
-                            Ok(p)
-                        }
-                    })
-                    .transpose()
-                    .context("resolve executable")?;
+                let command = if options.command.components().count() > 1 {
+                    std::fs::canonicalize(options.command)?
+                } else {
+                    options.command
+                };
                 Request::AddAgent {
                     config: AgentConfig {
                         provider: options.provider,
                         name: options.name,
                         enabled: false,
-                        retired_remote: false,
+                        command,
+                        args: options.args,
                         directory: options
                             .directory
                             .map(std::fs::canonicalize)
                             .transpose()
                             .context("resolve directory")?,
-                        executable,
-                        native_config: options
-                            .native_config
-                            .map(std::fs::canonicalize)
-                            .transpose()
-                            .context("resolve native config")?,
+                        env: Default::default(),
+                        env_passthrough: options.env_passthrough,
+                        secret_refs: Default::default(),
                         model: options.model,
-                        prepare: options.prepare,
+                        reasoning_effort: options.thought_level,
+                        mode: options.mode,
+                        read_only_mode: None,
+                        config_options: Default::default(),
+                        mcp_servers: Vec::new(),
                         personalization: None,
                         memory: None,
                         permissions: Default::default(),
-                        reasoning_effort: None,
-                        skill_directories: vec![],
-                        skill_source: Default::default(),
-                        disabled_skills: vec![],
+                        timeouts: Default::default(),
                     },
                 }
             }

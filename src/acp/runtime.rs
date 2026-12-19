@@ -1,0 +1,755 @@
+//! Rein's execution events and control state around an ACP connection.
+use super::client::{Event, Launch, RunRequest};
+use crate::{
+    agents::Permissions,
+    execution::events::{self as event, control_command, execution_event::Payload},
+};
+use agent_client_protocol::v1::schema::*;
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    sync::{Arc, Mutex},
+};
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+fn redact_details(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                let normalized = key.to_ascii_lowercase().replace(['-', '_'], "");
+                if matches!(
+                    normalized.as_str(),
+                    "authorization"
+                        | "apikey"
+                        | "accesstoken"
+                        | "refreshtoken"
+                        | "token"
+                        | "password"
+                        | "secret"
+                        | "credential"
+                        | "cookie"
+                        | "setcookie"
+                        | "xapikey"
+                ) {
+                    *value = Value::String("[redacted]".into());
+                } else {
+                    redact_details(value);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                redact_details(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A read-only Agent may need permission to reach the local Rein daemon.
+/// Accept only a single literal Rein command, without shell expansions,
+/// redirects, pipelines or command chaining. The scoped CLI token provides
+/// the business authorization independently of the Agent's file sandbox.
+fn scoped_review_cli(input: Option<&Value>) -> bool {
+    let Some(command) = input
+        .and_then(|value| value.get("command"))
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    if command.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '$' | '`'
+                    | ';'
+                    | '|'
+                    | '&'
+                    | '<'
+                    | '>'
+                    | '*'
+                    | '?'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '~'
+                    | '\\'
+            )
+    }) {
+        return false;
+    }
+    let Some(mut words) = shlex::split(command) else {
+        return false;
+    };
+    if let [shell, flag, inner] = words.as_slice()
+        && matches!(shell.as_str(), "/bin/sh" | "/bin/bash" | "/bin/zsh")
+        && matches!(flag.as_str(), "-c" | "-lc")
+    {
+        let Some(parsed) = shlex::split(inner) else {
+            return false;
+        };
+        words = parsed;
+    }
+    let arguments: Vec<_> = words.iter().map(String::as_str).collect();
+    matches!(
+        arguments.as_slice(),
+        ["rein", "context", "--json"]
+            | ["rein", "context", "checkpoint", "save", ..]
+            | [
+                "rein",
+                "todo",
+                "get" | "handoff" | "list" | "status" | "explain",
+                ..
+            ]
+            | ["rein", "todo", "review", "submit", ..]
+            | ["rein", "spec", "get" | "document" | "plan", ..]
+    )
+}
+
+struct PendingApproval {
+    options: Vec<PermissionOption>,
+    reply: oneshot::Sender<RequestPermissionOutcome>,
+}
+
+struct QueuedInstruction {
+    id: String,
+    prompt: String,
+    config: super::config::ConfigOverrides,
+    ready: oneshot::Receiver<()>,
+}
+
+#[derive(Default)]
+struct ControlState {
+    turn_cancel: Option<CancellationToken>,
+    instructions: VecDeque<QueuedInstruction>,
+    attempt: Option<event::AttemptRef>,
+    cancelled: CancellationToken,
+    session_id: Option<String>,
+    pending: HashMap<String, PendingApproval>,
+    acknowledged: HashMap<String, (event::ControlCommand, event::CommandAck)>,
+    finished: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct ControlHandle(Arc<Mutex<ControlState>>);
+
+impl ControlHandle {
+    pub(crate) fn accepts_agent_calls(&self) -> bool {
+        let state = self.0.lock().unwrap();
+        !state.finished && !state.cancelled.is_cancelled()
+    }
+
+    pub fn cancel(&self) {
+        self.0.lock().unwrap().cancelled.cancel();
+    }
+
+    pub fn session_id(&self) -> Option<String> {
+        self.0.lock().unwrap().session_id.clone()
+    }
+
+    pub fn prepare(&self, attempt: event::AttemptRef, session_id: Option<String>) {
+        *self.0.lock().unwrap() = ControlState {
+            attempt: Some(attempt),
+            session_id,
+            ..Default::default()
+        };
+    }
+
+    pub fn enqueue(
+        &self,
+        command: &event::ControlCommand,
+        config: super::config::ConfigOverrides,
+    ) -> Result<(event::CommandAck, oneshot::Sender<()>)> {
+        let mut state = self.0.lock().unwrap();
+        ensure!(
+            command.attempt.is_some() && command.attempt == state.attempt,
+            "stale or mismatched attempt"
+        );
+        ensure!(
+            !state.finished && !state.cancelled.is_cancelled(),
+            "execution no longer accepts instructions"
+        );
+        let Some(control_command::Payload::Instruction(instruction)) = command.payload.as_ref()
+        else {
+            bail!("expected guidance")
+        };
+        ensure!(
+            !instruction.instruction.trim().is_empty()
+                && instruction.instruction.len() <= 48 * 1024,
+            "instruction must contain 1–48 KiB"
+        );
+        ensure!(state.instructions.len() < 128, "instruction queue is full");
+        let (ready, receiver) = oneshot::channel();
+        state.instructions.push_back(QueuedInstruction {
+            id: command.command_id.clone(),
+            prompt: instruction.instruction.clone(),
+            config,
+            ready: receiver,
+        });
+        Ok((
+            event::CommandAck {
+                command_id: command.command_id.clone(),
+                attempt: command.attempt.clone(),
+                state: event::CommandAckState::Received as i32,
+                error_code: String::new(),
+            },
+            ready,
+        ))
+    }
+
+    pub fn interrupt_turn(&self) {
+        if let Some(cancel) = &self.0.lock().unwrap().turn_cancel {
+            cancel.cancel();
+        }
+    }
+    pub fn command(&self, command: &event::ControlCommand) -> Result<event::CommandAck> {
+        let mut state = self.0.lock().unwrap();
+        ensure!(!command.command_id.is_empty(), "command_id is required");
+        ensure!(
+            command.attempt.is_some() && command.attempt == state.attempt,
+            "stale or mismatched attempt"
+        );
+        if let Some((previous, ack)) = state.acknowledged.get(&command.command_id) {
+            ensure!(
+                previous == command,
+                "command_id reused with different content"
+            );
+            return Ok(ack.clone());
+        }
+        ensure!(!state.finished, "execution already finished");
+        ensure!(state.acknowledged.len() < 1024, "too many control commands");
+        match command
+            .payload
+            .as_ref()
+            .context("missing control payload")?
+        {
+            control_command::Payload::Cancel(_) => state.cancelled.cancel(),
+            control_command::Payload::InteractionReply(answer) => {
+                ensure!(!state.cancelled.is_cancelled(), "execution cancelling");
+                let pending = state
+                    .pending
+                    .get(&answer.interaction_id)
+                    .context("unknown or answered approval")?;
+                let response: Value = serde_json::from_slice(&answer.response_json)?;
+                let option_id = response
+                    .get("option_id")
+                    .or_else(|| response.get("optionId"))
+                    .and_then(Value::as_str)
+                    .or_else(|| response.as_str())
+                    .context("an ACP permission option_id is required")?;
+                let choice = pending
+                    .options
+                    .iter()
+                    .find(|option| option.option_id.to_string() == option_id)
+                    .context("invalid ACP permission option")?
+                    .option_id
+                    .clone();
+                let pending = state.pending.remove(&answer.interaction_id).unwrap();
+                pending
+                    .reply
+                    .send(RequestPermissionOutcome::Selected(
+                        SelectedPermissionOutcome::new(choice),
+                    ))
+                    .map_err(|_| anyhow::anyhow!("approval expired"))?;
+            }
+            control_command::Payload::Instruction(_) => {
+                bail!("guidance must be queued for the next ACP turn")
+            }
+        }
+        let ack = event::CommandAck {
+            command_id: command.command_id.clone(),
+            attempt: command.attempt.clone(),
+            state: event::CommandAckState::Received as i32,
+            error_code: String::new(),
+        };
+        state
+            .acknowledged
+            .insert(command.command_id.clone(), (command.clone(), ack.clone()));
+        Ok(ack)
+    }
+}
+
+pub struct AcpRuntime {
+    pub launch: Launch,
+    pub pool: super::pool::SessionPool,
+    pub scope: String,
+    pub idle_ttl: std::time::Duration,
+    pub config: super::config::ConfigOverrides,
+    pub additional_directories: Vec<std::path::PathBuf>,
+    pub permissions: Permissions,
+    pub required_mode: Option<String>,
+    pub system_instructions: String,
+    pub rebuild_context: Option<String>,
+    pub baseline: Vec<SessionConfigOption>,
+    pub control: ControlHandle,
+}
+
+struct EventStream {
+    attempt: event::AttemptRef,
+    events: mpsc::Sender<event::ExecutionEvent>,
+    sequence: u64,
+    text: BTreeMap<(String, bool), String>,
+    text_order: Vec<(String, bool)>,
+    tool_names: HashMap<String, String>,
+    tool_inputs: HashMap<String, Value>,
+    turn_id: String,
+    current_state: event::RunState,
+}
+
+impl EventStream {
+    async fn send(&mut self, payload: Payload) -> Result<()> {
+        self.sequence += 1;
+        self.events
+            .send(event::ExecutionEvent {
+                attempt: Some(self.attempt.clone()),
+                sequence: self.sequence,
+                payload: Some(payload),
+            })
+            .await
+            .context("execution event receiver closed")
+    }
+
+    async fn state(&mut self, next: event::RunState) -> Result<()> {
+        if self.current_state == next {
+            return Ok(());
+        }
+        self.current_state = next;
+        self.send(Payload::State(event::StateEvent { state: next as i32 }))
+            .await
+    }
+
+    async fn text(&mut self, id: String, text: String, reasoning: bool) -> Result<()> {
+        let id = format!("{}:{id}", self.turn_id);
+        let key = (id.clone(), reasoning);
+        if !self.text.contains_key(&key) {
+            self.text_order.push(key.clone());
+        }
+        self.text.entry(key).or_default().push_str(&text);
+        self.send(Payload::Text(event::TextEvent {
+            item_id: id,
+            text,
+            complete: false,
+            reasoning,
+        }))
+        .await
+    }
+
+    async fn finish_text(&mut self) -> Result<()> {
+        for (id, reasoning) in std::mem::take(&mut self.text_order) {
+            let text = self
+                .text
+                .remove(&(id.clone(), reasoning))
+                .unwrap_or_default();
+            self.send(Payload::Text(event::TextEvent {
+                item_id: id,
+                text,
+                complete: true,
+                reasoning,
+            }))
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn notification(&mut self, update: SessionUpdate) -> Result<()> {
+        // Typed ACP update is the execution source; persist only the domain
+        // fields used by chat and workflow.
+        match update {
+            SessionUpdate::AgentMessageChunk(chunk) => {
+                let id = serde_json::to_value(&chunk)?
+                    .get("messageId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("answer")
+                    .to_owned();
+                if let ContentBlock::Text(text) = chunk.content {
+                    self.text(id, text.text, false).await?;
+                }
+            }
+            SessionUpdate::AgentThoughtChunk(chunk) => {
+                let id = serde_json::to_value(&chunk)?
+                    .get("messageId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("thought")
+                    .to_owned();
+                if let ContentBlock::Text(text) = chunk.content {
+                    self.text(id, text.text, true).await?;
+                }
+            }
+            SessionUpdate::ToolCall(call) => {
+                let id = call.tool_call_id.to_string();
+                self.tool_names.insert(id.clone(), call.title.clone());
+                if let Some(input) = &call.raw_input {
+                    self.tool_inputs.insert(id.clone(), input.clone());
+                }
+                let mut value = serde_json::to_value(&call)?;
+                redact_details(&mut value);
+                self.send(Payload::Tool(event::ToolEvent {
+                    call_id: id,
+                    name: call.title,
+                    input_json: serde_json::to_vec(value.get("rawInput").unwrap_or(&Value::Null))?,
+                    output_json: serde_json::to_vec(
+                        value.get("rawOutput").unwrap_or(&Value::Null),
+                    )?,
+                    complete: matches!(
+                        call.status,
+                        ToolCallStatus::Completed | ToolCallStatus::Failed
+                    ),
+                    is_error: call.status == ToolCallStatus::Failed,
+                }))
+                .await?;
+            }
+            SessionUpdate::ToolCallUpdate(call) => {
+                let id = call.tool_call_id.to_string();
+                if let Some(input) = &call.fields.raw_input {
+                    self.tool_inputs.insert(id.clone(), input.clone());
+                }
+                let mut value = serde_json::to_value(&call)?;
+                redact_details(&mut value);
+                let name = value
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| self.tool_names.get(&id).cloned())
+                    .unwrap_or_default();
+                self.send(Payload::Tool(event::ToolEvent {
+                    call_id: id,
+                    name,
+                    input_json: serde_json::to_vec(value.get("rawInput").unwrap_or(&Value::Null))?,
+                    output_json: serde_json::to_vec(
+                        value
+                            .get("rawOutput")
+                            .or_else(|| value.get("content"))
+                            .unwrap_or(&Value::Null),
+                    )?,
+                    complete: matches!(
+                        call.fields.status,
+                        Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+                    ),
+                    is_error: call.fields.status == Some(ToolCallStatus::Failed),
+                }))
+                .await?;
+            }
+            SessionUpdate::ConfigOptionUpdate(update) => {
+                self.send(Payload::Configuration(serde_json::to_value(
+                    update.config_options,
+                )?))
+                .await?
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl AcpRuntime {
+    pub async fn execute(
+        self,
+        lease: &event::RunLease,
+        events: mpsc::Sender<event::ExecutionEvent>,
+    ) -> Result<()> {
+        let run = lease.run.as_ref().context("missing Rein run")?;
+        let attempt = event::AttemptRef {
+            run_id: run.id.clone(),
+            attempt_id: run.attempt_id.clone(),
+        };
+        let control = self.control;
+        let mut stream = EventStream {
+            attempt,
+            events,
+            sequence: 0,
+            text: Default::default(),
+            text_order: vec![],
+            tool_names: Default::default(),
+            tool_inputs: Default::default(),
+            turn_id: String::new(),
+            current_state: event::RunState::Unspecified,
+        };
+        let mut prompt = lease.prompt.clone();
+        let mut config = self.config;
+        let mut instruction_id = None;
+        let result = loop {
+            let turn_cancel = {
+                let mut state = control.0.lock().unwrap();
+                let token = state.cancelled.child_token();
+                state.turn_cancel = Some(token.clone());
+                token
+            };
+            stream.turn_id = Uuid::new_v4().to_string();
+            stream.send(Payload::TurnStarted(json!({"id":stream.turn_id,"prompt":prompt,"requested_config":config,"instruction_id":instruction_id}))).await?;
+            let request = RunRequest {
+                session: control.session_id().map(SessionId::new),
+                prompt: vec![ContentBlock::Text(TextContent::new(prompt))],
+                additional_directories: self.additional_directories.clone(),
+                config: config.clone(),
+                required_mode: self.required_mode.clone(),
+                system_instructions: self.system_instructions.clone(),
+                rebuild_context: self.rebuild_context.clone(),
+                baseline: self.baseline.clone(),
+            };
+            let (sender, mut receiver) = mpsc::channel(64);
+            let session_key = format!("{}:{}", run.agent_id, run.session_id);
+            let execution = self.pool.run(
+                &session_key,
+                &self.scope,
+                self.launch.clone(),
+                request,
+                sender,
+                turn_cancel,
+                self.idle_ttl,
+            );
+            tokio::pin!(execution);
+            let mut result = None;
+            let mut open = true;
+            loop {
+                let next = if result.is_some() {
+                    receiver.recv().await
+                } else {
+                    tokio::select! {
+                        update = receiver.recv(), if open => update,
+                        completed = &mut execution => { result = Some(completed); continue; }
+                    }
+                };
+                let Some(next) = next else {
+                    if result.is_some() {
+                        break;
+                    }
+                    open = false;
+                    continue;
+                };
+                match next {
+                    Event::Initialized(response) => {
+                        stream
+                            .send(Payload::Capabilities(serde_json::to_value(response)?))
+                            .await?
+                    }
+                    Event::Config(options) => {
+                        stream
+                            .send(Payload::Configuration(serde_json::to_value(options)?))
+                            .await?
+                    }
+                    Event::Baseline(options) => {
+                        stream
+                            .send(Payload::Baseline(serde_json::to_value(options)?))
+                            .await?
+                    }
+                    Event::Recovery(method) => stream.send(Payload::Recovery(method)).await?,
+                    Event::Session(id) => {
+                        control.0.lock().unwrap().session_id = Some(id.to_string());
+                        stream.state(event::RunState::Running).await?;
+                    }
+                    Event::Update(notification) => {
+                        if stream.current_state == event::RunState::WaitingApproval
+                            && control.0.lock().unwrap().pending.is_empty()
+                        {
+                            stream.state(event::RunState::Running).await?;
+                        }
+                        stream.notification(notification.update).await?
+                    }
+                    Event::Permission { request, reply } => {
+                        let automatic = match self.permissions {
+                            Permissions::ReadOnly
+                                if scoped_review_cli(
+                                    request.tool_call.fields.raw_input.as_ref().or_else(|| {
+                                        stream
+                                            .tool_inputs
+                                            .get(&request.tool_call.tool_call_id.to_string())
+                                    }),
+                                ) =>
+                            {
+                                Some(PermissionOptionKind::AllowOnce)
+                            }
+                            Permissions::ReadOnly => Some(PermissionOptionKind::RejectOnce),
+                            Permissions::FullAccess => Some(PermissionOptionKind::AllowOnce),
+                            Permissions::ApproveForMe
+                                if matches!(
+                                    request.tool_call.fields.kind,
+                                    Some(ToolKind::Read | ToolKind::Search)
+                                ) && request
+                                    .tool_call
+                                    .fields
+                                    .locations
+                                    .as_ref()
+                                    .is_some_and(|locations| {
+                                        !locations.is_empty()
+                                            && locations.iter().all(|location| {
+                                                location.path.canonicalize().is_ok_and(|path| {
+                                                    path.starts_with(&self.launch.cwd)
+                                                        || self
+                                                            .additional_directories
+                                                            .iter()
+                                                            .any(|root| path.starts_with(root))
+                                                })
+                                            })
+                                    }) =>
+                            {
+                                Some(PermissionOptionKind::AllowOnce)
+                            }
+                            _ => None,
+                        };
+                        if let Some(kind) = automatic {
+                            let outcome = request
+                                .options
+                                .iter()
+                                .find(|option| option.kind == kind)
+                                .map(|option| {
+                                    RequestPermissionOutcome::Selected(
+                                        SelectedPermissionOutcome::new(option.option_id.clone()),
+                                    )
+                                })
+                                .unwrap_or(RequestPermissionOutcome::Cancelled);
+                            let _ = reply.send(outcome);
+                        } else {
+                            let id = Uuid::new_v4().to_string();
+                            let mut details = serde_json::to_value(&request)?;
+                            redact_details(&mut details);
+                            let parameters = serde_json::to_vec(&details)?;
+                            control.0.lock().unwrap().pending.insert(
+                                id.clone(),
+                                PendingApproval {
+                                    options: request.options,
+                                    reply,
+                                },
+                            );
+                            stream
+                                .send(Payload::Interaction(event::InteractionEvent {
+                                    interaction_id: id,
+                                    approval_required: true,
+                                    method: "session/request_permission".into(),
+                                    parameters_json: parameters,
+                                }))
+                                .await?;
+                            stream.state(event::RunState::WaitingApproval).await?;
+                        }
+                    }
+                }
+            }
+            stream.finish_text().await?;
+            let result = result.context("ACP execution did not return")?;
+            let turn_state = match &result {
+                Ok(response) if response.stop_reason == StopReason::EndTurn => "completed",
+                Ok(response) if response.stop_reason == StopReason::Cancelled => "cancelled",
+                _ => "failed",
+            };
+            stream
+                .send(Payload::TurnFinished(
+                    json!({"id":stream.turn_id,"state":turn_state,"instruction_id":instruction_id}),
+                ))
+                .await?;
+            let next = loop {
+                let queued = {
+                    let mut state = control.0.lock().unwrap();
+                    state.pending.clear();
+                    state.turn_cancel = None;
+                    if state.cancelled.is_cancelled() || result.is_err() {
+                        state.finished = true;
+                        state.instructions.clear();
+                        None
+                    } else if let Some(queued) = state.instructions.pop_front() {
+                        Some(queued)
+                    } else {
+                        state.finished = true;
+                        None
+                    }
+                };
+                match queued {
+                    Some(queued) => {
+                        let QueuedInstruction {
+                            id,
+                            prompt,
+                            config,
+                            ready,
+                        } = queued;
+                        if ready.await.is_ok() {
+                            break Some((id, prompt, config));
+                        }
+                    }
+                    None => break None,
+                }
+            };
+            if let Some((id, next_prompt, settings)) = next {
+                instruction_id = Some(id);
+                prompt = next_prompt;
+                config = settings;
+            } else {
+                break result;
+            }
+        };
+        let (state, stopped, failure) = match result {
+            Ok(response) if response.stop_reason == StopReason::Cancelled => {
+                (event::RunState::Cancelled, true, None)
+            }
+            Ok(response) if response.stop_reason == StopReason::EndTurn => {
+                (event::RunState::Completed, true, None)
+            }
+            Ok(response) => (
+                event::RunState::Failed,
+                true,
+                Some(format!("ACP stopped: {:?}", response.stop_reason)),
+            ),
+            Err(error) => {
+                let cleaned = error
+                    .downcast_ref::<super::pool::RunFailure>()
+                    .is_some_and(|failure| failure.cleanup_confirmed);
+                let state = if control.0.lock().unwrap().cancelled.is_cancelled() {
+                    event::RunState::Cancelled
+                } else {
+                    event::RunState::Failed
+                };
+                (state, cleaned, Some(format!("{error:#}")))
+            }
+        };
+        if let Some(message) = failure {
+            stream
+                .send(Payload::Error(event::ErrorEvent {
+                    code: "acp_execution".into(),
+                    message,
+                }))
+                .await?;
+        }
+        stream
+            .send(Payload::Result(event::ResultEvent {
+                state: state as i32,
+                execution_stopped: stopped,
+                ..Default::default()
+            }))
+            .await
+    }
+}
+
+#[cfg(test)]
+mod review_cli_tests {
+    use super::*;
+    #[test]
+    fn review_permission_allows_only_literal_scoped_rein_commands() {
+        for command in [
+            "rein context --json",
+            "/bin/zsh -lc 'rein context --json'",
+            "rein todo review submit --outcome passed --handoff-text 'review evidence'",
+        ] {
+            assert!(
+                scoped_review_cli(Some(&json!({"command": command}))),
+                "{command}"
+            );
+        }
+        for command in [
+            "rein daemon stop",
+            "touch marker",
+            "rein context --json; touch marker",
+            "rein todo get `touch marker`",
+            "rein todo get $(touch marker)",
+            "rein todo get x > marker",
+            "rein todo get x | sh",
+            "rein todo get x
+sh",
+        ] {
+            assert!(
+                !scoped_review_cli(Some(&json!({"command": command}))),
+                "{command}"
+            );
+        }
+    }
+}

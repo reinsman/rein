@@ -1,3 +1,4 @@
+import type { ConfigOverrides } from './acpConfig'
 import { request, toUpdate } from './localService'
 import type { ChatContext, RunUpdate } from './localService'
 
@@ -69,6 +70,8 @@ export interface QueueTask {
   paused: boolean
   manual: boolean
   agent_id: string | null
+  preferred_agent?: string | null
+  config?: ConfigOverrides
   request_id: string | null
   run_id: string | null
   last_run_id?: string | null
@@ -255,10 +258,10 @@ export const workflowService = {
       })),
     }
   },
-  postGroupMessage: (id: string, parts: GroupPart[], request_id: string) =>
+  postGroupMessage: (id: string, parts: GroupPart[], request_id: string, config?: ConfigOverrides) =>
     request<{ message_id: string }>(`/api/requirements/${encodeURIComponent(id)}/chat`, {
       method: 'POST',
-      body: JSON.stringify({ parts, request_id }),
+      body: JSON.stringify({ parts, request_id, config }),
     }),
   specs: (query: string) => request<{ specs: Spec[] }>(`/api/specs?${query}`),
   tasks: (query: string) =>
@@ -318,6 +321,7 @@ export const workflowService = {
       body: JSON.stringify({ requirement_id, title, description, role }),
     }),
   deleteTask: (id: string) => request<{ ok: boolean }>(`/api/tasks/${id}`, { method: 'DELETE' }),
+  configureTask: (id: string, agent: string | null, config: ConfigOverrides) => request(`/api/tasks/${id}/config`, { method: 'PUT', body: JSON.stringify({ agent, config }) }),
   taskAction: (
     id: string,
     action: string,
@@ -331,7 +335,7 @@ export const workflowService = {
     id: string,
     prompt: string,
     request_id: string,
-    options?: { edited_document?: string; next_document?: 'modify' | 'keep' },
+    options?: { edited_document?: string; next_document?: 'modify' | 'keep'; session_config?: ConfigOverrides; config?: ConfigOverrides },
     session_id?: string,
   ) {
     const response = await request<{ run: Parameters<typeof toUpdate>[0]['run'] }>(

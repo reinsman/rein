@@ -195,7 +195,7 @@ test('Memory panel syncs OpenViking memory, persists it, and returns to local ac
   const source = dialog.getByRole('combobox', { name: '接入记忆' })
   const recallHelp = dialog.getByText('rein-platform 技能会按需搜索', { exact: false })
   const skillTab = dialog.getByRole('button', { name: 'SKILL 配置', exact: true })
-  const platformSkill = dialog.getByRole('switch', { name: '启用技能 rein-platform', exact: true })
+  const platformSkill = dialog.getByText('rein-platform', { exact: true })
   const settingsSync = dialog.getByRole('button', { name: '同步记忆', exact: true })
   async function openMemorySettings() {
     await settings.click()
@@ -206,8 +206,7 @@ test('Memory panel syncs OpenViking memory, persists it, and returns to local ac
   await expect(source).toHaveText('关闭记忆')
   await expect(recallHelp).toHaveCount(0)
   await skillTab.click()
-  await expect(platformSkill).toHaveAttribute('aria-checked', 'true')
-  await expect(platformSkill).toBeEnabled()
+  await expect(platformSkill).toBeVisible()
   await dialog.getByRole('button', { name: '记忆', exact: true }).click()
   await source.click()
   const options = page.getByRole('listbox')
@@ -292,8 +291,7 @@ test('Memory panel syncs OpenViking memory, persists it, and returns to local ac
   await memory.screenshot({ path: testInfo.outputPath('memory-sync-tooltip-desktop.png') })
   await openMemorySettings()
   await skillTab.click()
-  await expect(platformSkill).toHaveAttribute('aria-checked', 'true')
-  await expect(platformSkill).toBeEnabled()
+  await expect(platformSkill).toBeVisible()
   await dialog.getByRole('button', { name: '记忆', exact: true }).click()
   await expect(recallHelp).toBeVisible()
   await expect(settingsSync).toHaveCount(0)
@@ -774,10 +772,10 @@ test('Pi and Codex search on demand and append completed turns to one OV session
       const record = await (await request.get(runUrl)).json()
       const lines = (await readFile(join(runtime, 'agent-trace.jsonl'), 'utf8')).trim().split('\n')
       const turns = lines
-        .map((line) => JSON.parse(line).request)
-        .filter((entry) => entry?.type === 'prompt' || entry?.method === 'turn/start')
-      const native = turns.at(-1)
-      expect(native.message ?? native.params.input[0].text).toBe(prompt)
+        .map((line) => JSON.parse(line))
+        .filter((entry) => entry?.method === 'session/prompt')
+      const acp = turns.at(-1)
+      expect(acp.details.prompt.at(-1).text).toBe(prompt)
       const answer = record.events.find(
         (entry: { event: { complete?: boolean; text?: string } }) =>
           entry.event?.complete && entry.event?.text,

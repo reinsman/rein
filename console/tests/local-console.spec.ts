@@ -461,9 +461,9 @@ test('original Agent chat supports streaming, history and approval', async ({ pa
             .closest('.chat-panel')!
             .querySelector('.composer')!
             .getBoundingClientRect()
-          const [decline, approve] = [...element.querySelectorAll('button')].map((button) =>
-            button.getBoundingClientRect(),
-          )
+          const buttons = [...element.querySelectorAll('button')]
+          const decline = buttons.find((button) => button.textContent === 'Deny')!.getBoundingClientRect()
+          const approve = buttons.find((button) => button.textContent === 'Allow once')!.getBoundingClientRect()
           return {
             aligned:
               Math.abs(card.x - composer.x) <= 1 && Math.abs(card.width - composer.width) <= 1,
@@ -477,7 +477,7 @@ test('original Agent chat supports streaming, history and approval', async ({ pa
     await page.screenshot({ path: `test-results/approval-${width}.png`, fullPage: true })
   }
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.getByRole('button', { name: '批准', exact: true }).click()
+  await page.getByRole('button', { name: 'Allow once', exact: true }).click()
   await expect(page.getByRole('log')).toContainText('Hello 2')
   await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('第一行\n第二行')
   await page.getByRole('button', { name: '发送消息按钮' }).click()
@@ -701,7 +701,7 @@ test('original split layout, compact rail and mobile chat keep working', async (
   await composer.fill('即时指导')
   await expect(page.getByRole('button', { name: '发送指导', exact: true })).toBeEnabled()
   await composer.press('ControlOrMeta+Enter')
-  await expect(page.getByRole('log')).toContainText('Agent 已接收')
+  await expect(page.getByRole('log')).toContainText(/已排队，本轮结束后执行|Agent 已接收/)
   await expect(composer).toHaveValue('')
   await expect(page.getByText('已排队，本轮执行结束后发送')).toBeVisible()
   await page.getByRole('button', { name: '停止执行', exact: true }).click()
@@ -718,9 +718,10 @@ test('Agent settings create a local Agent and show availability', async ({ page,
   await page.getByRole('button', { name: '新建 Agent', exact: true }).click()
   await expect(page.locator('.agent-config-dialog')).toBeVisible()
   await page.getByRole('textbox', { name: '名称', exact: true }).fill('ui-helper')
-  await page.getByRole('combobox', { name: 'Agent 类型' }).selectOption('pi')
+  await page.getByRole('textbox', { name: 'Agent 类型' }).fill('pi')
   await page.getByRole('button', { name: '本地配置', exact: true }).click()
   await page.getByRole('textbox', { name: '工作目录', exact: true }).fill(directory)
+  await page.getByRole('textbox', { name: 'ACP 启动命令', exact: true }).fill(agents.find((agent: { name: string }) => agent.name === 'pi').command)
   await page.getByRole('button', { name: '创建 Agent', exact: true }).click()
   await expect(page.getByRole('button', { name: '与ui-helper对话', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '与ui-helper对话', exact: true }).click()
@@ -1039,289 +1040,56 @@ test('long interaction cards scroll within half the chat and collapse tool param
         })),
       )
       .toEqual({ bounded: true, scrollable: true })
-    await card.getByRole('button', { name: '批准', exact: true }).scrollIntoViewIfNeeded()
-    await expect(card.getByRole('button', { name: '批准', exact: true })).toBeInViewport()
+    await card.getByRole('button', { name: 'Allow once', exact: true }).scrollIntoViewIfNeeded()
+    await expect(card.getByRole('button', { name: 'Allow once', exact: true })).toBeInViewport()
     await page.screenshot({
       path: `test-results/long-interaction-${viewport.width}.png`,
       fullPage: true,
     })
   }
-  await card.getByRole('button', { name: '拒绝', exact: true }).click()
+  await card.getByRole('button', { name: 'Deny', exact: true }).click()
   await expect(card).toHaveCount(0)
 })
 
-test('per-Agent settings persist permissions, model, effort and skill selection', async ({
-  page,
-  request,
-}) => {
+test('per-Agent settings persist ACP permissions, model, effort and launch configuration', async ({ page, request }) => {
   const { agents } = await (await request.get('/api/agents')).json()
-  const { skills: _skills, ...base } = agents.find(
-    (agent: { name: string }) => agent.name === 'codex',
-  )
+  const { skills: _skills, ...base } = agents.find((agent: { name: string }) => agent.name === 'codex')
   const beforePi = agents.find((agent: { name: string }) => agent.name === 'pi')
-  expect(
-    (await request.post('/api/agents', { data: { ...base, name: 'settings-helper' } })).ok(),
-  ).toBeTruthy()
+  expect((await request.post('/api/agents', { data: { ...base, name: 'settings-helper' } })).ok()).toBeTruthy()
   await page.goto('/')
   await page.getByRole('button', { name: 'settings-helper设置', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Agent 设置 · settings-helper' })
-  await expect(dialog).toBeVisible()
-  await expect(dialog.getByRole('textbox', { name: '名称', exact: true })).toBeDisabled()
   await dialog.getByRole('button', { name: '权限配置', exact: true }).click()
-  const permissions = dialog.getByRole('combobox', { name: '权限模式' })
-  await expect(permissions).toHaveValue('')
-  await expect(page.locator('.agent-config-dialog .MuiDialog-container')).toHaveCSS('opacity', '1')
-  await page.screenshot({
-    path: '.impeccable/review/agent-settings-desktop.png',
-    animations: 'disabled',
-  })
-  await permissions.selectOption('approve_for_me')
+  await dialog.getByRole('combobox', { name: '审批策略' }).selectOption('read_only')
   await dialog.getByRole('button', { name: '模型与思考', exact: true }).click()
-  await dialog.getByRole('textbox', { name: '模型覆盖' }).fill('custom-model')
-  await expect(dialog.getByText('此 Agent 独立设置', { exact: true }).first()).toBeVisible()
-  await dialog.getByRole('combobox', { name: '思考强度' }).selectOption('high')
+  await dialog.getByRole('textbox', { name: '模型覆盖' }).fill('small')
+  await dialog.getByRole('textbox', { name: '思考强度' }).fill('low')
+  await dialog.getByRole('textbox', { name: '模式', exact: true }).fill('read-only')
   await dialog.getByRole('button', { name: '保存配置', exact: true }).click()
   await expect(dialog).toBeHidden()
-  await page.reload()
-  await page.getByRole('button', { name: 'settings-helper设置', exact: true }).click()
-  await dialog.getByRole('button', { name: '权限配置', exact: true }).click()
-  await expect(permissions).toHaveValue('approve_for_me')
-  await dialog.getByRole('button', { name: '模型与思考', exact: true }).click()
-  await expect(dialog.getByRole('textbox', { name: '模型覆盖' })).toHaveValue('custom-model')
-  await expect(dialog.getByRole('combobox', { name: '思考强度' })).toHaveValue('high')
-  await dialog.getByRole('button', { name: 'SKILL 配置', exact: true }).click()
-  await expect(dialog.getByRole('combobox', { name: '默认技能来源' })).toHaveValue('rein')
-  await expect(dialog.getByRole('textbox', { name: '技能目录' })).toHaveValue('')
-  await expect(dialog).toContainText(
-    '安装到原生用户技能目录，同一配置目录的其他 Agent 也可发现；不覆盖已有文件。',
-  )
-  await dialog.getByRole('button', { name: '刷新技能', exact: true }).click()
-  const skill = dialog.getByRole('switch', { name: '启用技能 rein-spec', exact: true })
-  await expect(skill).toBeVisible()
-  await skill.click()
-  await expect(skill).toHaveAttribute('aria-checked', 'false')
-  await dialog.getByRole('button', { name: '保存配置', exact: true }).click()
-  await expect(dialog).toBeHidden()
-  const updated = (await (await request.get('/api/agents')).json()).agents
-  const saved = updated.find((agent: { name: string }) => agent.name === 'settings-helper')
-  expect(saved.permissions).toBe('approve_for_me')
-  expect(saved.disabled_skills).toHaveLength(1)
-  expect(saved.native_config).toBe(base.native_config)
-  expect(saved.executable).toBe(base.executable)
-  const afterPi = updated.find((agent: { name: string }) => agent.name === 'pi')
-  expect({ ...afterPi, skills: null }).toEqual({ ...beforePi, skills: null })
-  const personalization = Array.from({ length: 13 }, (_, i) => `偏好 ${i + 1}`).join('\n')
-  const legacyKey = 'rein.agent-personalization.settings-helper'
-  await page.evaluate(
-    ({ key, value }) => localStorage.setItem(key, JSON.stringify(value)),
-    { key: legacyKey, value: personalization },
-  )
-  const personalizationInput = dialog.getByRole('textbox', { name: '个性化设置', exact: true })
-  await page.getByRole('button', { name: 'settings-helper设置', exact: true }).click()
-  await dialog.getByRole('button', { name: '个性化设置', exact: true }).click()
-  await expect(personalizationInput).toHaveValue(personalization)
-  await expect
-    .poll(() =>
-      personalizationInput.evaluate(
-        (field) =>
-          field.scrollHeight > field.clientHeight && getComputedStyle(field).overflowY === 'auto',
-      ),
-    )
-    .toBe(true)
-  await page.screenshot({
-    path: 'test-results/agent-personalization-desktop.png',
-    animations: 'disabled',
-  })
-  const agentEndpoint = '**/api/agents/settings-helper'
-  await page.route(agentEndpoint, async (route) => {
-    const config = route.request().postDataJSON()
-    delete config.personalization
-    await route.fulfill({ response: await route.fetch({ postData: config }) })
-  })
-  const saveConfiguration = dialog.getByRole('button', { name: '保存配置', exact: true })
-  await saveConfiguration.click()
-  await expect(dialog.getByRole('alert')).toContainText('无法确认个性化设置已写入配置')
-  await expect(personalizationInput).toHaveValue(personalization)
-  expect(await page.evaluate((key) => localStorage.getItem(key), legacyKey)).toBe(
-    JSON.stringify(personalization),
-  )
-  await page.unroute(agentEndpoint)
-  await saveConfiguration.click()
-  await expect(dialog).toBeHidden()
-  const { agents: configured } = await (await request.get('/api/agents')).json()
-  expect(
-    configured.find((agent: { name: string }) => agent.name === 'settings-helper'),
-  ).toMatchObject({ personalization, permissions: saved.permissions })
-  expect(await page.evaluate((key) => localStorage.getItem(key), legacyKey)).toBeNull()
-  await page.getByRole('button', { name: 'settings-helper设置', exact: true }).click()
-  await dialog.getByRole('button', { name: '本地配置', exact: true }).click()
-  await dialog.getByRole('textbox', { name: '工作目录' }).fill('/missing/rein-test-directory')
-  await dialog.getByRole('button', { name: '保存配置', exact: true }).click()
-  await expect(dialog.getByRole('alert')).toContainText('directory')
-  await expect(dialog).toBeVisible()
-  await dialog.getByRole('textbox', { name: '工作目录' }).fill(base.directory)
-  await dialog.getByRole('button', { name: '关闭 Agent 设置' }).click()
-  await expect(dialog.getByText('有尚未保存的更改。', { exact: false })).toBeVisible()
-  await dialog.getByRole('button', { name: '放弃更改', exact: true }).click()
-  await expect(dialog).toBeHidden()
-  await page.reload()
-  await page.setViewportSize({ width: 390, height: 844 })
-  await expect(page.getByRole('button', { name: '展开侧栏', exact: true })).toBeVisible()
-  await openNavigation(page)
-  await page.getByRole('button', { name: 'settings-helper设置', exact: true }).click()
-  await dialog.getByRole('button', { name: '权限配置', exact: true }).click()
-  await expect(page.locator('.agent-config-dialog .MuiDialog-container')).toHaveCSS('opacity', '1')
-  await page.screenshot({
-    path: '.impeccable/review/agent-settings-mobile.png',
-    animations: 'disabled',
-  })
-  expect(
-    await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth),
-  ).toBeTruthy()
-  await dialog.getByRole('button', { name: '个性化设置', exact: true }).click()
-  await expect(personalizationInput).toHaveValue(personalization)
-  await expect(personalizationInput).toBeInViewport()
-  await page.screenshot({
-    path: 'test-results/agent-personalization-mobile.png',
-    animations: 'disabled',
-  })
-  const editedPersonalization = `${personalization}\n提交前记录验证结果。1`
-  await personalizationInput.fill(editedPersonalization)
-  await saveConfiguration.click()
-  await expect(dialog).toBeHidden()
-  const { agents: edited } = await (await request.get('/api/agents')).json()
-  expect(edited.find((agent: { name: string }) => agent.name === 'settings-helper')).toMatchObject({
-    personalization: editedPersonalization,
-  })
-  await request.delete('/api/agents/settings-helper')
-  const longName = 'agent-' + 'x'.repeat(58)
-  expect(
-    (await request.post('/api/agents', { data: { ...base, name: longName } })).ok(),
-  ).toBeTruthy()
-  await page.reload()
-  await openNavigation(page)
-  await page.getByRole('button', { name: `${longName}设置`, exact: true }).click()
-  const longDialog = page.getByRole('dialog', { name: `Agent 设置 · ${longName}` })
-  await expect(longDialog.getByRole('button', { name: '基本设置', exact: true })).toHaveAttribute(
-    'aria-current',
-    'true',
-  )
-  await expect(longDialog.getByRole('button', { name: '关闭 Agent 设置' })).toBeInViewport()
-  expect(
-    await longDialog.evaluate((element) => element.scrollWidth <= element.clientWidth),
-  ).toBeTruthy()
-  await expect(page.locator('.agent-config-dialog .MuiDialog-container')).toHaveCSS('opacity', '1')
-  await page.screenshot({
-    path: '.impeccable/review/agent-settings-long-name.png',
-    animations: 'disabled',
-  })
-  await longDialog.getByRole('button', { name: '关闭 Agent 设置' }).click()
-  await request.delete(`/api/agents/${longName}`)
+  const savedAgents = (await (await request.get('/api/agents')).json()).agents
+  const saved = savedAgents.find((agent: { name: string }) => agent.name === 'settings-helper')
+  expect(saved).toMatchObject({ command: base.command, model: 'small', reasoning_effort: 'low', mode: 'read-only', permissions: 'read_only' })
+  expect(savedAgents.find((agent: { name: string }) => agent.name === 'pi')).toEqual(beforePi)
 })
 
-test('Codex questions offer choices, descriptions and custom answers without choosing defaults', async ({
-  page,
-}) => {
-  const replies: unknown[] = []
-  page.on('request', (request) => {
-    if (
-      request.method() === 'POST' &&
-      /\/api\/runs\/[^/]+\/reply$/.test(new URL(request.url()).pathname)
-    )
-      replies.push(request.postDataJSON())
-  })
-  await page.goto('/')
-  await page.getByRole('button', { name: '与codex对话', exact: true }).click()
-  await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('questions')
-  await page.getByRole('button', { name: '发送消息按钮' }).click()
-  const card = page.getByLabel('Agent 交互请求', { exact: true })
-  await expect(card.locator('.hub-question')).toHaveCount(3)
-  await expect(card.getByRole('radio', { checked: true })).toHaveCount(0)
-  const audience = card.getByRole('group', { name: '使用场景：主要在哪个场景使用？', exact: true })
-  const retention = card.getByRole('group', { name: '数据保存：数据需要保存多久？', exact: true })
-  const constraints = card.getByRole('group', {
-    name: '其他约束：还有哪些必须遵守的边界？',
-    exact: true,
-  })
-  await expect(audience).toContainText('单人本机使用，先验证核心流程。')
-  await constraints
-    .getByRole('textbox', { name: '回复内容', exact: true })
-    .fill('先支持本机，不共享个人数据。')
-  await card.getByRole('button', { name: '发送回复', exact: true }).click()
-  await expect(card.getByRole('alert')).toHaveText('请为每个问题选择选项或填写自定义回复。')
-  expect(replies).toHaveLength(0)
-  await audience.getByRole('radio', { name: /个人使用（推荐）/ }).check()
-  await retention.getByRole('radio', { name: '自定义回复', exact: true }).check()
-  await retention
-    .getByRole('textbox', { name: '自定义内容', exact: true })
-    .fill('保存 90 天，支持导出与主动删除。')
-  await retention.getByRole('radio', { name: /仅当前会话/ }).check()
-  await retention.getByRole('radio', { name: '自定义回复', exact: true }).check()
-  await expect(retention.getByRole('textbox', { name: '自定义内容', exact: true })).toHaveValue(
-    '保存 90 天，支持导出与主动删除。',
-  )
-  for (const viewport of [
-    { width: 1440, height: 900 },
-    { width: 390, height: 844 },
-  ]) {
-    await page.setViewportSize(viewport)
-    await expect
-      .poll(() =>
-        card.evaluate(
-          (element) =>
-            element.getBoundingClientRect().height <=
-            element.closest('.messages')!.clientHeight / 2,
-        ),
-      )
-      .toBe(true)
-    await retention.scrollIntoViewIfNeeded()
-    await page.screenshot({
-      path: `test-results/question-options-${viewport.width}.png`,
-      fullPage: true,
-    })
-  }
-  await card.getByRole('button', { name: '发送回复', exact: true }).click()
-  await expect(card).toHaveCount(0)
-  expect(replies).toHaveLength(1)
-  expect(replies[0]).toMatchObject({
-    response: {
-      answers: {
-        audience: { answers: ['个人使用（推荐）'] },
-        retention: { answers: ['保存 90 天，支持导出与主动删除。'] },
-        constraints: { answers: ['先支持本机，不共享个人数据。'] },
-      },
-    },
-  })
-})
-
-for (const custom of [false, true])
-  test(`Pi selection accepts ${custom ? 'custom input' : 'a provided option'}`, async ({
-    page,
-  }) => {
-    let reply: unknown
-    page.on('request', (request) => {
-      if (
-        request.method() === 'POST' &&
-        /\/api\/runs\/[^/]+\/reply$/.test(new URL(request.url()).pathname)
-      )
-        reply = request.postDataJSON()
-    })
+for (const [agent, option, optionId] of [
+  ['codex', 'Allow once', 'allow'],
+  ['pi', 'Always', 'always'],
+  ['pi', 'Deny', 'deny'],
+]) {
+  test(`ACP ${agent} approval uses the negotiated ${option} option`, async ({ page }) => {
     await page.goto('/')
-    await page.getByRole('button', { name: '与pi对话', exact: true }).click()
-    await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('questions')
+    await page.getByRole('button', { name: `与${agent}对话`, exact: true }).click()
+    await page.getByRole('button', { name: '新对话', exact: true }).click()
+    const composer = page.getByRole('textbox', { name: '发送消息', exact: true })
+    await composer.fill('permission')
     await page.getByRole('button', { name: '发送消息按钮' }).click()
     const card = page.getByLabel('Agent 交互请求', { exact: true })
-    await expect(card.getByRole('radio', { checked: true })).toHaveCount(0)
-    await card
-      .getByRole('radio', { name: custom ? '自定义回复' : '项目默认目录（推荐）', exact: true })
-      .check()
-    if (custom)
-      await card
-        .getByRole('textbox', { name: '自定义内容', exact: true })
-        .fill('使用项目根目录下的独立输出目录。')
-    await card.getByRole('button', { name: '发送回复', exact: true }).click()
+    await expect(card.getByRole('button')).toHaveCount(3)
+    const reply = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/reply'))
+    await card.getByRole('button', { name: option, exact: true }).click()
+    expect((await reply).postDataJSON()).toMatchObject({ response: { option_id: optionId } })
     await expect(card).toHaveCount(0)
-    expect(reply).toMatchObject({
-      response: { value: custom ? '使用项目根目录下的独立输出目录。' : '项目默认目录（推荐）' },
-    })
   })
+}

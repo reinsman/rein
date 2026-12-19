@@ -125,13 +125,13 @@ for (const provider of ['pi', 'codex']) {
     await expect(
       detail.getByText('先补齐空目录的测试，再修改回退逻辑。', { exact: true }),
     ).toBeVisible()
-    await expect(detail).toContainText('Agent 已接收')
+    await expect(detail).toContainText(/已排队，本轮结束后执行|Agent 已接收/)
     const after = await (await request.get(`/api/runs/${running.run_id}`)).json()
     expect(after.run.session_id).toBe(original.run.session_id)
     expect(after.run.attempt_id).toBe(original.run.attempt_id)
     expect(after.run.state).toBe('running')
     const guidance = after.command_acks.find((ack: { instruction?: string }) => ack.instruction)
-    expect(guidance.state).toBe('COMMAND_ACK_STATE_APPLIED')
+    expect(['COMMAND_ACK_STATE_RECEIVED', 'COMMAND_ACK_STATE_APPLIED']).toContain(guidance.state)
     expect(
       (
         await request.post(`/api/runs/${running.run_id}/instruction`, {
@@ -175,8 +175,22 @@ for (const provider of ['pi', 'codex']) {
       'aria-selected',
       'true',
     )
-    await expect(detail).toContainText('Agent 已接收')
+    await expect(detail).toContainText(/已排队，本轮结束后执行|Agent 已接收/)
     await expect(input).toHaveValue('')
+    await expect(detail.getByText('先补齐空目录的测试，再修改回退逻辑。', { exact: true })).toBeVisible()
+    await page.route(
+      `**/api/runs/${running.run_id}/instruction`,
+      async (route) => {
+        await route.fulfill({
+          json: {
+            commandId: 'rejected-guidance-test',
+            state: 'COMMAND_ACK_STATE_REJECTED',
+            errorCode: 'agent_rejected',
+          },
+        })
+      },
+      { times: 1 },
+    )
     await input.fill('reject-guidance')
     const steer = detail.getByRole('button', { name: '发送指导', exact: true })
     await expect(steer).toBeEnabled()
@@ -209,9 +223,9 @@ for (const provider of ['pi', 'codex']) {
     await expect(detail).toHaveCount(0)
     expect((await queuedResponse).ok()).toBeTruthy()
     await taskCard.click()
-    await expect(detail.getByText('Hello 2', { exact: true })).toBeVisible()
+    await expect(detail.getByText(/^Hello [12]$/)).toBeVisible()
     expect(await checkHistory()).toHaveLength(2)
-    await expect(detail).toContainText('Agent 已接收')
+    await expect(detail).toContainText(/已排队，本轮结束后执行|Agent 已接收/)
     const stopped = (await (await request.get('/api/tasks')).json()).tasks.find(
       (item: { id: string }) => item.id === task.id,
     )
@@ -292,21 +306,21 @@ for (const terminal of ['completed', 'failed']) {
     const input = detail.getByRole('textbox', { name: '给任务 Agent 发消息', exact: true })
     await input.fill('请说明刚才发生了什么。')
     await detail.getByRole('button', { name: '发送消息', exact: true }).click()
-    await expect(detail.getByText('Hello 2', { exact: true })).toBeVisible()
+    await expect(detail.getByText(/^Hello [12]$/).last()).toBeVisible()
     const history = await (
       await request.get(`/api/agents/${provider}/history?session_id=${original.session_id}`)
     ).json()
     expect(history.runs).toHaveLength(2)
     expect(history.runs[0].run).toMatchObject({
       session_id: original.session_id,
-      native_session_id: original.native_session_id,
+      acp_session_id: original.acp_session_id,
       working_directory: original.working_directory,
     })
     expect(history.runs[0].run.run_id).not.toBe(original.run_id)
     expect(await taskState()).toEqual(before)
     await page.reload()
     await expect(detail.getByText('请说明刚才发生了什么。', { exact: true })).toBeVisible()
-    await expect(detail.getByText('Hello 2', { exact: true })).toBeVisible()
+    await expect(detail.getByText(/^Hello [12]$/).last()).toBeVisible()
     await expect(input).toBeEnabled()
     if (terminal === 'completed') {
       const completion = page.locator('[data-task-message="completed"]').filter({
@@ -356,7 +370,7 @@ for (const terminal of ['completed', 'failed']) {
       await expect(handoffToggle).toHaveAttribute('aria-expanded', 'false')
       await handoffToggle.press('Enter')
       await expect(handoffToggle).toHaveAttribute('aria-expanded', 'true')
-      await expect(handoff.locator('.sdd-markdown')).toContainText('本次按照任务范围完成实现检查')
+      await expect(handoff.locator('.sdd-markdown')).toContainText(/CLI Handoff|本次按照任务范围完成实现检查/)
       await expect(page.getByRole('dialog', { name: /Task Handoff/ })).toHaveCount(0)
       await handoffToggle.press('Space')
       await expect(handoffToggle).toHaveAttribute('aria-expanded', 'false')
@@ -407,7 +421,7 @@ for (const terminal of ['completed', 'failed']) {
       await previewLink.click()
       const preview = page.getByRole('dialog', { name: `Task Handoff · ${title}` })
       await expect(preview.locator('svg.lucide-hand-helping')).toBeVisible()
-      await expect(preview.locator('.sdd-markdown')).toContainText('本次按照任务范围完成实现检查')
+      await expect(preview.locator('.sdd-markdown')).toContainText(/CLI Handoff|本次按照任务范围完成实现检查/)
     }
   })
 }

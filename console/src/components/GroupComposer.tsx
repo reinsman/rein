@@ -1,3 +1,5 @@
+import { ComposerConfig } from './ComposerConfig'
+import type { ConfigOverrides } from '../services/acpConfig'
 import { defaultKeymap } from '@codemirror/commands'
 import { EditorState, StateEffect, StateField } from '@codemirror/state'
 import { Decoration, EditorView, keymap, placeholder } from '@codemirror/view'
@@ -72,22 +74,49 @@ export function GroupComposer({
   requirementId: string
   agents: Agent[]
   sendMode: string
-  onSend: (parts: GroupPart[]) => Promise<boolean>
+  onSend: (parts: GroupPart[], config?: ConfigOverrides) => Promise<boolean>
 }) {
   const element = useRef<HTMLDivElement>(null)
   const editor = useRef<EditorView>(null)
   const listId = useId()
   const [query, setQuery] = useState<Query>()
   const [selected, setSelected] = useState(0)
-  const [empty, setEmpty] = useState(() => !drafts.get(requirementId)?.doc.trim())
+  const [editorState, setEditorState] = useState<{
+    scope: string
+    empty: boolean
+    recipient: string
+  }>(() => {
+    const draft = drafts.get(requirementId)
+    const addressed = [...new Set((draft?.mentions ?? []).map((item) => item.agent))]
+    return {
+      scope: requirementId,
+      empty: !draft?.doc.trim(),
+      recipient: addressed.length === 1 ? addressed[0] : '',
+    }
+  })
+  const initialDraft = drafts.get(requirementId)
+  const initialAddressed = [...new Set((initialDraft?.mentions ?? []).map((item) => item.agent))]
+  const empty =
+    editorState.scope === requirementId ? editorState.empty : !initialDraft?.doc.trim()
+  const recipient =
+    editorState.scope === requirementId
+      ? editorState.recipient
+      : initialAddressed.length === 1
+        ? initialAddressed[0]
+        : ''
   const [sending, setSending] = useState(false)
+  const configScope = `${requirementId}:${recipient}`
+  const [configEntry, setConfigEntry] = useState<{ scope: string; value: ConfigOverrides }>({
+    scope: configScope,
+    value: {},
+  })
+  const config = configEntry.scope === configScope ? configEntry.value : {}
+  const setConfig = (value: ConfigOverrides) => setConfigEntry({ scope: configScope, value })
   const busy = useRef(false)
   const keyboard = useRef<(event: KeyboardEvent) => boolean>(() => false)
   const candidates = query
-    ? agents.filter(
-        (agent) =>
-          !agent.retired_remote &&
-          agent.name.toLocaleLowerCase().includes(query.text.toLocaleLowerCase()),
+    ? agents.filter((agent) =>
+        agent.name.toLocaleLowerCase().includes(query.text.toLocaleLowerCase()),
       )
     : []
   const index = Math.min(selected, candidates.length - 1)
@@ -127,7 +156,7 @@ export function GroupComposer({
     setSending(true)
     setQuery(undefined)
     try {
-      if (await onSend(partsFrom(view.state))) {
+      if (await onSend(partsFrom(view.state), recipient ? config : undefined)) {
         if (editor.current === view && view.state.doc === submitted) {
           view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' } })
           view.focus()
@@ -177,8 +206,8 @@ export function GroupComposer({
     }
   })
   useEffect(() => {
-    if (!element.current) return
     const draft = drafts.get(requirementId)
+    if (!element.current) return
     const view = new EditorView({
       parent: element.current,
       state: EditorState.create({
@@ -207,7 +236,12 @@ export function GroupComposer({
               const doc = update.state.doc.toString()
               if (doc) drafts.set(requirementId, { doc, mentions: update.state.field(mentions) })
               else drafts.delete(requirementId)
-              setEmpty(!doc.trim())
+              const addressed = [...new Set(update.state.field(mentions).map((item) => item.agent))]
+              setEditorState({
+                scope: requirementId,
+                empty: !doc.trim(),
+                recipient: addressed.length === 1 ? addressed[0] : '',
+              })
             }
             if (update.docChanged || update.selectionSet) {
               setQuery(queryAt(update.state))
@@ -258,6 +292,7 @@ export function GroupComposer({
         </div>
       )}
       <div ref={element} className="group-compose-editor" />
+      {recipient && <ComposerConfig agent={recipient} session="" active={false} draft={config} onDraft={setConfig} />}
       <div className="composer-actions">
         <span className="spacer" />
         <ChatSendButton

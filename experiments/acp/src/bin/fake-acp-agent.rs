@@ -1,0 +1,445 @@
+#[path = "../fixture_workflow.rs"]
+mod fixture_workflow;
+use agent_client_protocol::v1::schema::*;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+use std::time::Duration;
+
+#[derive(Default)]
+struct Settings {
+    model: String,
+    thought: String,
+    mode: String,
+}
+impl Settings {
+    fn options(&self) -> Vec<SessionConfigOption> {
+        let thought_values = if self.model == "small" {
+            vec!["low"]
+        } else {
+            vec!["low", "high"]
+        };
+        vec![
+            SessionConfigOption::select(
+                "model",
+                "Model",
+                self.model.clone(),
+                vec![
+                    SessionConfigSelectOption::new("large", "Large"),
+                    SessionConfigSelectOption::new("small", "Small"),
+                ],
+            )
+            .category(SessionConfigOptionCategory::Model),
+            SessionConfigOption::select(
+                "thought",
+                "Thought",
+                self.thought.clone(),
+                thought_values
+                    .into_iter()
+                    .map(|v| SessionConfigSelectOption::new(v, v))
+                    .collect::<Vec<_>>(),
+            )
+            .category(SessionConfigOptionCategory::ThoughtLevel),
+            SessionConfigOption::select(
+                "mode",
+                "Mode",
+                self.mode.clone(),
+                vec![
+                    SessionConfigSelectOption::new("workspace-write", "Workspace"),
+                    SessionConfigSelectOption::new("read-only", "Read only"),
+                ],
+            )
+            .category(SessionConfigOptionCategory::Mode),
+        ]
+    }
+}
+use agent_client_protocol::{Agent, Result, Stdio};
+
+fn trace(method: &str, details: serde_json::Value) {
+    use std::io::Write;
+    if let Some(path) = std::env::var_os("REIN_FAKE_TRACE")
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+    {
+        let _ = writeln!(
+            file,
+            "{}",
+            serde_json::json!({"pid":std::process::id(),"method":method,"details":details})
+        );
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let settings = Arc::new(Mutex::new(Settings {
+        model: "large".into(),
+        thought: "high".into(),
+        mode: "workspace-write".into(),
+    }));
+    let initial = settings.clone();
+    let loaded = settings.clone();
+    let resumed = settings.clone();
+    let probed = settings.clone();
+    let changed = settings.clone();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancellation = cancelled.clone();
+    let response_number = Arc::new(AtomicUsize::new(0));
+    let supports_restore = std::env::var_os("REIN_FAKE_NO_RESTORE").is_none();
+    let missing_session = std::env::var_os("REIN_FAKE_MISSING_SESSION").is_some();
+    let load_only = std::env::var_os("REIN_FAKE_LOAD_ONLY").is_some();
+    let new_id = if std::env::var_os("REIN_AGENT_NAME").is_some() {
+        format!("fake-session-{}", std::process::id())
+    } else {
+        "fake-session".into()
+    };
+    Agent
+        .v1()
+        .on_receive_request(
+            async move |request: InitializeRequest, responder, _| {
+                trace("initialize", serde_json::Value::Null);
+                responder.respond(
+                    InitializeResponse::new(request.protocol_version).agent_capabilities(
+                        AgentCapabilities::new()
+                            .load_session(supports_restore)
+                            .session_capabilities(if supports_restore {
+                                let cap=SessionCapabilities::new().options(SessionOptionsCapabilities::new()).additional_directories(SessionAdditionalDirectoriesCapabilities::new());
+                                if load_only {cap} else {cap.resume(SessionResumeCapabilities::new())}
+                            } else {
+                                SessionCapabilities::new()
+                            }),
+                    ),
+                )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |_: SessionOptionsRequest, responder, _| {
+                trace("session/options", serde_json::Value::Null);
+                responder.respond(
+                    SessionOptionsResponse::new().config_options(probed.lock().unwrap().options()),
+                )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: NewSessionRequest, responder, _| {
+                trace("session/new",serde_json::json!({"cwd":request.cwd,"additional_directories":request.additional_directories}));
+                let options = initial.lock().unwrap().options();
+                {
+                    responder.respond(
+                        NewSessionResponse::new(SessionId::new(new_id.clone()))
+                            .config_options(options),
+                    )
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: LoadSessionRequest, responder, connection| {
+                trace("session/load",serde_json::json!({"session_id":request.session_id}));
+                if !supports_restore {return responder.respond_with_error(agent_client_protocol::Error::invalid_params());}
+                if missing_session || !request.session_id.to_string().starts_with("fake-session") {
+                    return responder.respond_with_error(agent_client_protocol::v1::schema::Error::session_not_found(request.session_id.clone()).into());
+                }
+                connection.send_notification(SessionNotification::new(
+                    request.session_id,
+                    SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+                        TextContent::new("historical response"),
+                    ))),
+                ))?;
+                responder.respond(
+                    LoadSessionResponse::new().config_options(loaded.lock().unwrap().options()),
+                )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: ResumeSessionRequest, responder, _| {
+                trace("session/resume", serde_json::Value::Null);
+                if !supports_restore {return responder.respond_with_error(agent_client_protocol::Error::invalid_params());}
+                if missing_session || !request.session_id.to_string().starts_with("fake-session") {
+                    return responder.respond_with_error(agent_client_protocol::v1::schema::Error::session_not_found(request.session_id.clone()).into());
+                }
+                responder.respond(
+                    ResumeSessionResponse::new().config_options(resumed.lock().unwrap().options()),
+                )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_notification(
+            async move |_: CancelNotification, _| {
+                cancellation.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_request(
+            async move |request: SetSessionConfigOptionRequest, responder, _| {
+                let value = serde_json::to_value(&request.value).unwrap();
+                let value = value["value"].as_str().unwrap_or_default();
+                let mut settings = settings.lock().unwrap();
+                match (request.config_id.to_string().as_str(), value) {
+                    ("model", "large" | "small") => {
+                        settings.model = value.into();
+                        if value == "small" {
+                            settings.thought = "low".into();
+                        }
+                    }
+                    ("mode", "workspace-write" | "read-only") => settings.mode = value.into(),
+                    ("thought", "low") => settings.thought = value.into(),
+                    ("thought", "high") if settings.model == "large" => {
+                        settings.thought = value.into()
+                    }
+                    _ => {
+                        return responder
+                            .respond_with_error(agent_client_protocol::Error::invalid_params());
+                    }
+                }
+                responder.respond(SetSessionConfigOptionResponse::new(settings.options()))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: PromptRequest, responder, connection| {
+                let cancelled = cancelled.clone();
+                let changed = changed.clone();
+                let response_number = response_number.clone();
+                connection.clone().spawn(async move {
+                    trace("session/prompt",serde_json::json!({"session_id":request.session_id,"prompt":request.prompt}));
+                    let prompt = request
+                        .prompt
+                        .iter()
+                        .filter_map(|block| match block {
+                            ContentBlock::Text(text) => Some(text.text.as_str()),
+                            _ => None,
+                        })
+                        .next_back()
+                        .unwrap_or_default()
+                        .to_owned();
+                    let (task_directory,ready)=fixture_workflow::prepare(&prompt,cancelled.clone()).await.map_err(|error|agent_client_protocol::Error::internal_error().data(serde_json::json!({"message":error.to_string()})))?;
+                    if !ready {cancelled.store(false,Ordering::SeqCst);return responder.respond(PromptResponse::new(StopReason::Cancelled));}
+                    let task_approval=task_directory.as_ref().is_some_and(|directory|directory.join("require-approval").exists());
+                    let spec_control=prompt.rsplit_once("\nREIN_SPEC_USER_MESSAGE:\n").and_then(|(_,body)|serde_json::from_str::<serde_json::Value>(body).ok()).and_then(|body|body["text"].as_str().map(str::to_owned));
+                    if spec_control.as_deref()==Some("fixture-crash"){std::process::exit(23);}
+                    if prompt == "config-update" {
+                        let options = {
+                            let mut settings = changed.lock().unwrap();
+                            settings.model = "small".into();
+                            settings.thought = "low".into();
+                            settings.options()
+                        };
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(options)),
+                        ))?;
+                    }
+                    if prompt == "env" {
+                        let value = std::env::var("REIN_FAKE_SENTINEL").unwrap_or_default();
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                ContentBlock::Text(TextContent::new(value)),
+                            )),
+                        ))?;
+                    }
+                    if prompt == "checkpoint" {
+                        let result = tokio::task::spawn_blocking(||std::process::Command::new("rein").args(["context","checkpoint","save","--completed","fixture completed","--remaining","next task","--next-action","validate","--json"]).output()).await.map_err(agent_client_protocol::Error::into_internal_error)?.map_err(agent_client_protocol::Error::into_internal_error)?;
+                        if !result.status.success() {
+                            return responder.respond_with_error(agent_client_protocol::Error::internal_error().data(serde_json::json!({"message":String::from_utf8_lossy(&result.stderr)})));
+                        }
+                        connection.send_notification(SessionNotification::new(request.session_id.clone(),SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(String::from_utf8_lossy(&result.stdout).into_owned()))))))?;
+                    }
+                    if prompt == "cli" {
+                        let executable =
+                            std::env::var("REIN_FAKE_CLI").unwrap_or_else(|_| "rein".into());
+                        let output = tokio::task::spawn_blocking(move || {
+                            std::process::Command::new(executable)
+                                .arg("--help")
+                                .output()
+                        })
+                        .await
+                        .map_err(agent_client_protocol::Error::into_internal_error)?
+                        .map_err(agent_client_protocol::Error::into_internal_error)?;
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                ContentBlock::Text(TextContent::new(format!(
+                                    "cli exit {}",
+                                    output.status.code().unwrap_or(-1)
+                                ))),
+                            )),
+                        ))?;
+                    }
+                    if prompt == "crash-with-child" {
+                        let child = std::process::Command::new("sleep")
+                            .arg("120")
+                            .spawn()
+                            .map_err(agent_client_protocol::Error::into_internal_error)?;
+                        if let Some(path) = std::env::var_os("REIN_FAKE_CHILD_PID") {
+                            std::fs::write(path, child.id().to_string())
+                                .map_err(agent_client_protocol::Error::into_internal_error)?;
+                        }
+                        std::process::exit(17);
+                    }
+                    if prompt == "execution" || prompt == "execution-pause" || prompt == "arguments-large" {
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::AgentThoughtChunk(ContentChunk::new(
+                                ContentBlock::Text(TextContent::new("检查仓库结构。")),
+                            )),
+                        ))?;
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::ToolCall(
+                                ToolCall::new("execution-tool", "bash")
+                                    .raw_input(serde_json::json!({"command": if prompt == "arguments-large" { "ls ".repeat(200) } else { "ls -la".to_owned() }}))
+                                    .raw_output(serde_json::json!({"output":"文件A\n文件B"}))
+                                    .status(ToolCallStatus::Completed),
+                            ),
+                        ))?;
+                        if prompt == "execution" {
+                            connection.send_notification(SessionNotification::new(request.session_id.clone(),
+                                SessionUpdate::ToolCall(ToolCall::new("read-tool", "read").raw_input(serde_json::json!({"path":"missing.txt"})).status(ToolCallStatus::Failed))))?;
+                        }
+                        if prompt == "execution-pause" {
+                            while !cancelled.swap(false, Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(10)).await; }
+                            return responder.respond(PromptResponse::new(StopReason::Cancelled));
+                        }
+                    }
+                    if prompt == "fail" {
+                        return responder
+                            .respond_with_error(agent_client_protocol::Error::invalid_params());
+                    }
+                    if prompt == "malformed" {
+                        println!("this-is-not-json");
+                        std::process::exit(17);
+                    }
+                    if prompt == "child" {
+                        let mut child = std::process::Command::new("sleep")
+                            .arg("120")
+                            .spawn()
+                            .map_err(agent_client_protocol::Error::into_internal_error)?;
+                        let pid = child.id();
+                        if let Some(path)=std::env::var_os("REIN_FAKE_CHILD_PID"){std::fs::write(path,pid.to_string()).map_err(agent_client_protocol::Error::into_internal_error)?;}
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                ContentBlock::Text(TextContent::new(pid.to_string())),
+                            )),
+                        ))?;
+                        while child
+                            .try_wait()
+                            .map_err(agent_client_protocol::Error::into_internal_error)?
+                            .is_none()
+                        {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                    }
+                    if prompt == "crash" {
+                        std::process::exit(17);
+                    }
+                    if prompt == "hang" || prompt == "hang-ack" {
+                        std::future::pending::<()>().await;
+                    }
+                    if prompt == "slow" {
+                        for _ in 0..100 {
+                            if cancelled.swap(false, Ordering::SeqCst) {
+                                return responder
+                                    .respond(PromptResponse::new(StopReason::Cancelled));
+                            }
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    }
+                    if prompt == "cancel" {
+                        while !cancelled.load(Ordering::SeqCst) {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        cancelled.store(false, Ordering::SeqCst);
+                        return responder.respond(PromptResponse::new(StopReason::Cancelled));
+                    }
+                    if prompt == "permission" || prompt == "approval" || prompt == "long-approval" || task_approval || spec_control.as_deref()==Some("fixture-approval") {
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::ToolCall(ToolCall::new("fake-tool", "Fixture tool").raw_input(serde_json::json!({"command":"echo fixture","cwd":std::env::current_dir().ok()}))),
+                        ))?;
+                        let response = connection
+                            .send_request(RequestPermissionRequest::new(
+                                request.session_id.clone(),
+                                ToolCallUpdate::new(
+                                    "fake-tool",
+                                    ToolCallUpdateFields::new().title(if prompt == "long-approval" { "Long approval ".repeat(180) } else { "Fixture tool".to_owned() }).raw_input(serde_json::json!({"command":"echo fixture","cwd":std::env::current_dir().ok(),"arguments":"TOOL_ARGUMENTS_ONLY_IN_DETAILS"})),
+                                ),
+                                vec![
+                                    PermissionOption::new(
+                                        "allow",
+                                        "Allow once",
+                                        PermissionOptionKind::AllowOnce,
+                                    ),
+                                    PermissionOption::new(
+                                        "always",
+                                        "Always",
+                                        PermissionOptionKind::AllowAlways,
+                                    ),
+                                    PermissionOption::new(
+                                        "deny",
+                                        "Deny",
+                                        PermissionOptionKind::RejectOnce,
+                                    ),
+                                ],
+                            ))
+                            .block_task()
+                            .await?;
+                        let result = match response.outcome {
+                            RequestPermissionOutcome::Selected(selected) => {
+                                selected.option_id.to_string()
+                            }
+                            _ => {
+                                cancelled.store(false, Ordering::SeqCst);
+                                return responder
+                                    .respond(PromptResponse::new(StopReason::Cancelled));
+                            }
+                        };
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                                "fake-tool",
+                                ToolCallUpdateFields::new()
+                                    .raw_output(serde_json::json!(result))
+                                    .status(ToolCallStatus::Completed),
+                            )),
+                        ))?;
+                    }
+                    if let Some(directory)=task_directory {
+                        let task_prompt=prompt.clone();
+                        tokio::task::spawn_blocking(move||fixture_workflow::submit_task(&task_prompt,&directory)).await.map_err(agent_client_protocol::Error::into_internal_error)?.map_err(|error|agent_client_protocol::Error::internal_error().data(serde_json::json!({"message":error.to_string()})))?;
+                    }
+                    let receipt_prompt=prompt.clone();
+                    let receipt=tokio::task::spawn_blocking(move||fixture_workflow::platform_receipt(&receipt_prompt)).await.map_err(agent_client_protocol::Error::into_internal_error)?.map_err(|error|agent_client_protocol::Error::internal_error().data(serde_json::json!({"message":error.to_string()})))?;
+                    let chunks = if let Some(receipt) = receipt {
+                        vec![match receipt {
+                            serde_json::Value::String(text) => text,
+                            other => other.to_string(),
+                        }]
+                    } else if std::env::var_os("REIN_FAKE_CONSOLE").is_some() {
+                        vec!["Hello ".into(), (response_number.fetch_add(1,Ordering::Relaxed)+1).to_string()]
+                    } else {vec!["fake ".into(),"response".into()]};
+                    for chunk in chunks {
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                ContentBlock::Text(TextContent::new(chunk)),
+                            )),
+                        ))?;
+                    }
+                    responder.respond(PromptResponse::new(StopReason::EndTurn))
+                })?;
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .connect_to(Stdio::new())
+        .await
+}

@@ -93,6 +93,9 @@ impl LocalRuntime {
                 "请先结束此会话及其侧边对话中的执行，再删除"
             );
         }
+        for session in &sessions {
+            self.acp_pool.close(&format!("{agent}:{session}")).await?;
+        }
         // System notifications can schedule uploads independently of execution.
         // Keep the upload lock through the purge so a removed OV session cannot be recreated.
         let mut uploads = self.memory_uploads.lock().await;
@@ -147,9 +150,6 @@ impl LocalRuntime {
         transaction.commit().await?;
         self.touch();
         drop(uploads);
-        for fork in forks {
-            self.remove_fork_file(&fork);
-        }
         Ok(())
     }
 }
@@ -159,6 +159,11 @@ pub(super) async fn purge_session(
     id: &str,
 ) -> Result<()> {
     for statement in [
+        "DELETE FROM acp_turns WHERE attempt_id IN (SELECT id FROM acp_attempts WHERE session_id=?)",
+        "DELETE FROM acp_attempts WHERE session_id=?",
+        "DELETE FROM acp_session_config WHERE session_id=?",
+        "DELETE FROM acp_queued_prompts WHERE session_id=?",
+        "DELETE FROM acp_checkpoints WHERE session_id=?",
         "DELETE FROM local_commands WHERE run_id IN (SELECT id FROM local_runs WHERE session_id=?)",
         "DELETE FROM local_events WHERE run_id IN (SELECT id FROM local_runs WHERE session_id=?)",
         "DELETE FROM local_runs WHERE session_id=?",

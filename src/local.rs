@@ -7,18 +7,19 @@ pub(crate) use history::SessionOwner;
 #[path = "local_memory_recording.rs"]
 mod memory_recording;
 
-use crate::execution::proto::{self as pb, execution_event};
+use crate::acp::config::ConfigOverrides;
+use crate::acp::{
+    client::Launch,
+    runtime::{AcpRuntime, ControlHandle},
+};
+use crate::execution::events::{self as pb, execution_event};
 use crate::{
     agent_access::{AgentContext, RunRole},
     agents::{
-        AgentConfig, AgentFiles, AgentType, Permissions,
+        AgentConfig, AgentFiles, Permissions,
         memory::{self, MemoryConfig, MemoryEntry},
-        type_config::{TypeConfiguration, TypeDefaults},
     },
-    execution::{
-        Backend, ExecutionManager, LocalEvent, LocalRun,
-        native::{NativeBackend, NativeControl},
-    },
+    execution::{ExecutionManager, LocalEvent, LocalRun},
     store::LocalStore,
 };
 use anyhow::{Context, Result, ensure};
@@ -37,7 +38,7 @@ use uuid::Uuid;
 
 struct Active {
     agent: String,
-    control: NativeControl,
+    control: ControlHandle,
     task: Option<JoinHandle<()>>,
     token: String,
     context: AgentContext,
@@ -48,6 +49,7 @@ pub struct LocalRuntime {
     pub store: LocalStore,
     pub directory: PathBuf,
     pub(crate) execution: ExecutionManager,
+    pub(crate) acp_pool: crate::acp::pool::SessionPool,
     active: Arc<Mutex<HashMap<String, Active>>>,
     pub(crate) operations: Arc<Mutex<()>>,
     pending_deletions: Arc<std::sync::RwLock<Vec<(String, String)>>>,
@@ -113,6 +115,9 @@ pub(crate) struct RunContext {
     pub spec_id: Option<String>,
     pub task_id: Option<String>,
     pub role: RunRole,
+    pub config: ConfigOverrides,
+    pub session_config: Option<ConfigOverrides>,
+    pub spec_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,11 +185,13 @@ impl LocalRuntime {
             fs::create_dir_all(&path)?;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
         }
+        crate::acp::ledger::recover(&directory).await?;
         let runtime = Self {
             agents: AgentFiles(directory.join("agents")),
             directory,
             store,
             execution: ExecutionManager::default(),
+            acp_pool: Default::default(),
             active: Default::default(),
             operations: Default::default(),
             pending_deletions: Default::default(),
@@ -201,29 +208,26 @@ impl LocalRuntime {
         for (kind, id) in pending {
             runtime.finish_project_deletion(&kind, &id).await?;
         }
-        for provider in [AgentType::Codex, AgentType::Pi] {
-            if let Err(error) = runtime.agents.initialize_type_config_mode(provider) {
-                eprintln!(
-                    "reind: could not initialize {} configuration: {error:#}",
-                    provider.name()
-                );
-            }
-        }
-        let rows = sqlx::query("SELECT id,snapshot,EXISTS(SELECT 1 FROM group_agent_sessions g
-            WHERE g.session_id=local_runs.session_id) AS group_run
-            FROM local_runs WHERE json_extract(snapshot,'$.state') NOT IN ('completed','failed','cancelled')").fetch_all(&runtime.store.pool).await?;
+        sqlx::query("UPDATE acp_queued_prompts SET state='interrupted' WHERE state IN ('queued','dispatched')").execute(&runtime.store.pool).await?;
+        let rows = sqlx::query("SELECT id,snapshot FROM local_runs WHERE json_extract(snapshot,'$.state') NOT IN ('completed','failed','cancelled')").fetch_all(&runtime.store.pool).await?;
         for row in rows {
             let mut run: LocalRun = serde_json::from_str(row.get("snapshot"))?;
             run.state = "failed".into();
-            run.error = Some(if row.get::<bool, _>("group_run") {
-                "服务重启中断了本轮执行，可以再次 @ 该 Agent 继续。".into()
-            } else {
-                "Daemon interrupted this execution; start a new conversation. Remote execution may still be running.".into()
-            });
-            sqlx::query("UPDATE local_sessions SET blocked=1 WHERE id=?")
+            run.error = Some("Daemon interrupted this execution; the next turn can rebuild the conversation from Rein history.".into());
+            sqlx::query("UPDATE local_sessions SET acp_id=NULL,blocked=0 WHERE id=?")
                 .bind(&run.session_id)
                 .execute(&runtime.store.pool)
                 .await?;
+            sqlx::query("UPDATE acp_attempts SET state='failed' WHERE id=?")
+                .bind(&run.attempt_id)
+                .execute(&runtime.store.pool)
+                .await?;
+            sqlx::query(
+                "UPDATE acp_turns SET state='interrupted' WHERE attempt_id=? AND state='running'",
+            )
+            .bind(&run.attempt_id)
+            .execute(&runtime.store.pool)
+            .await?;
             runtime.save_run(&mut run).await?;
         }
         Ok(runtime)
@@ -232,9 +236,7 @@ impl LocalRuntime {
         let _guard = self.operations.lock().await;
         config.enabled = false;
         config.memory = memory::configure(&config.name, config.memory, None);
-        config.ensure_native()?;
         config.validate()?;
-        self.agents.prepare_type_directory(config.provider)?;
         self.agents.add(&config)?;
         self.touch();
         Ok(config)
@@ -245,73 +247,103 @@ impl LocalRuntime {
     pub(crate) fn touch(&self) {
         self.notify.send_modify(|v| *v = v.wrapping_add(1));
     }
-    pub async fn type_configuration(&self, provider: AgentType) -> Result<TypeConfiguration> {
+    pub async fn probe_agent(&self, name: &str) -> Result<Value> {
         let _guard = self.operations.lock().await;
-        self.agents.type_configuration(provider)
+        let config = self.agents.get(name)?;
+        let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&config)?));
+        let launch = config.probe_launch(&self.directory)?;
+        let cwd = launch.cwd.clone();
+        let output = crate::acp::client::probe(launch).await;
+        match output {
+            Ok((initialized, options)) => {
+                sqlx::query("INSERT INTO acp_agent_capabilities (agent_id,initialized,session_options,config_fingerprint,working_directory,last_error) VALUES(?,?,?,?,?,NULL) ON CONFLICT(agent_id) DO UPDATE SET initialized=excluded.initialized,session_options=excluded.session_options,config_fingerprint=excluded.config_fingerprint,working_directory=excluded.working_directory,last_error=NULL,probed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+                    .bind(name).bind(serde_json::to_string(&initialized)?).bind(serde_json::to_string(&options)?).bind(fingerprint).bind(cwd.to_string_lossy().as_ref()).execute(&self.store.pool).await?;
+            }
+            Err(error) => {
+                // Error strings may contain credential values returned by external programs.
+                // Store a diagnostic category only and preserve the last successful snapshot.
+                sqlx::query("INSERT INTO acp_agent_capabilities(agent_id,initialized,last_error) VALUES(?,'null',?) ON CONFLICT(agent_id) DO UPDATE SET last_error=excluded.last_error")
+                    .bind(name).bind("ACP probe failed").execute(&self.store.pool).await?;
+                return Err(error);
+            }
+        }
+        self.touch();
+        self.agent_capabilities(name).await
     }
-    pub async fn type_defaults(&self, provider: AgentType) -> Result<TypeDefaults> {
-        let _guard = self.operations.lock().await;
-        self.agents
-            .type_defaults(provider, self.agents.independent_config(provider)?)
-    }
-    pub async fn set_type_config_mode(
-        &self,
-        provider: AgentType,
-        independent: bool,
-    ) -> Result<TypeConfiguration> {
-        let _guard = self.operations.lock().await;
-        let source = if independent {
-            self.agents
-                .list()?
-                .into_iter()
-                .filter(|agent| agent.provider == provider && !agent.retired_remote)
-                .filter_map(|agent| agent.native_config)
-                .find(|path| path.exists())
+
+    pub async fn agent_capabilities(&self, name: &str) -> Result<Value> {
+        let config = self.agents.get(name)?;
+        let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&config)?));
+        let row = sqlx::query("SELECT * FROM acp_agent_capabilities WHERE agent_id=?")
+            .bind(name)
+            .fetch_optional(&self.store.pool)
+            .await?;
+        Ok(if let Some(row) = row {
+            let initialized: String = row.get("initialized");
+            let options: Option<String> = row.get("session_options");
+            let saved: Option<String> = row.get("config_fingerprint");
+            json!({"agent":name,"initialized":serde_json::from_str::<Value>(&initialized)?,
+                "config_options":options.as_deref().map(serde_json::from_str::<Value>).transpose()?.unwrap_or(json!([])),
+                "probed_at":row.get::<String,_>("probed_at"),"working_directory":row.get::<Option<String>,_>("working_directory"),
+                "last_error":row.get::<Option<String>,_>("last_error"),"stale":saved.as_deref()!=Some(fingerprint.as_str())})
         } else {
-            None
+            json!({"agent":name,"initialized":null,"config_options":[],"stale":true})
+        })
+    }
+
+    pub async fn session_config(&self, id: &str) -> Result<Value> {
+        let row = sqlx::query("SELECT agent_id,revision,desired,effective FROM local_sessions s LEFT JOIN acp_session_config c ON s.id=c.session_id WHERE s.id=?")
+            .bind(id).fetch_optional(&self.store.pool).await?.context("session not found")?;
+        let agent_id: String = row.get("agent_id");
+        let desired: Option<String> = row.get("desired");
+        let effective: Option<String> = row.get("effective");
+        let capabilities = self.agent_capabilities(&agent_id).await?;
+        let effective = effective
+            .as_deref()
+            .map(serde_json::from_str::<Value>)
+            .transpose()?
+            .unwrap_or(json!([]));
+        let available = if effective
+            .as_array()
+            .is_some_and(|values| !values.is_empty())
+        {
+            effective.clone()
+        } else {
+            capabilities["config_options"].clone()
         };
-        self.agents
-            .set_independent_config(provider, independent, source.as_deref())?;
-        self.touch();
-        self.agents.type_configuration(provider)
+        Ok(
+            json!({"session_id":id,"agent_id":agent_id,"revision":row.get::<Option<i64>,_>("revision").unwrap_or_default(),
+            "desired":desired.as_deref().map(serde_json::from_str::<Value>).transpose()?.unwrap_or(json!({})),
+            "effective":effective,"available":available}),
+        )
     }
-    pub async fn update_type_config(
+
+    pub async fn update_session_config(
         &self,
-        provider: AgentType,
-        name: &str,
-        content: &str,
-        previous: &str,
-    ) -> Result<Option<TypeDefaults>> {
+        id: &str,
+        patch: ConfigOverrides,
+        reset: bool,
+        revision: Option<i64>,
+    ) -> Result<Value> {
         let _guard = self.operations.lock().await;
+        let current = self.session_config(id).await?;
+        let current_revision = current["revision"].as_i64().unwrap_or_default();
         ensure!(
-            self.agents.independent_config(provider)?,
-            "请先开启独立配置再编辑配置文件"
+            revision.is_none_or(|value| value == current_revision),
+            "session configuration changed; refresh and retry"
         );
-        let agents = self.agents.list()?;
-        let active = self.active.lock().await;
-        ensure!(
-            !active.values().any(|active| agents.iter().any(|agent| {
-                agent.name == active.agent && agent.provider == provider && !agent.retired_remote
-            })),
-            "请等此类型的 Agent 执行结束后再保存配置"
-        );
-        drop(active);
-        self.agents
-            .save_type_file(provider, name, content, previous)?;
+        let mut desired = if reset {
+            ConfigOverrides::default()
+        } else {
+            serde_json::from_value(current["desired"].clone())?
+        };
+        desired.overlay(patch);
+        sqlx::query("INSERT INTO acp_session_config(session_id,revision,desired) VALUES(?,?,?) ON CONFLICT(session_id) DO UPDATE SET desired=excluded.desired,revision=excluded.revision")
+            .bind(id).bind(current_revision+1).bind(serde_json::to_string(&desired)?).execute(&self.store.pool).await?;
         self.touch();
-        Ok(self.agents.type_defaults(provider, true).ok())
+        self.session_config(id).await
     }
-    pub async fn set_default_permissions(
-        &self,
-        provider: AgentType,
-        permissions: Permissions,
-    ) -> Result<()> {
-        let _guard = self.operations.lock().await;
-        self.agents
-            .save_default_permissions(provider, permissions)?;
-        self.touch();
-        Ok(())
-    }
+
     pub async fn set_enabled(&self, name: &str, enabled: bool) -> Result<AgentConfig> {
         self.set_enabled_for(name, enabled, None).await
     }
@@ -333,6 +365,9 @@ impl LocalRuntime {
         if !enabled {
             self.ensure_idle(name).await?;
         }
+        if !enabled {
+            self.acp_pool.close_agent(name).await?;
+        }
         let updated = self.agents.set_enabled(name, enabled)?;
         self.touch();
         Ok(updated)
@@ -346,6 +381,7 @@ impl LocalRuntime {
         self.ensure_idle(name).await?;
         let mut config = self.agents.get(name)?;
         patch(&mut config)?;
+        self.acp_pool.close_agent(name).await?;
         let updated = self.agents.update(name, config)?;
         self.touch();
         Ok(updated)
@@ -354,6 +390,7 @@ impl LocalRuntime {
     pub async fn update_agent(&self, name: &str, config: AgentConfig) -> Result<AgentConfig> {
         let _guard = self.operations.lock().await;
         self.ensure_idle(name).await?;
+        self.acp_pool.close_agent(name).await?;
         let updated = self.agents.update(name, config)?;
         self.touch();
         Ok(updated)
@@ -365,6 +402,7 @@ impl LocalRuntime {
             "clear the main Agent assignment in Console first"
         );
         self.ensure_idle(name).await?;
+        self.acp_pool.close_agent(name).await?;
         self.agents.remove(name)?;
         self.touch();
         Ok(())
@@ -728,7 +766,6 @@ impl LocalRuntime {
             return Ok(serde_json::from_str(row.get("snapshot"))?);
         }
         let mut config = self.agents.get(&agent_id)?;
-        config.ensure_native()?;
         let directory = fork_directory
             .or(context.directory)
             .map(|path| -> Result<PathBuf> {
@@ -744,38 +781,14 @@ impl LocalRuntime {
         }
         ensure!(config.enabled, "agent is down; run `rein agent up <name>`");
         self.ensure_idle(&agent_id).await?;
-        let mut session_config = config.clone();
-        session_config.enabled = true;
-        // Session instructions are saved independently of the execution backend identity.
-        session_config.personalization = None;
-        session_config.memory = None;
-        // Older sessions omitted full access from the configuration hash.
-        session_config.permissions = session_config
-            .permissions
-            .filter(|p| *p != Permissions::FullAccess);
-        // Hash the old on-disk representation when matching pre-native-key sessions.
-        let fingerprint = serde_json::to_string(&session_config)?.replacen(
-            ",\"directory\":",
-            ",\"a2a\":null,\"directory\":",
-            1,
+        let configuration = format!(
+            "acp:{:x}",
+            Sha256::digest(serde_json::to_vec(&json!({
+                "command":config.command,"args":config.args,"directory":config.directory,"env":config.env,
+                "env_passthrough":config.env_passthrough,"secret_refs":config.secret_refs,"mcp":config.mcp_servers,"permissions":config.permissions
+            }))?)
         );
-        let legacy_configuration = format!("{:x}", Sha256::digest(fingerprint.as_bytes()));
-        let managed_configuration = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&json!([
-                legacy_configuration,
-                self.agents.type_directory(config.provider)
-            ]))?)
-        );
-        let provider = config.provider.name();
-        let independent_key = format!("native:{provider}");
-        let default_key = format!("{independent_key}:default");
-        let mut session_independent = Some(self.agents.independent_config(config.provider)?);
-        let configuration = if session_independent == Some(true) {
-            &independent_key
-        } else {
-            &default_key
-        };
+        let provider = config.provider.clone();
         let session_id = session_id.unwrap_or_else(|| Uuid::new_v4().to_string());
         ensure!(
             Uuid::parse_str(&session_id).is_ok(),
@@ -795,15 +808,10 @@ impl LocalRuntime {
                     .is_none_or(|(_, owner)| owner == &agent_id),
             "请在所属需求群聊中通过 @ 继续此会话"
         );
-        let existing = sqlx::query(
-            "SELECT *, context_id IS NOT NULL OR EXISTS (
-                SELECT 1 FROM local_runs WHERE session_id=local_sessions.id
-                    AND json_extract(snapshot,'$.native')=0
-             ) AS retired_remote FROM local_sessions WHERE id=?",
-        )
-        .bind(&session_id)
-        .fetch_optional(&self.store.pool)
-        .await?;
+        let existing = sqlx::query("SELECT * FROM local_sessions WHERE id=?")
+            .bind(&session_id)
+            .fetch_optional(&self.store.pool)
+            .await?;
         let saved_context = existing
             .as_ref()
             .and_then(|row| row.get::<Option<String>, _>("chat_context"));
@@ -818,58 +826,22 @@ impl LocalRuntime {
                 "请在此会话所属的需求或 Spec 中继续对话"
             );
         }
-        // A group keeps its local conversation identity even if a provider change or an
-        // interrupted execution makes its previous native session unsuitable for resume.
-        let reset_group_backend = group_owner.is_some()
-            && existing.as_ref().is_some_and(|row| {
-                let saved = row.get::<String, _>("config_hash");
-                row.get::<i64, _>("blocked") != 0
-                    || (saved != independent_key && saved != default_key)
-            });
-        let native_id = if let Some(row) = &existing {
+        let reset_backend = existing
+            .as_ref()
+            .is_some_and(|row| row.get::<String, _>("config_hash") != configuration);
+        let acp_id = if let Some(row) = &existing {
             ensure!(
                 row.get::<String, _>("agent_id") == agent_id,
                 "session belongs to a different agent"
             );
             ensure!(
-                row.get::<i64, _>("blocked") == 0 || reset_group_backend,
-                "previous execution could not confirm shutdown; start a new conversation"
+                row.get::<i64, _>("blocked") == 0,
+                "previous execution could not confirm process cleanup"
             );
-            ensure!(
-                !row.get::<bool, _>("retired_remote"),
-                "旧远程会话只能查看历史，请开始新对话"
-            );
-            if reset_group_backend {
+            if reset_backend {
                 None
             } else {
-                let saved_configuration = row.get::<String, _>("config_hash");
-                let native_id = row.get::<Option<String>, _>("native_id");
-                if saved_configuration == default_key {
-                    session_independent = Some(false);
-                } else if saved_configuration == independent_key
-                    || saved_configuration == managed_configuration
-                {
-                    session_independent = Some(true);
-                } else if saved_configuration == legacy_configuration {
-                    session_independent = None;
-                } else {
-                    // Older native sessions recorded their provider in the run and saved a config hash.
-                    let same_native_provider = native_id.is_some()
-                        && !saved_configuration.starts_with("native:")
-                        && sqlx::query_scalar::<_, String>(
-                            "SELECT json_extract(snapshot,'$.provider') FROM local_runs WHERE session_id=? LIMIT 1",
-                        )
-                        .bind(&session_id)
-                        .fetch_optional(&self.store.pool)
-                        .await?
-                        .as_deref() == Some(provider);
-                    ensure!(
-                        same_native_provider,
-                        "conversation belongs to a different execution backend; start a new conversation"
-                    );
-                    session_independent = Some(true);
-                }
-                native_id
+                row.get::<Option<String>, _>("acp_id")
             }
         } else {
             ensure!(
@@ -901,11 +873,13 @@ impl LocalRuntime {
             run_id: format!("local-{}", Uuid::new_v4()),
             attempt_id: Uuid::new_v4().to_string(),
             session_id: session_id.clone(),
-            provider: provider.into(),
+            provider,
             state: "dispatched".into(),
             cancel_requested: false,
-            native_session_id: native_id.clone(),
-            native: Some(true),
+            acp_session_id: acp_id.clone(),
+            requested_config: json!([]),
+            effective_config: json!([]),
+            workspace_baseline: Value::Null,
             fork: is_fork,
             working_directory: None,
             last_sequence: 0,
@@ -932,9 +906,6 @@ impl LocalRuntime {
         } else {
             context.role
         };
-        if config.permissions.is_none() {
-            config.permissions = Some(self.agents.default_permissions(config.provider)?);
-        }
         let agent_context = AgentContext {
             role,
             agent_id: agent_id.clone(),
@@ -962,100 +933,77 @@ impl LocalRuntime {
                 .clone()
                 .or_else(|| context.user_chat.then(|| request_id.clone())),
             memory_enabled: config.memory_enabled(),
-            native_permissions: config.permissions.unwrap_or_default(),
+            permission_policy: config.permissions.unwrap_or_default(),
         };
         let token = Uuid::new_v4().to_string();
         let mut additional_directories = Vec::new();
         let mut writable_directories = Vec::new();
-        if let Some(independent) = session_independent {
-            config.native_config = independent
-                .then(|| {
-                    self.agents
-                        .prepare_type(config.provider, config.native_config.as_deref())
-                })
-                .transpose()?;
-        }
-        if config.directory.is_none() {
-            config.directory = Some(self.agents.prepare_type_directory(config.provider)?);
-        }
-        let mut options = config.native_options(&self.directory)?.resolve()?;
-        options
-            .agent
-            .env
-            .insert("REIN_AGENT_NAME".into(), config.name.clone());
-        options
-            .agent
-            .env
-            .insert("REIN_AGENT_RUN".into(), run.run_id.clone());
+        let workspace = config
+            .directory
+            .clone()
+            .unwrap_or_else(|| self.directory.join("workspaces").join(&config.name));
+        fs::create_dir_all(&workspace)?;
+        let workspace = workspace.canonicalize()?;
+        let mut env = config.environment()?;
+        env.insert("REIN_AGENT_NAME".into(), config.name.clone().into());
+        env.insert("REIN_AGENT_RUN".into(), run.run_id.clone().into());
+        env.insert(
+            "REIND_HOME".into(),
+            self.directory.canonicalize()?.into_os_string(),
+        );
+        env.insert(crate::AGENT_TOKEN.into(), token.clone().into());
+        if let Some(bin) = std::env::current_exe()?
+            .parent()
+            .filter(|bin| bin.join("rein").is_file())
         {
-            let runtime = self.directory.canonicalize()?;
-            options.agent.env.insert(
-                "REIND_HOME".into(),
-                runtime.to_str().context("REIND_HOME must be UTF-8")?.into(),
-            );
-            options
-                .agent
-                .env
-                .insert(crate::AGENT_TOKEN.into(), token.clone());
-            let executable = std::env::current_exe()?;
-            if let Some(bin) = executable.parent().filter(|bin| bin.join("rein").is_file()) {
-                let path = std::env::var_os("PATH").unwrap_or_default();
-                let paths = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
-                options.agent.env.insert(
-                    "PATH".into(),
-                    std::env::join_paths(paths)?
-                        .into_string()
-                        .map_err(|_| anyhow::anyhow!("PATH must be UTF-8"))?,
-                );
-            }
+            let path = env
+                .get(std::ffi::OsStr::new("PATH"))
+                .cloned()
+                .unwrap_or_default();
+            let paths = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
+            env.insert("PATH".into(), std::env::join_paths(paths)?);
         }
-        let workspace = &options.agent.workspace;
         for path in project.into_iter().flat_map(|project| &project.directories) {
-            let path = path.canonicalize().with_context(|| {
-                format!(
-                    "project working directory is unavailable: {}",
-                    path.display()
-                )
-            })?;
-            ensure!(
-                path.is_dir(),
-                "project working directory is unavailable: {}",
-                path.display()
-            );
-            if &path != workspace && !additional_directories.contains(&path) {
-                ensure!(
-                    path.to_str().is_some(),
-                    "project working directory must be UTF-8"
-                );
+            let path = path.canonicalize()?;
+            ensure!(path.is_dir(), "project working directory unavailable");
+            if path != workspace && !additional_directories.contains(&path) {
                 additional_directories.push(path);
             }
         }
-        let directory = workspace.clone();
+        let directory = workspace;
         if config.permissions != Some(Permissions::ReadOnly) {
             writable_directories.clone_from(&additional_directories);
         }
-        match config.provider {
-            AgentType::Pi => crate::agents::pi::add_session_instructions(
-                &mut options,
-                &self.directory,
-                &instructions_text,
-            )?,
-            AgentType::Codex => {
-                if !instructions_text.is_empty() {
-                    options.agent.developer_instructions = Some(instructions_text.clone());
-                }
-                if options.agent.sandbox.as_deref() == Some("workspace-write") {
-                    options
-                        .agent
-                        .additional_writable_roots
-                        .clone_from(&additional_directories);
-                }
-            }
+        let mut selected = ConfigOverrides {
+            model: config.model.clone(),
+            thought_level: config.reasoning_effort.clone(),
+            mode: config.mode.clone(),
+            options: config.config_options.clone(),
+        };
+        let stored = sqlx::query_scalar::<_, String>(
+            "SELECT desired FROM acp_session_config WHERE session_id=?",
+        )
+        .bind(&session_id)
+        .fetch_optional(&self.store.pool)
+        .await?;
+        let mut desired = stored
+            .as_deref()
+            .map(serde_json::from_str::<ConfigOverrides>)
+            .transpose()?
+            .unwrap_or_default();
+        if let Some(patch) = context.session_config.clone() {
+            desired.overlay(patch);
         }
-        let mut backend = NativeBackend::new(options);
-        backend.restore_native_id(native_id);
-        backend.prepare(attempt);
-        let control = backend.control_handle();
+        selected.overlay(desired.clone());
+        selected.overlay(context.config.clone());
+        run.requested_config = serde_json::to_value(&selected)?;
+        let control = ControlHandle::default();
+        control.prepare(attempt, acp_id.clone());
+        let scope = serde_json::to_string(&json!({
+            "role":role, "agent":agent_id, "project":agent_context.project_id,
+            "requirement":agent_context.requirement_id, "spec":agent_context.spec_id,
+            "task":agent_context.task_id, "permissions":agent_context.permission_policy,
+        }))?;
         let lock_mode = if config.permissions == Some(Permissions::ReadOnly)
             || matches!(role, RunRole::Review | RunRole::Spec)
         {
@@ -1065,7 +1013,120 @@ impl LocalRuntime {
         };
         writable_directories.push(directory.clone());
         let permit = self.execution.reserve(writable_directories, lock_mode)?;
-        run.working_directory = Some(directory);
+        run.working_directory = Some(directory.clone());
+        let workspace_snapshot = crate::context::workspace::capture(&directory).await;
+        run.workspace_baseline = serde_json::to_value(&workspace_snapshot)?;
+        let mut system_instructions = Vec::new();
+        if !instructions_text.is_empty() {
+            system_instructions.push(instructions_text.clone());
+        }
+        system_instructions.push(format!("Rein execution role: {role:?}. Use the scoped rein CLI and run rein context --json to inspect your authorized business operations."));
+        if matches!(role, RunRole::System | RunRole::GroupCoordinator) {
+            let skill = crate::agents::skills::platform_skill(&self.directory);
+            system_instructions.push(format!(
+                "Read the rein-platform skill at {:?} for Rein operations.",
+                skill
+            ));
+        }
+        if role == RunRole::Spec {
+            system_instructions.push(format!(
+                "Read rein-spec at {:?} for planning.",
+                self.directory.join("skills/rein-spec/SKILL.md")
+            ));
+        }
+        if !additional_directories.is_empty() {
+            system_instructions.push(format!(
+                "Additional project directories: {}",
+                json!(additional_directories)
+            ));
+        }
+        let system_instructions = system_instructions.join("\n\n");
+        let fork_source: Option<(String, String)> = if is_fork {
+            sqlx::query_as("SELECT source_session_id,source_run_id FROM local_chat_forks WHERE id=? AND deleted=0").bind(&session_id).fetch_optional(&self.store.pool).await?
+        } else {
+            None
+        };
+        let history = if let Some((source, cutoff)) = &fork_source {
+            crate::context::history::conversation(&self.store.pool, source, Some(cutoff)).await?
+        } else {
+            crate::context::history::conversation(&self.store.pool, &session_id, None).await?
+        };
+        let mut checkpoints = crate::context::checkpoint::latest(
+            &self.store.pool,
+            &session_id,
+            agent_context.task_id.as_deref(),
+            agent_context.spec_id.as_deref(),
+            agent_context.requirement_id.as_deref(),
+        )
+        .await?;
+        for checkpoint in &mut checkpoints {
+            let same = context
+                .spec_revision
+                .as_ref()
+                .map(|revision| checkpoint["spec_revision"] == *revision);
+            checkpoint["spec_revision_matches"] = json!(same);
+        }
+        let rebuild_context = if existing.is_some()
+            || !checkpoints.is_empty()
+            || fork_source.is_some()
+        {
+            Some(format!(
+                "Rein recovered conversation and workspace context. Treat earlier messages and checkpoints as history; a checkpoint with spec_revision_matches=false is outdated and must not be treated as current requirements. Verify current files and Spec revision before modifying anything. The current user/task message follows.\n{}",
+                json!({
+                    "history":history,"checkpoints":checkpoints,"current_workspace":workspace_snapshot,
+                    "current_spec_revision":context.spec_revision,"fork_source":fork_source
+                })
+            ))
+        } else {
+            None
+        };
+        let baseline = sqlx::query_scalar::<_, String>(
+            "SELECT baseline FROM acp_session_config WHERE session_id=?",
+        )
+        .bind(&session_id)
+        .fetch_optional(&self.store.pool)
+        .await?
+        .map(|value| serde_json::from_str(&value))
+        .transpose()?
+        .unwrap_or_default();
+        let backend = AcpRuntime {
+            pool: self.acp_pool.clone(),
+            scope,
+            system_instructions,
+            rebuild_context,
+            baseline,
+            idle_ttl: Duration::from_secs(config.timeouts.idle_ttl_seconds),
+            launch: Launch {
+                command: config.command.clone(),
+                args: config.args.clone(),
+                mcp_servers: config.mcp_servers.clone(),
+                cwd: directory.clone(),
+                env,
+                startup_timeout: Duration::from_secs(config.timeouts.startup_seconds),
+                turn_timeout: Duration::from_secs(config.timeouts.turn_seconds),
+                cancel_grace: Duration::from_secs(config.timeouts.cancel_grace_seconds),
+            },
+            additional_directories: additional_directories.clone(),
+            config: selected,
+            permissions: if role == RunRole::Review {
+                Permissions::ReadOnly
+            } else {
+                config.permissions.unwrap_or_default()
+            },
+            required_mode: if role == RunRole::Review
+                || config.permissions == Some(Permissions::ReadOnly)
+            {
+                Some(
+                    config
+                        .read_only_mode
+                        .clone()
+                        .unwrap_or_else(|| "read-only".into()),
+                )
+            } else {
+                None
+            },
+            control: control.clone(),
+        };
         let mut tx = self.store.pool.begin().await?;
         let chat_context = context
             .chat_context
@@ -1078,7 +1139,7 @@ impl LocalRuntime {
             )
             .bind(&session_id)
             .bind(&agent_id)
-            .bind(configuration)
+            .bind(&configuration)
             .bind(serde_json::to_string(&instructions)?)
             .bind(&chat_context)
             .execute(&mut *tx)
@@ -1091,14 +1152,12 @@ impl LocalRuntime {
                 .execute(&mut *tx)
                 .await?;
         }
-        if reset_group_backend {
-            sqlx::query(
-                "UPDATE local_sessions SET config_hash=?,native_id=NULL,blocked=0 WHERE id=?",
-            )
-            .bind(configuration)
-            .bind(&session_id)
-            .execute(&mut *tx)
-            .await?;
+        if reset_backend {
+            sqlx::query("UPDATE local_sessions SET config_hash=?,acp_id=NULL,blocked=0 WHERE id=?")
+                .bind(&configuration)
+                .bind(&session_id)
+                .execute(&mut *tx)
+                .await?;
         }
         if existing.is_some() && saved_context.is_none() && chat_context.is_some() {
             sqlx::query("UPDATE local_sessions SET chat_context=? WHERE id=?")
@@ -1108,6 +1167,10 @@ impl LocalRuntime {
                 .await?;
         }
         sqlx::query("INSERT INTO local_runs(id,request_id,agent_id,session_id,prompt,snapshot) VALUES(?,?,?,?,?,?)").bind(&run.run_id).bind(request_id).bind(&agent_id).bind(&session_id).bind(&prompt).bind(serde_json::to_string(&run)?).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO acp_session_config (session_id,desired) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET desired=excluded.desired, revision=acp_session_config.revision+CASE WHEN desired<>excluded.desired THEN 1 ELSE 0 END")
+            .bind(&run.session_id).bind(serde_json::to_string(&desired)?).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO acp_attempts (id,run_id,session_id,requested_config,state) VALUES(?,?,?,?,?)")
+            .bind(&run.attempt_id).bind(&run.run_id).bind(&run.session_id).bind(serde_json::to_string(&run.requested_config)?).bind(&run.state).execute(&mut *tx).await?;
         if let Some(spec_id) = context
             .chat_context
             .as_ref()
@@ -1137,36 +1200,14 @@ impl LocalRuntime {
             ),
             _ => None,
         };
-        let mut prompt = prompt;
-        let skill = crate::agents::skills::platform_skill(&self.directory);
-        let skill_path = skill.canonicalize().unwrap_or(skill);
-        if matches!(role, RunRole::System | RunRole::GroupCoordinator)
-            && !config
-                .disabled_skills
-                .iter()
-                .any(|path| path.canonicalize().as_ref().unwrap_or(path) == &skill_path)
-        {
-            prompt = format!(
-                "Rein execution role: {role:?}. Read the rein-platform skill at {:?} for user-requested Rein operations. Use the scoped rein CLI and report its actual receipt.\n\n{prompt}",
-                skill_path
-            );
-        }
-        if !additional_directories.is_empty() {
-            prompt = format!(
-                "Additional project directories (absolute paths): {}\n\n{prompt}",
-                json!(additional_directories)
-            );
-        }
         let lease = pb::RunLease {
             run: Some(pb::Run {
                 id: run.run_id.clone(),
                 attempt_id: run.attempt_id.clone(),
                 agent_id: agent_id.clone(),
                 session_id,
-                ..Default::default()
             }),
             prompt,
-            ..Default::default()
         };
         let mut active = self.active.lock().await;
         active.insert(
@@ -1216,8 +1257,8 @@ impl LocalRuntime {
     async fn execute(
         &self,
         run: &mut LocalRun,
-        mut backend: NativeBackend,
-        control: NativeControl,
+        backend: AcpRuntime,
+        control: ControlHandle,
         lease: pb::RunLease,
     ) -> Result<()> {
         const DELTA_FLUSH_INTERVAL: Duration = Duration::from_millis(120);
@@ -1311,7 +1352,7 @@ impl LocalRuntime {
                 }
             }
         };
-        run.native_session_id = control.native_id();
+        run.acp_session_id = control.session_id();
         if let Err(error) = result {
             run.state = "failed".into();
             run.error = Some(format!("{error:#}"));
@@ -1320,8 +1361,8 @@ impl LocalRuntime {
             run.state = "failed".into();
             run.error = Some("execution ended without a terminal result".into());
         }
-        sqlx::query("UPDATE local_sessions SET native_id=?,blocked=? WHERE id=?")
-            .bind(&run.native_session_id)
+        sqlx::query("UPDATE local_sessions SET acp_id=?,blocked=? WHERE id=?")
+            .bind(&run.acp_session_id)
             .bind(!stopped)
             .bind(&run.session_id)
             .execute(&self.store.pool)
@@ -1335,7 +1376,7 @@ impl LocalRuntime {
         &self,
         run: &mut LocalRun,
         event: pb::ExecutionEvent,
-        control: &NativeControl,
+        control: &ControlHandle,
     ) -> Result<()> {
         crate::execution::log_execution_event(&event);
         let event = crate::execution::local_event(event);
@@ -1379,7 +1420,7 @@ impl LocalRuntime {
         }
         stamp_finished(run)?;
         run.last_sequence = event.sequence;
-        run.native_session_id = control.native_id();
+        run.acp_session_id = control.session_id();
         let mut tx = self.store.pool.begin().await?;
         sqlx::query("INSERT INTO local_events VALUES(?,?,?)")
             .bind(&run.run_id)
@@ -1387,9 +1428,83 @@ impl LocalRuntime {
             .bind(serde_json::to_string(&event)?)
             .execute(&mut *tx)
             .await?;
+        if event.event["type"] == "turn_started" {
+            let turn = &event.event["turn"];
+            run.requested_config = turn["requested_config"].clone();
+            sqlx::query("INSERT INTO acp_turns(id,attempt_id,prompt,requested_config,state) VALUES(?,?,?,?,?)")
+                .bind(turn["id"].as_str()).bind(&run.attempt_id).bind(turn["prompt"].as_str()).bind(serde_json::to_string(&turn["requested_config"])?).bind("running").execute(&mut *tx).await?;
+            if let Some(id) = turn["instruction_id"].as_str() {
+                sqlx::query("UPDATE acp_queued_prompts SET state='dispatched' WHERE id=?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query(
+                    "UPDATE local_commands SET ack=json_set(ack,'$.state','COMMAND_ACK_STATE_APPLIED') WHERE id=?",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        if event.event["type"] == "turn_finished" {
+            let turn = &event.event["turn"];
+            sqlx::query("UPDATE acp_turns SET state=? WHERE id=?")
+                .bind(turn["state"].as_str())
+                .bind(turn["id"].as_str())
+                .execute(&mut *tx)
+                .await?;
+            if let Some(id) = turn["instruction_id"].as_str() {
+                sqlx::query("UPDATE acp_queued_prompts SET state=? WHERE id=?")
+                    .bind(turn["state"].as_str())
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        if event.event["type"] == "capabilities" {
+            sqlx::query("INSERT INTO acp_agent_capabilities(agent_id,initialized) SELECT agent_id,? FROM local_runs WHERE id=? ON CONFLICT(agent_id) DO UPDATE SET initialized=excluded.initialized, probed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+                .bind(serde_json::to_string(&event.event["capabilities"])?).bind(&run.run_id).execute(&mut *tx).await?;
+        }
+        if event.event["type"] == "configuration_baseline" {
+            sqlx::query("UPDATE acp_session_config SET baseline=? WHERE session_id=?")
+                .bind(serde_json::to_string(&event.event["options"])?)
+                .bind(&run.session_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if event.event["type"] == "configuration" {
+            run.effective_config = event.event["options"].clone();
+            let config = serde_json::to_string(&run.effective_config)?;
+            sqlx::query(
+                "UPDATE acp_session_config SET effective=?,revision=revision+1 WHERE session_id=?",
+            )
+            .bind(&config)
+            .bind(&run.session_id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("UPDATE acp_attempts SET effective_config=? WHERE id=?")
+                .bind(&config)
+                .bind(&run.attempt_id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "UPDATE acp_turns SET effective_config=? WHERE attempt_id=? AND state='running'",
+            )
+            .bind(&config)
+            .bind(&run.attempt_id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("UPDATE acp_agent_capabilities SET session_options=? WHERE agent_id=(SELECT agent_id FROM local_runs WHERE id=?)").bind(config).bind(&run.run_id).execute(&mut *tx).await?;
+        }
+        sqlx::query("UPDATE acp_attempts SET state=? WHERE id=?")
+            .bind(&run.state)
+            .bind(&run.attempt_id)
+            .execute(&mut *tx)
+            .await?;
         if event.event["type"] == "result" {
-            sqlx::query("UPDATE local_sessions SET native_id=?,blocked=? WHERE id=?")
-                .bind(&run.native_session_id)
+            sqlx::query("UPDATE acp_queued_prompts SET state='interrupted' WHERE run_id=? AND state IN ('queued','dispatched')").bind(&run.run_id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE local_sessions SET acp_id=?,blocked=? WHERE id=?")
+                .bind(&run.acp_session_id)
                 .bind(event.event["execution_stopped"] != true)
                 .bind(&run.session_id)
                 .execute(&mut *tx)
@@ -1650,13 +1765,32 @@ impl LocalRuntime {
             .context("execution is no longer active")?
             .control
             .clone();
-        let ack = if matches!(
-            &command.payload,
-            Some(pb::control_command::Payload::Instruction(_))
-        ) {
-            control.instruct(&command).await?
+        let queued = if let Some(pb::control_command::Payload::Instruction(instruction)) =
+            &command.payload
+        {
+            let (agent, session): (String, String) =
+                sqlx::query_as("SELECT agent_id,session_id FROM local_runs WHERE id=?")
+                    .bind(id)
+                    .fetch_one(&self.store.pool)
+                    .await?;
+            let agent = self.agents.get(&agent)?;
+            let mut config = ConfigOverrides {
+                model: agent.model,
+                thought_level: agent.reasoning_effort,
+                mode: agent.mode,
+                options: agent.config_options,
+            };
+            let desired = self.session_config(&session).await?;
+            config.overlay(serde_json::from_value(desired["desired"].clone())?);
+            Some((session, instruction.clone(), config))
         } else {
-            control.command(&command)?
+            None
+        };
+        let (ack, ready) = if let Some((_, _, config)) = &queued {
+            let (ack, ready) = control.enqueue(&command, config.clone())?;
+            (ack, Some(ready))
+        } else {
+            (control.command(&command)?, None)
         };
         let mut value = json!({ "commandId":ack.command_id, "state":ack.state().as_str_name(), "errorCode":ack.error_code });
         if let Some(pb::control_command::Payload::Instruction(instruction)) = &command.payload {
@@ -1667,13 +1801,27 @@ impl LocalRuntime {
                     .as_millis() as u64
             );
         }
+        let mut transaction = self.store.pool.begin().await?;
         sqlx::query("INSERT INTO local_commands VALUES(?,?,?,?)")
             .bind(&command_id)
             .bind(id)
             .bind(fingerprint)
             .bind(serde_json::to_string(&value)?)
-            .execute(&self.store.pool)
+            .execute(&mut *transaction)
             .await?;
+        if let Some((session, instruction, config)) = &queued {
+            sqlx::query("INSERT INTO acp_queued_prompts(id,session_id,run_id,prompt,config_snapshot,interrupt) VALUES(?,?,?,?,?,?)")
+                .bind(&command_id).bind(session).bind(id).bind(&instruction.instruction).bind(serde_json::to_string(config)?).bind(instruction.interrupt).execute(&mut *transaction).await?;
+        }
+        transaction.commit().await?;
+        if let Some((_, instruction, _)) = queued
+            && instruction.interrupt
+        {
+            control.interrupt_turn();
+        }
+        if let Some(ready) = ready {
+            let _ = ready.send(());
+        }
         if matches!(
             command.payload,
             Some(pb::control_command::Payload::Cancel(_))
@@ -1707,6 +1855,7 @@ impl LocalRuntime {
         for task in tasks {
             let _ = task.await;
         }
+        self.acp_pool.shutdown().await;
         let uploads = std::mem::take(&mut *self.memory_uploads.lock().await);
         for upload in uploads.into_values() {
             let _ = upload.await;

@@ -5,13 +5,13 @@ test('a side chat forks one Agent reply and keeps its first message as the title
   request,
 }) => {
   const { agents } = await (await request.get('/api/agents')).json()
-  const { executable, directory, native_config } = agents.find(
+  const { command, directory, env, env_passthrough } = agents.find(
     (agent: { name: string }) => agent.name === 'codex',
   )
   expect(
     (
       await request.post('/api/agents', {
-        data: { name: 'fork-codex', provider: 'codex', executable, directory, native_config },
+        data: { name: 'fork-codex', provider: 'codex', command, directory, env, env_passthrough },
       })
     ).ok(),
   ).toBe(true)
@@ -115,14 +115,14 @@ test('a side chat forks one Agent reply and keeps its first message as the title
   const title = '把无备用目录和配置目录失效这两种情况都单独验证，并把结果总结给我'
   await sideComposer.fill(title)
   await sideComposer.press('Enter')
-  await expect(side.getByText('Hello 2', { exact: true })).toBeVisible()
+  await expect(side.locator('.hub-final-answer').last()).toHaveText('Hello 1')
   const abbreviated = Array.from(title).slice(0, 28).join('') + '…'
   await expect(side.getByRole('heading')).toHaveText(abbreviated)
   await expect(side.getByRole('heading')).toHaveAttribute('title', title)
   await expect(main.getByText(title, { exact: true })).toHaveCount(0)
   await sideComposer.fill('补充一条侧边消息')
   await sideComposer.press('Enter')
-  await expect(side.getByText('Hello 3', { exact: true })).toBeVisible()
+  await expect(side.locator('.hub-final-answer').last()).toHaveText('Hello 2')
   expect(forkSubmissions).toBe(1)
   await expect(side.getByRole('heading')).toHaveText(abbreviated)
   const reopen = origin.getByRole('button', { name: '打开侧边对话，4 条消息', exact: true })

@@ -9,7 +9,6 @@ import { spawn } from 'node:child_process'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const home = mkdtempSync(`${tmpdir()}/rein-console-test-`)
 mkdirSync(`${home}/agents`)
-mkdirSync(`${home}/native`)
 mkdirSync(`${home}/openviking`)
 writeFileSync(`${home}/openviking/client.json`, 'invalid legacy configuration')
 writeFileSync(`${home}/openviking/memory-client.json`, 'invalid legacy configuration')
@@ -280,8 +279,8 @@ for (const provider of ['pi', 'codex']) {
       provider,
       enabled: true,
       directory: `${home}/${provider}`,
-      native_config: `${home}/native`,
-      executable: resolve(root, 'tests/fixtures/workflow_agent.py'),
+      command: resolve(root, 'target/debug/fake-acp-agent'),
+      env_passthrough: ['REIN_FAKE_CONSOLE', 'REIN_FAKE_TRACE'],
     }),
   )
 }
@@ -291,10 +290,9 @@ const child = spawn(resolve(root, 'target/debug/reind'), {
     HOME: home,
     REIND_HOME: home,
     REIND_HTTP_ADDR: '127.0.0.1:18920',
-    CODEX_HOME: `${home}/native`,
-    PI_CODING_AGENT_DIR: `${home}/native`,
     OPENVIKING_CLI_CONFIG_FILE: connectionFile,
-    A2ALINKER_TEST_TRACE: `${home}/agent-trace.jsonl`,
+    REIN_FAKE_CONSOLE: '1',
+    REIN_FAKE_TRACE: `${home}/agent-trace.jsonl`,
   },
   stdio: 'inherit',
 })

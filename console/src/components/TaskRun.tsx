@@ -1,3 +1,4 @@
+import { ComposerConfig } from './ComposerConfig'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Alert, Button, InputBase, Paper } from '@mui/material'
 import {
@@ -167,8 +168,7 @@ export function TaskRun({
     (followup || (task.status === 'running' && !task.paused && task.run_id === current.run.id)) &&
     current.run.state === 'RUN_STATE_RUNNING' &&
     !current.run.cancelRequested &&
-    agent &&
-    !agent.retired_remote
+    Boolean(agent)
   const canChat = ended && task.status !== 'running' && !!agent?.online
   const active = !!current && !ended
   const canQueue = active && !!agent?.online
@@ -357,6 +357,7 @@ export function TaskRun({
               if (action) void send(action === 'steer')
             }}
           />
+          {agent && current && <ComposerConfig agent={agent.id} session={current.run.sessionId} active={!ended} draft={{}} onDraft={() => {}} />}
           <div className="composer-actions">
             <span className="hub-connection-note">{sending ? '正在发送…' : '当前任务会话'}</span>
             <span className="spacer" />

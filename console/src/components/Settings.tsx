@@ -13,7 +13,6 @@ import type { Preferences } from '../services/preferences'
 import { reinService } from '../services/reinService'
 import { Action, Icon } from './shared'
 import { WorkflowSettings } from './WorkflowSettings'
-import { AgentTypeSettings } from './AgentTypeSettings'
 import { OpenVikingSettings } from './OpenVikingSettings'
 
 const memoryCategory = {
@@ -26,7 +25,7 @@ const categories = [
   {
     name: 'Agent 配置',
     icon: 'flow',
-    description: '管理 Codex 和 Pi 的类型默认值与共享原生配置。',
+    description: '在各 Agent 设置中管理 ACP 启动配置。',
   },
   { name: 'Agent 角色', icon: 'computer', description: '分配 Agent 角色并设置 Todo 自动领取。' },
   memoryCategory,
@@ -241,7 +240,7 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
                   </Row>
                 </>
               )}
-              {category === 1 && <AgentTypeSettings notify={notify} onDirty={updateDraft} />}
+              {category === 1 && <p>通过侧栏中的 Agent 设置配置启动命令、默认模型和审批策略。</p>}
               {category === 2 && <WorkflowSettings notify={notify} />}
               {memorySettings && <OpenVikingSettings notify={notify} onDirty={updateDraft} />}
               {category === 4 && (

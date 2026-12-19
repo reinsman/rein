@@ -65,6 +65,13 @@ fn pickup_agent<'a>(
     }
     let mut reason = "AGENTS_OFFLINE";
     for name in roles {
+        if task
+            .preferred_agent
+            .as_ref()
+            .is_some_and(|preferred| preferred != name)
+        {
+            continue;
+        }
         if let Some(agent) = agents
             .iter()
             .find(|agent| &agent.name == name && agent.enabled)
@@ -310,7 +317,7 @@ impl Workflow {
                 task.manual = false;
                 task.error = error;
             } else {
-                match self.read_task_result(task) {
+                match self.read_task_result(task).await {
                     Ok((result, file)) => {
                         if task.role == Role::Coding && result.outcome != "passed" {
                             task.status = TaskStatus::Todo;
@@ -454,6 +461,17 @@ impl Workflow {
                                     RunContext {
                                         directory: Some(cwd),
                                         project: Some(project),
+                                        spec_revision: t
+                                            .spec_id
+                                            .as_ref()
+                                            .and_then(|id| {
+                                                next.specs.iter().find(|spec| &spec.id == id)
+                                            })
+                                            .and_then(|spec| {
+                                                spec.execution_revision
+                                                    .clone()
+                                                    .or(spec.document_revision.clone())
+                                            }),
                                         ..self.task_run_context(t)
                                     },
                                 )
@@ -539,16 +557,28 @@ impl Workflow {
             requirement_id: Some(task.requirement_id.clone()),
             spec_id: task.spec_id.clone(),
             task_id: Some(task.id.clone()),
+            config: task.config.clone(),
             ..Default::default()
         }
     }
-    fn read_task_result(&self, task: &QueueTask) -> Result<(TaskResult, String)> {
-        let (handoff, result) = Self::artifact_names(task);
-        let dir = self.task_dir(task);
-        let text = read_text(&dir.join(&handoff))?;
-        bounded(&text, 12000)?;
-        let result: TaskResult = serde_json::from_str(&read_text(&dir.join(result))?)?;
+    async fn read_task_result(&self, task: &QueueTask) -> Result<(TaskResult, String)> {
+        let run = task.run_id.as_deref().context("task attempt has no run")?;
+        let (receipt, body): (String, String) = sqlx::query_as(
+            "SELECT result,handoff_body FROM acp_task_reports WHERE run_id=? AND task_id=?",
+        )
+        .bind(run)
+        .bind(&task.id)
+        .fetch_optional(&self.local.store.pool)
+        .await?
+        .context("No CLI result receipt was submitted for this attempt")?;
+        let result: TaskResult = serde_json::from_str(&receipt)?;
         Self::validate_result(&result)?;
+        bounded(&body, 12000)?;
+        let (handoff, result_file) = Self::artifact_names(task);
+        let dir = self.task_dir(task);
+        // The daemon owns artifact files. The database receipt is authoritative.
+        write_text(&dir.join(&handoff), &body)?;
+        write_text(&dir.join(result_file), &receipt)?;
         Ok((result, handoff))
     }
     fn validate_result(result: &TaskResult) -> Result<()> {
@@ -602,18 +632,34 @@ impl Workflow {
         }
         let (handoff, result) = Self::artifact_names(task);
         let dir = self.task_dir(task);
-        let receipt = dir.join(result);
-        if receipt.try_exists()? {
-            let previous: TaskResult = serde_json::from_str(&read_text(&receipt)?)?;
+        let encoded = serde_json::to_string(&report)?;
+        if let Some((previous, previous_body)) = sqlx::query_as::<_, (String, String)>(
+            "SELECT result,handoff_body FROM acp_task_reports WHERE run_id=? AND task_id=?",
+        )
+        .bind(run)
+        .bind(id)
+        .fetch_optional(&self.local.store.pool)
+        .await?
+        {
             ensure!(
-                serde_json::to_value(previous)? == serde_json::to_value(&report)?
-                    && read_text(&dir.join(&handoff))? == body,
+                serde_json::from_str::<serde_json::Value>(&previous)?
+                    == serde_json::to_value(&report)?
+                    && previous_body == body,
                 "a different result is already recorded"
             );
             return Ok(());
         }
         write_text(&dir.join(handoff), body)?;
-        write_text(&receipt, &serde_json::to_string(&report)?)?;
+        write_text(&dir.join(result), &encoded)?;
+        sqlx::query(
+            "INSERT INTO acp_task_reports(run_id,task_id,result,handoff_body) VALUES(?,?,?,?)",
+        )
+        .bind(run)
+        .bind(id)
+        .bind(encoded)
+        .bind(body)
+        .execute(&self.local.store.pool)
+        .await?;
         self.touch();
         Ok(())
     }
@@ -623,8 +669,6 @@ impl Workflow {
         state: &Snapshot,
         working_dir: &std::path::Path,
     ) -> Result<String> {
-        let dir = self.task_dir(task);
-        let (handoff, result) = Self::artifact_names(task);
         let spec = task
             .spec_id
             .as_ref()
@@ -636,9 +680,7 @@ impl Workflow {
                     "Spec documents differ from the approved execution snapshot; review the changed definitions before running"
                 );
             }
-            let documents = self.verified_execution_document_dir(spec)?;
-            artifact_parent(&dir.join("task-index.json"))?;
-            crate::agents::write_json(&dir.join("task-index.json"),&state.tasks.iter().filter(|t|!t.superseded && t.spec_id==task.spec_id && t.role==Role::Coding).map(|t|serde_json::json!({"id":t.id,"plan_id":t.plan_id,"title":t.title,"handoffs":t.handoffs})).collect::<Vec<_>>())?;
+            self.verified_execution_document_dir(spec)?;
             let item = spec
                 .plan
                 .tasks
@@ -647,14 +689,13 @@ impl Workflow {
                 .map(|index| format!("This is checklist item {}, counting non-empty checklist items from top to bottom and skipping fenced code blocks.", index + 1))
                 .unwrap_or_else(|| format!("This is only acceptance criterion or repair task {}.", task.criterion_id.as_deref().unwrap_or(&task.id)));
             format!(
-                "SINGLE TASK from spec '{}'. Work ONLY on this task from {}.\n{} Exact task/criterion: {}.\nRead requirements.md (Acceptance Criteria), design.md, and tasks.md in {}. The task index at {} lists coding task UUIDs and handoffs for responsibility analysis. The saved TITLE and DESCRIPTION below plus this execution snapshot define this job's scope.\nEXECUTION_SNAPSHOT: {}",
+                "SINGLE TASK from spec '{}' (ID {}). Work ONLY on this task.\n{} Exact task/criterion: {}.\nUse rein spec document get {} requirements.md/design.md/tasks.md for approved definitions and rein todo list --full for coding task UUIDs and handoffs. The saved TITLE and DESCRIPTION plus this execution snapshot define this job's scope.\nEXECUTION_SNAPSHOT: {}",
                 spec.title,
-                documents.join("tasks.md").display(),
+                spec.id,
                 item,
                 task.title,
-                documents.display(),
-                dir.join("task-index.json").display(),
-                serde_json::json!({"task":{"plan_id":task.plan_id,"criterion_id":task.criterion_id,"title":task.title,"description":task.description},"criteria":if task.role == Role::Review { vec![Criterion {id:task.criterion_id.clone().unwrap_or_default(),text:task.description.clone()}] } else { spec.plan.criteria.iter().filter(|criterion| task.criterion_id.as_ref() == Some(&criterion.id) || spec.plan.tasks.iter().any(|item| Some(&item.id) == task.plan_id.as_ref() && item.acceptance_ids.contains(&criterion.id))).cloned().collect() }})
+                spec.id,
+                serde_json::json!({"spec_revision":spec.execution_revision.as_ref().or(spec.document_revision.as_ref()),"task":{"plan_id":task.plan_id,"criterion_id":task.criterion_id,"title":task.title,"description":task.description},"criteria":if task.role == Role::Review { vec![Criterion {id:task.criterion_id.clone().unwrap_or_default(),text:task.description.clone()}] } else { spec.plan.criteria.iter().filter(|criterion| task.criterion_id.as_ref() == Some(&criterion.id) || spec.plan.tasks.iter().any(|item| Some(&item.id) == task.plan_id.as_ref() && item.acceptance_ids.contains(&criterion.id))).cloned().collect() }})
             )
         } else {
             "Direct requirement task, not attached to a Spec.".into()
@@ -663,7 +704,7 @@ impl Workflow {
             .handoffs
             .iter()
             .filter(|h| h.kind == "repair")
-            .map(|h| dir.join(&h.file))
+            .map(|h| &h.file)
             .collect();
         let role = if task.role == Role::Coding {
             "CODING: implement only this task. Run relevant checks; do not mark unrelated tasks complete."
@@ -671,7 +712,7 @@ impl Workflow {
             "REVIEW: validate only this acceptance criterion against the requirements and actual implementation. Run checks and record evidence. Do not modify the code. If it fails, analyze which coding task is responsible; use its UUID as responsible_task_id when evidence supports the association. If no task can be associated, return null and describe the required fix. Do not invent a passing result."
         };
         Ok(format!(
-            "REIN TASK RUNTIME\nTASK_ID: {}\nROLE: {:?}\nTITLE: {}\nDESCRIPTION: {}\n{}\n{}\nRead additional repair handoffs before doing any work: {:?}\nOperate inside {} (your shell already starts there; no cd needed). Task runtime owns ordering and status. Do not start other tasks or agents. Do NOT change tasks.md checkboxes; Rein will update that document after your validated report is posted to the group. Finish this one task, then STOP. Keep existing unrelated changes. Preserve native approval policy.\n{BROWSER_TEST_GUIDANCE}\nPrefer the scoped CLI: run rein context --json, then use rein todo result submit (Coding) or rein todo review submit (Review) with --outcome passed|failed --summary TEXT --evidence TEXT --handoff LOCAL_MARKDOWN_FILE and optional --responsible-task ID for failed Spec review. A successful receipt supplies both artifacts; stop after submitting. If the CLI is unavailable, write a Task Handoff Markdown of roughly 100–300 Chinese characters (or equivalent concise prose) to this EXACT path: {}. Include changes/checks, evidence, limitations and next owner.\nAlso write a JSON result to this EXACT path: {} with schema {{\"outcome\":\"passed|failed\",\"summary\":\"what happened\",\"evidence\":\"actual checks and results\",\"responsible_task_id\":null}}. Missing artifacts are NOT success. Never write task statuses or start the next task.\nARTIFACT_OUTPUT_JSON: {}",
+            "REIN TASK RUNTIME\nTASK_ID: {}\nROLE: {:?}\nTITLE: {}\nDESCRIPTION: {}\n{}\n{}\nRead repair handoffs with rein todo handoff <task-id> <file>: {:?}\nOperate inside {} (your shell already starts there). Task runtime owns ordering and status. Preserve unrelated changes. Do not start other tasks or agents or change task checkboxes.\n{BROWSER_TEST_GUIDANCE}\nRun rein context --json, then use rein context checkpoint save to record progress where useful. Submit your result through rein todo result submit (Coding) or rein todo review submit (Review) with --outcome passed|failed --summary TEXT --evidence TEXT --handoff LOCAL_MARKDOWN_FILE and optional --responsible-task ID for failed Spec review. Use --handoff-text with inline Markdown, --handoff - for stdin, or prepare a Markdown file. For Review, use --handoff-text in a single rein command to preserve read-only access. A successful CLI receipt is required for task completion. If submission fails, report the problem and stop. Never write internal Rein result or handoff files or task state. Stop after submitting.",
             task.id,
             task.role,
             task.title,
@@ -679,10 +720,7 @@ impl Workflow {
             role,
             source,
             repairs,
-            working_dir.display(),
-            dir.join(&handoff).display(),
-            dir.join(&result).display(),
-            serde_json::json!({"handoff":dir.join(handoff),"result":dir.join(result),"task_id":task.id,"role":task.role})
+            working_dir.display()
         ))
     }
 }

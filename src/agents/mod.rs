@@ -1,107 +1,99 @@
 //! Small, editable agent configurations. Execution history belongs in SQLite.
-pub mod codex;
 pub mod memory;
-pub mod pi;
 pub mod skills;
-pub mod type_config;
 
-use crate::execution::native::NativeRunOptions;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
     fs,
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
-#[serde(rename_all = "lowercase")]
-pub enum AgentType {
-    Pi,
-    Codex,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Permissions {
-    #[default]
     FullAccess,
+    #[default]
     #[serde(rename = "workspace_write", alias = "ask_for_approval")]
     AskForApproval,
     ApproveForMe,
     ReadOnly,
 }
-impl AgentType {
-    fn validate_permissions(self, permissions: Permissions) -> Result<()> {
-        ensure!(
-            self != Self::Pi || permissions == Permissions::FullAccess,
-            "Pi has no native permission sandbox; only full_access is supported"
-        );
-        Ok(())
-    }
-}
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SkillSource {
-    #[default]
-    Rein,
-    Native,
-}
-impl SkillSource {
-    fn is_rein(&self) -> bool {
-        *self == Self::Rein
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AgentConfig {
     pub name: String,
-    pub provider: AgentType,
+    #[serde(default)]
+    pub provider: String,
     #[serde(default)]
     pub enabled: bool,
-    #[serde(
-        default,
-        alias = "a2a",
-        deserialize_with = "read_retired_remote",
-        skip_serializing_if = "std::ops::Not::not"
-    )]
-    pub retired_remote: bool,
+    pub command: PathBuf,
+    #[serde(default)]
+    pub args: Vec<String>,
     #[serde(default)]
     pub directory: Option<PathBuf>,
     #[serde(default)]
-    pub executable: Option<PathBuf>,
+    pub env: std::collections::BTreeMap<String, String>,
     #[serde(default)]
-    pub native_config: Option<PathBuf>,
+    pub env_passthrough: Vec<String>,
+    #[serde(default)]
+    pub secret_refs: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
-    pub prepare: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub personalization: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory: Option<memory::MemoryConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<Permissions>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skill_directories: Vec<PathBuf>,
-    #[serde(default, skip_serializing_if = "SkillSource::is_rein")]
-    pub skill_source: SkillSource,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub disabled_skills: Vec<PathBuf>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub read_only_mode: Option<String>,
+    #[serde(default)]
+    pub mcp_servers: Vec<agent_client_protocol::v1::schema::McpServer>,
+    #[serde(default)]
+    pub config_options: std::collections::BTreeMap<
+        String,
+        agent_client_protocol::v1::schema::SessionConfigOptionValue,
+    >,
+    #[serde(default)]
+    pub personalization: Option<String>,
+    #[serde(default)]
+    pub memory: Option<memory::MemoryConfig>,
+    #[serde(default)]
+    pub permissions: Option<Permissions>,
+    #[serde(default)]
+    pub timeouts: Timeouts,
 }
-fn read_retired_remote<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<bool, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(!matches!(
-        value,
-        serde_json::Value::Null | serde_json::Value::Bool(false)
-    ))
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Timeouts {
+    pub startup_seconds: u64,
+    pub turn_seconds: u64,
+    pub cancel_grace_seconds: u64,
+    pub idle_ttl_seconds: u64,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            startup_seconds: 30,
+            turn_seconds: 1800,
+            cancel_grace_seconds: 10,
+            idle_ttl_seconds: 300,
+        }
+    }
+}
+
+impl std::fmt::Debug for AgentConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AgentConfig")
+            .field("name", &self.name)
+            .field("provider", &self.provider)
+            .field("enabled", &self.enabled)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AgentConfig {
@@ -109,9 +101,32 @@ impl AgentConfig {
         matches!(self.memory, Some(memory::MemoryConfig::Openviking { .. }))
     }
 
-    pub(crate) fn ensure_native(&self) -> Result<()> {
-        ensure!(!self.retired_remote, "此远程 Agent 已停用，只能查看历史");
-        Ok(())
+    pub fn redacted(mut self) -> Self {
+        for value in self.env.values_mut() {
+            *value = "[redacted]".into();
+        }
+        for server in &mut self.mcp_servers {
+            use agent_client_protocol::v1::schema::McpServer;
+            match server {
+                McpServer::Http(server) => {
+                    for header in &mut server.headers {
+                        header.value = "[redacted]".into();
+                    }
+                }
+                McpServer::Sse(server) => {
+                    for header in &mut server.headers {
+                        header.value = "[redacted]".into();
+                    }
+                }
+                McpServer::Stdio(server) => {
+                    for variable in &mut server.env {
+                        variable.value = "[redacted]".into();
+                    }
+                }
+                _ => {}
+            }
+        }
+        self
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -124,127 +139,75 @@ impl AgentConfig {
                     .all(|c| c.is_alphanumeric() || c == '-' || c == '_'),
             "agent name must contain 1–64 letters, digits, '-' or '_'"
         );
+        ensure!(
+            !self.command.as_os_str().is_empty()
+                && (self.command.components().count() == 1 || self.command.is_absolute()),
+            "command must be a command name or absolute executable path"
+        );
+        ensure!(
+            self.directory
+                .as_ref()
+                .is_none_or(|path| path.is_absolute() && path.is_dir()),
+            "directory must be an existing absolute directory"
+        );
+        for key in self
+            .env
+            .keys()
+            .chain(self.env_passthrough.iter())
+            .chain(self.secret_refs.keys())
+            .chain(self.secret_refs.values())
+        {
+            ensure!(
+                !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                "invalid environment variable name"
+            );
+            ensure!(
+                !matches!(
+                    key.as_str(),
+                    crate::AGENT_TOKEN
+                        | crate::acp::pool::TOKEN_FILE_ENV
+                        | crate::acp::ledger::MARKER_ENV
+                        | "REIN_AGENT_NAME"
+                        | "REIN_AGENT_RUN"
+                        | "REIND_HOME"
+                        | "REIN_HOME"
+                ),
+                "Rein-managed environment variable {key} cannot be configured"
+            );
+        }
+        ensure!(
+            self.timeouts.startup_seconds > 0
+                && self.timeouts.turn_seconds > 0
+                && self.timeouts.cancel_grace_seconds > 0,
+            "timeouts must be positive"
+        );
         if let Some(memory::MemoryConfig::Openviking { base_path, .. }) = &self.memory {
             memory::validate_base_path(base_path)?;
         }
-        if !self.retired_remote {
-            self.provider
-                .validate_permissions(self.permissions.unwrap_or_default())?;
-            if let Some(effort) = &self.reasoning_effort {
-                let allowed: &[&str] = match self.provider {
-                    AgentType::Codex => &["none", "minimal", "low", "medium", "high", "xhigh"],
-                    AgentType::Pi => &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-                };
-                ensure!(
-                    allowed.contains(&effort.as_str()),
-                    "unsupported reasoning_effort for this provider"
-                );
-            }
-            for path in &self.skill_directories {
-                ensure!(
-                    path.is_absolute() && path.is_dir(),
-                    "skill directory must be an existing absolute directory"
-                );
-            }
-            for path in &self.disabled_skills {
-                ensure!(
-                    path.is_absolute() && path.file_name().is_some_and(|name| name == "SKILL.md"),
-                    "disabled skill must be an absolute SKILL.md path"
-                );
-            }
-            ensure!(
-                self.directory
-                    .as_ref()
-                    .is_none_or(|p| p.is_absolute() && p.is_dir()),
-                "directory must be an existing absolute directory"
-            );
-            ensure!(
-                self.native_config.as_ref().is_none_or(|p| p.is_absolute()),
-                "native_config must be an absolute file or directory"
-            );
-            ensure!(
-                self.executable
-                    .as_ref()
-                    .is_none_or(|p| p.components().count() == 1 || p.is_absolute()),
-                "executable must be a command name or an absolute path"
-            );
-        }
         Ok(())
     }
-    pub fn native_options(&self, directory: &Path) -> Result<NativeRunOptions> {
-        self.ensure_native()?;
-        self.validate()?;
-        let mut options = match self.provider {
-            AgentType::Pi => pi::options(self),
-            AgentType::Codex => codex::options(self),
-        };
-        options.skill_directories = self.skill_directories.clone();
-        options.only_explicit_skills = self.skill_source == SkillSource::Rein;
-        if options.only_explicit_skills {
-            options
-                .skill_directories
-                .insert(0, directory.join("skills"));
-        }
-        if self.skill_source == SkillSource::Native {
-            let root = skills::platform_skill_directory(directory).canonicalize()?;
-            if !options
-                .skill_directories
-                .iter()
-                .any(|path| path.canonicalize().is_ok_and(|path| root.starts_with(path)))
-            {
-                options.skill_directories.push(root);
+
+    pub(crate) fn environment(
+        &self,
+    ) -> Result<std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString>> {
+        let mut environment = std::collections::BTreeMap::new();
+        for key in ["HOME", "PATH", "LANG", "LC_ALL", "TMPDIR"]
+            .into_iter()
+            .chain(self.env_passthrough.iter().map(String::as_str))
+        {
+            if let Some(value) = std::env::var_os(key) {
+                environment.insert(key.into(), value);
             }
         }
-        match self.provider {
-            AgentType::Codex => {
-                for root in &mut options.skill_directories {
-                    *root = root.canonicalize()?;
-                }
-                if let Some(effort) = &self.reasoning_effort {
-                    options.args.extend([
-                        "-c".into(),
-                        format!("model_reasoning_effort={}", serde_json::to_string(effort)?),
-                    ]);
-                }
-                let disabled: BTreeSet<_> = self
-                    .disabled_skills
-                    .iter()
-                    .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()))
-                    .collect();
-                let entries = disabled
-                    .iter()
-                    .map(|path| {
-                        Ok(format!(
-                            "{{path={},enabled=false}}",
-                            serde_json::to_string(path)?
-                        ))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                if !entries.is_empty() {
-                    options.args.extend([
-                        "-c".into(),
-                        format!("skills.config=[{}]", entries.join(",")),
-                    ]);
-                }
-            }
-            AgentType::Pi => {
-                if let Some(effort) = &self.reasoning_effort {
-                    options.args.extend(["--thinking".into(), effort.clone()]);
-                }
-                if options.only_explicit_skills || !self.disabled_skills.is_empty() {
-                    options.args.push("--no-skills".into());
-                    options.skill_directories.clear();
-                    for skill in skills::discover(self, directory)? {
-                        if skill.enabled {
-                            options
-                                .args
-                                .extend(["--skill".into(), skill.path.to_string_lossy().into()]);
-                        }
-                    }
-                }
-            }
+        for (key, value) in &self.env {
+            environment.insert(key.into(), value.into());
         }
-        Ok(options)
+        for (key, source) in &self.secret_refs {
+            let value = std::env::var_os(source)
+                .with_context(|| format!("credential reference {source} is missing"))?;
+            environment.insert(key.into(), value);
+        }
+        Ok(environment)
     }
 }
 
@@ -256,10 +219,7 @@ impl AgentFiles {
         for entry in fs::read_dir(&self.0)? {
             let path = entry?.path();
             if path.extension().is_some_and(|e| e == "json") {
-                let mut config: AgentConfig = read_json(&path)?;
-                if config.retired_remote {
-                    config.enabled = false;
-                }
+                let config: AgentConfig = read_json(&path)?;
                 config
                     .validate()
                     .with_context(|| format!("invalid agent config {}", path.display()))?;
@@ -281,7 +241,6 @@ impl AgentFiles {
             .context("agent not found")
     }
     pub fn add(&self, config: &AgentConfig) -> Result<()> {
-        config.ensure_native()?;
         config.validate()?;
         let path = self.0.join(format!("{}.json", config.name));
         let temp = self.0.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
@@ -296,28 +255,83 @@ impl AgentFiles {
     }
     pub fn set_enabled(&self, name: &str, enabled: bool) -> Result<AgentConfig> {
         let mut config = self.get(name)?;
-        if config.retired_remote && !enabled {
-            return Ok(config);
-        }
-        config.ensure_native()?;
         config.enabled = enabled;
         self.write(&config)?;
         Ok(config)
     }
     pub fn update(&self, name: &str, mut config: AgentConfig) -> Result<AgentConfig> {
         let previous = self.get(name)?;
-        previous.ensure_native()?;
-        config.ensure_native()?;
         ensure!(
             config.name == name,
             "agent name cannot change; history uses this identity"
         );
         config.enabled = previous.enabled;
         config.memory = memory::configure(&config.name, config.memory, previous.memory.as_ref());
-        if config.memory_enabled() && !previous.memory_enabled() {
-            config
-                .disabled_skills
-                .retain(|path| !skills::is_platform_manifest(path));
+        for (key, value) in &mut config.env {
+            if value == "[redacted]" {
+                *value = previous
+                    .env
+                    .get(key)
+                    .cloned()
+                    .context("redacted environment variable has no saved value")?;
+            }
+        }
+        for server in &mut config.mcp_servers {
+            use agent_client_protocol::v1::schema::McpServer;
+            match server {
+                McpServer::Http(server) => {
+                    if let Some(McpServer::Http(old)) = previous.mcp_servers.iter().find(
+                        |old| matches!(old,McpServer::Http(value) if value.name == server.name),
+                    ) {
+                        for header in &mut server.headers {
+                            if header.value == "[redacted]" {
+                                header.value = old
+                                    .headers
+                                    .iter()
+                                    .find(|value| value.name == header.name)
+                                    .context("missing matching MCP header")?
+                                    .value
+                                    .clone();
+                            }
+                        }
+                    }
+                }
+                McpServer::Sse(server) => {
+                    if let Some(McpServer::Sse(old)) = previous.mcp_servers.iter().find(
+                        |old| matches!(old,McpServer::Sse(value) if value.name == server.name),
+                    ) {
+                        for header in &mut server.headers {
+                            if header.value == "[redacted]" {
+                                header.value = old
+                                    .headers
+                                    .iter()
+                                    .find(|value| value.name == header.name)
+                                    .context("missing matching MCP header")?
+                                    .value
+                                    .clone();
+                            }
+                        }
+                    }
+                }
+                McpServer::Stdio(server) => {
+                    if let Some(McpServer::Stdio(old)) = previous.mcp_servers.iter().find(
+                        |old| matches!(old,McpServer::Stdio(value) if value.name == server.name),
+                    ) {
+                        for variable in &mut server.env {
+                            if variable.value == "[redacted]" {
+                                variable.value = old
+                                    .env
+                                    .iter()
+                                    .find(|value| value.name == variable.name)
+                                    .context("missing matching MCP env")?
+                                    .value
+                                    .clone();
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
         if config.personalization.is_none() {
             config.personalization = previous.personalization;
@@ -372,4 +386,42 @@ fn write_file(path: &Path, contents: &[u8], replace: bool) -> Result<()> {
     })();
     let _ = fs::remove_file(tmp);
     result
+}
+
+impl AgentConfig {
+    pub(crate) fn probe_launch(
+        &self,
+        runtime_directory: &Path,
+    ) -> Result<crate::acp::client::Launch> {
+        let cwd = self
+            .directory
+            .clone()
+            .unwrap_or_else(|| runtime_directory.join("workspaces").join(&self.name));
+        fs::create_dir_all(&cwd)?;
+        let mut env = self.environment()?;
+        for name in [
+            crate::AGENT_TOKEN,
+            "REIN_AGENT_NAME",
+            "REIN_AGENT_RUN",
+            "REIND_HOME",
+            "REIN_HOME",
+        ] {
+            env.remove(std::ffi::OsStr::new(name));
+        }
+        env.insert("REIN_AGENT_NAME".into(), self.name.clone().into());
+        env.insert(
+            "REIND_HOME".into(),
+            runtime_directory.as_os_str().to_owned(),
+        );
+        Ok(crate::acp::client::Launch {
+            command: self.command.clone(),
+            args: self.args.clone(),
+            mcp_servers: self.mcp_servers.clone(),
+            cwd: cwd.canonicalize()?,
+            env,
+            startup_timeout: std::time::Duration::from_secs(self.timeouts.startup_seconds),
+            cancel_grace: std::time::Duration::from_secs(self.timeouts.cancel_grace_seconds),
+            turn_timeout: std::time::Duration::from_secs(self.timeouts.turn_seconds),
+        })
+    }
 }

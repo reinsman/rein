@@ -1,7 +1,7 @@
 //! Loopback-only Console and same-origin JSON API, served by reind itself.
 
 use crate::{
-    agents::{AgentConfig, AgentType, Permissions, memory},
+    agents::{AgentConfig, memory},
     local::{LocalRuntime, Project},
 };
 use anyhow::{Context, Result, ensure};
@@ -16,7 +16,7 @@ use axum::{
         IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
     },
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -80,20 +80,8 @@ pub fn router(
     };
     Router::new()
         .route("/api/agents", get(agents).post(add_agent))
-        .route("/api/agent-types/{provider}", get(type_configs))
-        .route("/api/agent-types/{provider}/defaults", get(type_defaults))
-        .route(
-            "/api/agent-types/{provider}/config-mode",
-            axum::routing::put(set_type_config_mode),
-        )
-        .route(
-            "/api/agent-types/{provider}/permissions",
-            axum::routing::put(set_default_permissions),
-        )
-        .route(
-            "/api/agent-types/{provider}/{name}",
-            axum::routing::put(update_type_config),
-        )
+        .route("/api/agents/{name}/probe", post(probe_agent))
+        .route("/api/agents/{name}/capabilities", get(agent_capabilities))
         .route(
             "/api/agents/{name}/skills",
             get(agent_skills).post(install_agent_skill),
@@ -135,6 +123,10 @@ pub fn router(
         .route("/api/runs/{id}", get(run))
         .route("/api/runs/{id}/fork", post(create_chat_fork))
         .route("/api/sessions/{id}/forks", get(chat_forks))
+        .route(
+            "/api/sessions/{id}/config",
+            get(session_config).put(update_session_config),
+        )
         .route("/api/runs/{id}/fork-context", get(chat_fork_context))
         .route(
             "/api/chat-forks/{id}",
@@ -205,6 +197,7 @@ pub fn router(
         .route("/api/requirements/{id}/chat/events", get(group_events))
         .route("/api/tasks/{id}", get(get_task).delete(delete_task))
         .route("/api/tasks/{id}/action", post(task_action))
+        .route("/api/tasks/{id}/config", put(task_config))
         .route("/api/tasks/{id}/chat", post(task_chat))
         .route("/api/task-messages/{id}/retry", post(retry_task_update))
         .route("/api/maintenance/info", get(maintenance_info))
@@ -797,6 +790,24 @@ struct PruneRequest {
 async fn prune_history(State(s): State<WebState>, Json(body): Json<PruneRequest>) -> ApiResult {
     Ok(Json(s.workflow.prune_history(body.days).await?))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskConfiguration {
+    agent: Option<String>,
+    #[serde(default)]
+    config: crate::acp::config::ConfigOverrides,
+}
+async fn task_config(
+    State(s): State<WebState>,
+    Path(id): Path<String>,
+    Json(body): Json<TaskConfiguration>,
+) -> ApiResult {
+    s.workflow
+        .configure_task(&id, body.agent, body.config)
+        .await?;
+    Ok(Json(json!({"ok": true})))
+}
+
 async fn task_action(
     State(s): State<WebState>,
     Path(id): Path<String>,
@@ -891,6 +902,8 @@ async fn resource_operation(
     struct Scope {
         project_id: Option<String>,
         requirement_id: Option<String>,
+        session: Option<String>,
+        task: Option<String>,
     }
     let Query(scope) = match Query::<Scope>::try_from_uri(request.uri()) {
         Ok(scope) => scope,
@@ -909,6 +922,30 @@ async fn resource_operation(
 
     let operation = match (request.method().as_str(), path.as_slice()) {
         ("GET", ["api", "context"]) => Op::Context,
+        ("GET", ["api", "context", "checkpoints"]) => Op::Platform {
+            operation: crate::platform::Operation::Checkpoint(
+                crate::platform::CheckpointOps::List {
+                    session: scope.session,
+                    task: scope.task,
+                },
+            ),
+        },
+        ("GET", ["api", "context", "checkpoints", id]) => Op::Platform {
+            operation: crate::platform::Operation::Checkpoint(
+                crate::platform::CheckpointOps::Get { id: (*id).into() },
+            ),
+        },
+        ("POST", ["api", "context", "checkpoints"]) => {
+            let input = match body::<crate::context::checkpoint::CheckpointInput>(request).await {
+                Ok(input) => input,
+                Err(response) => return response,
+            };
+            Op::Platform {
+                operation: crate::platform::Operation::Checkpoint(
+                    crate::platform::CheckpointOps::Save(input),
+                ),
+            }
+        }
         ("GET", ["api", "projects"]) => Op::ProjectList,
         ("GET", ["api", "projects", id]) => Op::ProjectGet { id: (*id).into() },
         ("GET", ["api", "requirements"]) => Op::RequirementList {
@@ -1034,10 +1071,10 @@ async fn cli_resource(
             .ok()
             .and_then(|Query(wire)| serde_json::from_str::<crate::WireRequest>(&wire.request).ok())
     } else {
-        if !request
+        if request
             .headers()
             .get(header::CONTENT_TYPE)
-            .is_some_and(|v| v == "application/json")
+            .is_none_or(|v| v != "application/json")
         {
             return invalid(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -1089,71 +1126,23 @@ fn command_reply(response: crate::Response) -> Response {
 async fn agents(State(s): State<WebState>) -> ApiResult {
     Ok(Json(json!({"agents":agent_views(&s.local)?})))
 }
-async fn type_configs(State(s): State<WebState>, Path(provider): Path<AgentType>) -> ApiResult {
-    Ok(Json(json!(s.local.type_configuration(provider).await?)))
-}
-async fn type_defaults(State(s): State<WebState>, Path(provider): Path<AgentType>) -> ApiResult {
-    Ok(Json(json!(s.local.type_defaults(provider).await?)))
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TypeConfigModeEdit {
-    independent: bool,
-}
-async fn set_type_config_mode(
-    State(s): State<WebState>,
-    Path(provider): Path<AgentType>,
-    Json(edit): Json<TypeConfigModeEdit>,
-) -> ApiResult {
-    Ok(Json(json!(
-        s.local
-            .set_type_config_mode(provider, edit.independent)
-            .await?
-    )))
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DefaultPermissionsEdit {
-    permissions: Permissions,
-}
-async fn set_default_permissions(
-    State(s): State<WebState>,
-    Path(provider): Path<AgentType>,
-    Json(edit): Json<DefaultPermissionsEdit>,
-) -> ApiResult {
-    s.local
-        .set_default_permissions(provider, edit.permissions)
-        .await?;
-    Ok(Json(json!({"permissions": edit.permissions})))
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TypeConfigEdit {
-    content: String,
-    previous: String,
-}
-async fn update_type_config(
-    State(s): State<WebState>,
-    Path((provider, name)): Path<(AgentType, String)>,
-    Json(edit): Json<TypeConfigEdit>,
-) -> ApiResult {
-    let defaults = s
-        .local
-        .update_type_config(provider, &name, &edit.content, &edit.previous)
-        .await?;
-    Ok(Json(json!({"saved": true, "defaults": defaults})))
-}
 fn agent_views(local: &LocalRuntime) -> Result<Vec<Value>> {
     local
         .agents
         .list()?
         .into_iter()
         .map(|agent| {
-            let mut value = serde_json::to_value(&agent)?;
+            let mut value = serde_json::to_value(agent.clone().redacted())?;
             value["skills"] = json!(crate::agents::skills::status(&agent, &local.directory));
             Ok(value)
         })
         .collect()
+}
+async fn probe_agent(State(s): State<WebState>, Path(name): Path<String>) -> ApiResult {
+    Ok(Json(s.local.probe_agent(&name).await?))
+}
+async fn agent_capabilities(State(s): State<WebState>, Path(name): Path<String>) -> ApiResult {
+    Ok(Json(s.local.agent_capabilities(&name).await?))
 }
 async fn agent_skills(State(s): State<WebState>, Path(name): Path<String>) -> ApiResult {
     Ok(Json(json!(crate::agents::skills::status(
@@ -1184,7 +1173,9 @@ async fn install_agent_skill(
     )?)))
 }
 async fn add_agent(State(s): State<WebState>, Json(config): Json<AgentConfig>) -> ApiResult {
-    Ok(Json(json!({"agent":s.local.add_agent(config).await?})))
+    Ok(Json(
+        json!({"agent":s.local.add_agent(config).await?.redacted()}),
+    ))
 }
 async fn update_agent(
     State(s): State<WebState>,
@@ -1192,7 +1183,7 @@ async fn update_agent(
     Json(config): Json<AgentConfig>,
 ) -> ApiResult {
     Ok(Json(
-        json!({"agent":s.local.update_agent(&name, config).await?}),
+        json!({"agent":s.local.update_agent(&name, config).await?.redacted()}),
     ))
 }
 #[derive(Deserialize)]
@@ -1205,7 +1196,7 @@ async fn availability(
     Json(body): Json<Availability>,
 ) -> ApiResult {
     Ok(Json(
-        json!({"agent":s.local.set_enabled(&name, body.enabled).await?}),
+        json!({"agent":s.local.set_enabled(&name, body.enabled).await?.redacted()}),
     ))
 }
 async fn remove_agent(State(s): State<WebState>, Path(name): Path<String>) -> ApiResult {
@@ -1384,21 +1375,54 @@ async fn delete_agent_memory(
 ) -> Result<Json<memory::FileChange>, ApiError> {
     Ok(Json(s.local.delete_agent_memory(&name, &target).await?))
 }
+async fn session_config(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(s.local.session_config(&id).await?))
+}
+#[derive(Deserialize)]
+struct SessionConfigEdit {
+    #[serde(default)]
+    config: crate::acp::config::ConfigOverrides,
+    #[serde(default)]
+    reset: bool,
+    revision: Option<i64>,
+}
+async fn update_session_config(
+    State(s): State<WebState>,
+    Path(id): Path<String>,
+    Json(edit): Json<SessionConfigEdit>,
+) -> ApiResult {
+    Ok(Json(
+        s.local
+            .update_session_config(&id, edit.config, edit.reset, edit.revision)
+            .await?,
+    ))
+}
 #[derive(Deserialize)]
 struct CreateRun {
     agent_id: String,
     session_id: Option<String>,
     prompt: String,
     request_id: String,
+    #[serde(default)]
+    config: crate::acp::config::ConfigOverrides,
+    #[serde(default)]
+    session_config: Option<crate::acp::config::ConfigOverrides>,
 }
 async fn create_run(State(s): State<WebState>, Json(body): Json<CreateRun>) -> ApiResult {
     let run = s
         .local
-        .start(
+        .start_with_context(
             body.agent_id,
             body.session_id.filter(|v| !v.is_empty()),
-            body.prompt,
+            body.prompt.clone(),
             body.request_id,
+            crate::local::RunContext {
+                config: body.config,
+                session_config: body.session_config,
+                user_chat: true,
+                memory_prompt: Some(body.prompt),
+                ..Default::default()
+            },
         )
         .await?;
     Ok(Json(json!({"run":run})))
@@ -1418,6 +1442,7 @@ async fn chat_forks(State(s): State<WebState>, Path(id): Path<String>) -> ApiRes
 struct SubmitChatFork {
     prompt: String,
     request_id: String,
+    session_config: Option<crate::acp::config::ConfigOverrides>,
 }
 
 async fn create_chat_fork(
@@ -1427,7 +1452,7 @@ async fn create_chat_fork(
 ) -> ApiResult {
     let (fork, run) = s
         .local
-        .submit_chat_fork(&id, body.prompt, body.request_id)
+        .submit_chat_fork(&id, body.prompt, body.request_id, body.session_config)
         .await?;
     Ok(Json(json!({"fork":fork,"run":run})))
 }
@@ -1470,10 +1495,6 @@ async fn run_file(
         .context("执行记录不存在")?;
     let run: crate::execution::LocalRun =
         serde_json::from_str(&snapshot).map_err(anyhow::Error::from)?;
-    run.native
-        .unwrap_or_else(|| run.native_session_id.is_some())
-        .then_some(())
-        .context("该执行记录无法预览本地文件")?;
     let directory = run.working_directory.context("该执行记录没有工作目录")?;
     let content =
         tokio::task::spawn_blocking(move || crate::chat::preview_file(&directory, &file.path))
@@ -1500,8 +1521,8 @@ async fn cancel(
                 &id,
                 body.attempt_id,
                 body.command_id,
-                crate::execution::proto::control_command::Payload::Cancel(
-                    crate::execution::proto::CancelCommand {
+                crate::execution::events::control_command::Payload::Cancel(
+                    crate::execution::events::CancelCommand {
                         reason: "Console".into(),
                     },
                 ),
@@ -1521,6 +1542,8 @@ struct Instruction {
     attempt_id: String,
     command_id: String,
     instruction: String,
+    #[serde(default)]
+    interrupt: bool,
 }
 async fn instruction(
     State(s): State<WebState>,
@@ -1533,9 +1556,10 @@ async fn instruction(
                 &id,
                 body.attempt_id,
                 body.command_id,
-                crate::execution::proto::control_command::Payload::Instruction(
-                    crate::execution::proto::InstructionCommand {
+                crate::execution::events::control_command::Payload::Instruction(
+                    crate::execution::events::InstructionCommand {
                         instruction: body.instruction,
+                        interrupt: body.interrupt,
                     },
                 ),
             )
@@ -1554,8 +1578,8 @@ async fn reply(
                 &id,
                 body.attempt_id,
                 body.command_id,
-                crate::execution::proto::control_command::Payload::InteractionReply(
-                    crate::execution::proto::InteractionReplyCommand {
+                crate::execution::events::control_command::Payload::InteractionReply(
+                    crate::execution::events::InteractionReplyCommand {
                         interaction_id: body.interaction_id,
                         response_json: bytes,
                     },
@@ -1810,7 +1834,8 @@ async fn group_events(
                 .bind(&id)
                 .fetch_one(&s.local.store.pool)
                 .await?;
-                let active:Vec<(String,Option<String>,Option<String>,Option<i64>)>=sqlx::query_as(
+                type ActiveDispatch = (String, Option<String>, Option<String>, Option<i64>);
+                let active: Vec<ActiveDispatch> = sqlx::query_as(
                 "SELECT d.request_id,r.id,json_extract(r.snapshot,'$.state'),json_extract(r.snapshot,'$.last_sequence')
                  FROM group_dispatches d JOIN group_messages m ON m.id=d.message_id
                  LEFT JOIN local_runs r ON r.request_id=d.request_id WHERE m.requirement_id=? AND d.done=0

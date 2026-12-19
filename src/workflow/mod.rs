@@ -232,6 +232,10 @@ pub struct QueueTask {
     pub paused: bool,
     pub manual: bool,
     pub agent_id: Option<String>,
+    #[serde(default)]
+    pub preferred_agent: Option<String>,
+    #[serde(default)]
+    pub config: crate::acp::config::ConfigOverrides,
     pub request_id: Option<String>,
     pub run_id: Option<String>,
     #[serde(default)]
@@ -270,6 +274,8 @@ impl QueueTask {
             paused: false,
             manual: false,
             agent_id: None,
+            preferred_agent: None,
+            config: Default::default(),
             request_id: None,
             run_id: None,
             last_run_id: None,
@@ -787,7 +793,7 @@ impl Workflow {
             "max_repair_rounds must be between 1 and 20"
         );
         if let Some(name) = &settings.main_agent {
-            self.local.agents.get(name)?.ensure_native()?;
+            self.local.agents.get(name)?.validate()?;
         }
         Ok(())
     }
@@ -1675,6 +1681,47 @@ impl Workflow {
         summary["deleted_superseded_tasks"] = serde_json::json!(deleted_superseded_tasks);
         Ok(summary)
     }
+    pub async fn configure_task(
+        &self,
+        id: &str,
+        agent: Option<String>,
+        config: crate::acp::config::ConfigOverrides,
+    ) -> Result<()> {
+        if let Some(name) = &agent {
+            self.local.agents.get(name)?.validate()?;
+        }
+        self.edit(|state| {
+            let task = state
+                .tasks
+                .iter_mut()
+                .find(|task| task.id == id)
+                .context("task not found")?;
+            ensure!(
+                task.status == TaskStatus::Todo && !task.superseded,
+                "configure only pending tasks"
+            );
+            if let Some(name) = &agent {
+                let pool = match task.role {
+                    Role::Coding => &state.settings.coding_agents,
+                    Role::Review => &state.settings.review_agents,
+                };
+                ensure!(
+                    pool.contains(name),
+                    "Agent is not assigned to the task role"
+                );
+            } else {
+                ensure!(
+                    config == Default::default(),
+                    "configuration requires a selected Agent"
+                );
+            }
+            task.preferred_agent = agent;
+            task.config = config;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn task_action(
         &self,
         id: &str,
@@ -1777,8 +1824,8 @@ impl Workflow {
                     &run.run_id,
                     run.attempt_id.clone(),
                     command_id,
-                    crate::execution::proto::control_command::Payload::Cancel(
-                        crate::execution::proto::CancelCommand {
+                    crate::execution::events::control_command::Payload::Cancel(
+                        crate::execution::events::CancelCommand {
                             reason: "Task paused".into(),
                         },
                     ),
@@ -1883,8 +1930,10 @@ mod deletion_tests {
                 provider: "pi".into(),
                 state: state.into(),
                 cancel_requested: true,
-                native_session_id: None,
-                native: Some(false),
+                acp_session_id: None,
+                requested_config: serde_json::Value::Null,
+                effective_config: serde_json::Value::Null,
+                workspace_baseline: serde_json::Value::Null,
                 fork: false,
                 working_directory: None,
                 mentions: Default::default(),

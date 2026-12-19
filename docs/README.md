@@ -1,5 +1,7 @@
 # Rein 文档
 
+- [ACP 架构重构计划与执行进度](acp-roadmap.md)
+
 - [架构、模块与数据布局](architecture.md)
 - [Spec 与 Todo 工作流](spec-workflow.md)
 - [Console 产品设计](console-product.md)与[界面设计](console-design.md)

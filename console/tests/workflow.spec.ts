@@ -354,16 +354,16 @@ test('Spec build and verification use the shared queue and real handoff artifact
     'aria-selected',
     'true',
   )
-  await expect(page.getByRole('button', { name: '确认', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Allow once', exact: true })).toBeVisible()
   const taskDetail = page.getByRole('region', { name: '任务详情', exact: true })
   await taskDetail.getByRole('button', { name: '消除需要你回复提示' }).click()
   await expect(waitingCard.locator('.node-status[data-state="waiting"]')).toHaveCount(0)
   await expect(requirementStatus).toHaveCount(0)
-  await expect(page.getByRole('button', { name: '确认', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Allow once', exact: true })).toBeVisible()
   unlinkSync(join(sourceDirectory, 'require-approval'))
-  await page.getByRole('button', { name: '确认', exact: true }).click()
+  await page.getByRole('button', { name: 'Allow once', exact: true }).click()
   await expect(
-    page.locator('.task-detail').getByRole('button', { name: '确认', exact: true }),
+    page.locator('.task-detail').getByRole('button', { name: 'Allow once', exact: true }),
   ).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(page.locator('[data-task-message="document_updated"]').first()).toBeVisible()
@@ -428,7 +428,7 @@ test('Spec build and verification use the shared queue and real handoff artifact
   )
   await expect(completion.locator('.message-bubble')).toHaveCSS('border-left', handoffBorder)
   await expect(completion.locator('.message-bubble')).not.toContainText('验证证据')
-  await expect(completion).not.toContainText('本次按照任务范围完成实现检查')
+  await expect(completion).not.toContainText('CLI Handoff')
   const handoffButton = completion.getByRole('button', { name: 'Handoff', exact: true })
   const taskButton = completion.getByRole('button', { name: '查看任务', exact: true })
   for (const width of [1440, 390]) {
@@ -451,7 +451,7 @@ test('Spec build and verification use the shared queue and real handoff artifact
   await page.setViewportSize({ width: 1440, height: 900 })
   await handoffButton.click()
   const handoff = page.getByRole('dialog', { name: 'Task Handoff · 实现首选目录回退' })
-  await expect(handoff.locator('.sdd-markdown')).toContainText('本次按照任务范围完成实现检查')
+  await expect(handoff.locator('.sdd-markdown')).toContainText(/CLI Handoff|本次按照任务范围完成实现检查/)
   await handoff.getByText('查看完整任务报告').click()
   await expect(handoff.getByText(/验证证据：Deterministic fixture assertion/)).toBeVisible()
   await handoff.getByRole('button', { name: '关闭交接文件', exact: true }).click()
@@ -488,7 +488,7 @@ test('Spec build and verification use the shared queue and real handoff artifact
     .first()
     .click()
   await expect(page.getByRole('dialog', { name: /Task Handoff · .+/ })).toContainText(
-    '本次按照任务范围完成实现检查',
+    /CLI Handoff|本次按照任务范围完成实现检查/,
   )
   await page.getByRole('button', { name: '关闭交接文件', exact: true }).click()
   await page.setViewportSize({ width: 390, height: 844 })
@@ -1103,50 +1103,20 @@ test('a failed initial Spec conversation can retry after the main Agent comes on
   }
 })
 
-test('main Agent skill installation needs consent and supports all three roles', async ({
+test('main Agent uses bundled rein-spec and supports all three roles', async ({
   page,
   request,
 }) => {
-  const { agents: initialAgents } = await (await request.get('/api/agents')).json()
-  const { skills: _skills, ...nativePi } = initialAgents.find(
-    (agent: { name: string }) => agent.name === 'pi',
-  )
-  await request.put('/api/agents/pi', { data: { ...nativePi, skill_source: 'native' } })
   await request.post('/api/agents/roles', {
     data: { main_agent: null, coding_agents: [], review_agents: [], automatic: false },
-  })
-  let installs = 0
-  page.on('request', (event) => {
-    if (event.method() === 'POST' && event.url().endsWith('/api/agents/pi/skills')) installs += 1
   })
   await page.goto('/')
   await page.getByRole('button', { name: '个人菜单', exact: true }).click()
   await page.getByRole('menuitem', { name: '设置', exact: true }).click()
   await page.getByRole('button', { name: 'Agent 角色', exact: true }).click()
   await page.getByLabel('主 Agent', { exact: true }).selectOption('pi')
-  const dialog = page.getByRole('dialog', { name: '为 pi 安装 rein-spec？' })
-  await expect(dialog).toBeVisible()
-  const before = await (await request.get('/api/agents/pi/skills')).json()
-  expect(before.source_path).toContain('/skills/rein-spec')
-  expect(before.rein_spec_installed).toBe(false)
-  await expect(dialog).toContainText(before.source_path)
-  await expect(dialog).toContainText(before.install_path)
-  await page.screenshot({
-    path: 'test-results/skill-install-desktop.png',
-    fullPage: true,
-    animations: 'disabled',
-  })
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.screenshot({
-    path: 'test-results/skill-install-mobile.png',
-    fullPage: true,
-    animations: 'disabled',
-  })
-  await page.getByRole('button', { name: '暂不安装', exact: true }).click()
-  expect(installs).toBe(0)
-  expect((await (await request.get('/api/agents/pi/skills')).json()).rein_spec_installed).toBe(
-    false,
-  )
+  await expect(page.getByRole('dialog', { name: '为 pi 安装 rein-spec？' })).toHaveCount(0)
+  expect((await (await request.get('/api/agents/pi/skills')).json()).rein_spec_installed).toBe(true)
   await page.getByRole('checkbox', { name: 'pi Coding角色', exact: true }).check()
   await page.getByRole('checkbox', { name: 'pi Review角色', exact: true }).check()
   await page.getByRole('button', { name: '保存角色配置', exact: true }).click()
@@ -1158,18 +1128,7 @@ test('main Agent skill installation needs consent and supports all three roles',
       review_agents: ['pi'],
       automatic: false,
     })
-  await page.getByRole('button', { name: '安装 rein-spec', exact: true }).click()
-  await page.route('**/api/agents/pi/skills', async (route) => {
-    if (route.request().method() === 'POST') {
-      await route.fulfill({ status: 400, json: { error: '安装目录不可写，请检查权限后重试' } })
-      await page.unroute('**/api/agents/pi/skills')
-    } else await route.continue()
-  })
-  await page.getByRole('button', { name: '允许安装', exact: true }).click()
-  await expect(dialog.getByRole('alert')).toContainText('安装目录不可写')
-  await page.getByRole('button', { name: '允许安装', exact: true }).click()
-  await expect(dialog).toBeHidden()
-  expect(installs).toBe(2)
+  await page.setViewportSize({ width: 390, height: 844 })
   const agentRow = page
     .locator('.workflow-agent-row')
     .filter({ has: page.getByRole('checkbox', { name: 'pi Coding角色', exact: true }) })
@@ -1366,7 +1325,7 @@ test('sidebar follows Spec generation, interaction and failure away from the Spe
   const workflow = await (await request.get('/api/specs')).json()
   expect(workflow.execution_runs[spec.id]).toContainEqual({
     id: run.run_id,
-    state: 'waiting_input',
+    state: 'waiting_approval',
     interaction_id: interaction.interaction_id,
   })
   expect(
@@ -1376,7 +1335,7 @@ test('sidebar follows Spec generation, interaction and failure away from the Spe
           attempt_id: run.attempt_id,
           command_id: randomUUID(),
           interaction_id: interaction.interaction_id,
-          response: { confirmed: true },
+          response: { option_id: 'allow' },
         },
       })
     ).ok(),

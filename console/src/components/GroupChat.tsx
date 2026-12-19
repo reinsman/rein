@@ -1,3 +1,4 @@
+import type { ConfigOverrides } from '../services/acpConfig'
 import { Alert, Button, Paper, Tooltip } from '@mui/material'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
@@ -134,11 +135,11 @@ export function GroupChat({
     }
   }
 
-  async function send(parts: GroupPart[]) {
-    const key = JSON.stringify(parts)
+  async function send(parts: GroupPart[], config?: ConfigOverrides) {
+    const key = JSON.stringify({ parts, config })
     if (nextRequest.current?.key !== key) nextRequest.current = { key, id: crypto.randomUUID() }
     try {
-      await workflowService.postGroupMessage(requirementId, parts, nextRequest.current.id)
+      await workflowService.postGroupMessage(requirementId, parts, nextRequest.current.id, config)
       nextRequest.current = undefined
       bottom.current = true
       void refresh.current()

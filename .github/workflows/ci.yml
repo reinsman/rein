@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, feat/cli]
+    branches: [main, feat/cli, acp]
   pull_request:
 
 jobs:
@@ -27,31 +27,21 @@ jobs:
   rust-and-e2e:
     name: Rust clippy, test & Playwright E2E
     runs-on: ubuntu-latest
-    # Requires sibling checkout ../a2alinker if private repos are configured.
-    if: vars.ENABLE_FULL_CI == 'true'
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: rein
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ github.repository_owner }}/a2alinker
-          path: a2alinker
       - uses: actions/setup-node@v4
         with:
           node-version: '22.12'
           cache: npm
-          cache-dependency-path: rein/console/package-lock.json
+          cache-dependency-path: console/package-lock.json
       - uses: dtolnay/rust-toolchain@1.89
         with:
           components: clippy
       - run: npm ci --no-audit --no-fund
-        working-directory: rein/console
+        working-directory: console
       - run: cargo clippy --all-targets --locked -- -D warnings
-        working-directory: rein
       - run: cargo test --locked
-        working-directory: rein
       - run: npx playwright install --with-deps chromium
-        working-directory: rein/console
+        working-directory: console
       - run: npm run test:e2e
-        working-directory: rein/console
+        working-directory: console

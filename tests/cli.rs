@@ -28,14 +28,7 @@ impl Harness {
         });
     }
     fn workflow_agent(&self, provider: &str, name: &str) {
-        self.add_native(provider, name);
-        let path = self.0.path().join("agents").join(format!("{name}.json"));
-        let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        config["executable"] = json!(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/workflow_agent.py")
-        );
-        std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
+        self.add_acp(provider, name);
     }
     fn workflow(&self) -> Value {
         let mut view = self.api("GET", "/api/specs", Value::Null);
@@ -151,11 +144,8 @@ impl Harness {
             .env("REIND_HTTP_ADDR", "127.0.0.1:0")
             .env_remove("CODEX_HOME")
             .env_remove("PI_CODING_AGENT_DIR")
-            .env(
-                "A2ALINKER_TEST_TRACE",
-                self.0.path().join("agent-trace.jsonl"),
-            )
-            .env("A2ALINKER_TEST_CHILD_PID", self.0.path().join("tool.pid"))
+            .env("REIN_FAKE_TRACE", self.0.path().join("agent-trace.jsonl"))
+            .env("REIN_FAKE_CHILD_PID", self.0.path().join("tool.pid"))
             .output()
             .unwrap()
     }
@@ -222,24 +212,23 @@ impl Harness {
         assert!(status < 300, "{path}: {status} {body}");
         body
     }
-    fn add_native(&self, provider: &str, name: &str) {
+    fn add_acp(&self, provider: &str, name: &str) {
         let directory = self.0.path().join(name);
         std::fs::create_dir_all(&directory).unwrap();
-        let config = self.0.path().join("native-config");
-        std::fs::create_dir_all(&config).unwrap();
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../a2alinker/crates/a2alinker/tests/fixtures/fake_agent.py");
         self.ok(&[
             "agent",
             "add",
-            provider,
             name,
+            "--provider",
+            provider,
             "--directory",
             directory.to_str().unwrap(),
-            "--executable",
-            fixture.to_str().unwrap(),
-            "--native-config",
-            config.to_str().unwrap(),
+            "--command",
+            env!("CARGO_BIN_EXE_fake-acp-agent"),
+            "--env-passthrough",
+            "REIN_FAKE_TRACE",
+            "--env-passthrough",
+            "REIN_FAKE_CHILD_PID",
         ]);
         let saved: Value = serde_json::from_str(&self.ok(&["agent", "inspect", name])).unwrap();
         assert_eq!(saved["enabled"], false);
@@ -364,88 +353,61 @@ fn planned_spec(h: &Harness) -> (String, std::path::PathBuf) {
 }
 
 #[test]
-fn native_workspace_defaults_to_type_directory_and_projects_use_their_preferred_directory() {
+fn acp_workspace_defaults_and_project_preferred_directory() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    let executable =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workflow_agent.py");
-    for provider in ["codex", "pi"] {
+    for name in ["coder", "reviewer"] {
         h.ok(&[
             "agent",
             "add",
-            provider,
-            provider,
-            "--executable",
-            executable.to_str().unwrap(),
+            name,
+            "--command",
+            env!("CARGO_BIN_EXE_fake-acp-agent"),
+            "--env-passthrough",
+            "REIN_FAKE_TRACE",
         ]);
-        h.ok(&["agent", "up", provider]);
-        let agent: Value = serde_json::from_str(&h.ok(&["agent", "inspect", provider])).unwrap();
-        assert!(agent["directory"].is_null());
-        let run = h.start(provider, "normal", None);
+        h.ok(&["agent", "up", name]);
+        let run = h.start(name, "normal", None);
         assert_eq!(
             run["working_directory"],
             json!(
                 h.0.path()
-                    .join("agents")
-                    .join(provider)
+                    .join("workspaces")
+                    .join(name)
                     .canonicalize()
                     .unwrap()
             )
         );
         h.wait(&run, &["completed"]);
     }
-
     let first = h.0.path().join("first");
     let preferred = h.0.path().join("preferred");
     std::fs::create_dir(&first).unwrap();
     std::fs::create_dir(&preferred).unwrap();
-    let mut pi: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "pi"])).unwrap();
-    pi["directory"] = json!(first);
-    h.api("PUT", "/api/agents/pi", pi);
-    let standalone = h.start("pi", "normal", None);
+    let mut config: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "coder"])).unwrap();
+    config["directory"] = json!(first);
+    h.api("PUT", "/api/agents/coder", config);
+    let standalone = h.start("coder", "normal", None);
     assert_eq!(
         standalone["working_directory"],
         json!(first.canonicalize().unwrap())
     );
     h.wait(&standalone, &["completed"]);
-    let mut codex: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "codex"])).unwrap();
-    codex["permissions"] = json!("approve_for_me");
-    h.api("PUT", "/api/agents/codex", codex);
-    let native_root = h.0.path().join("configured-codex-root");
-    std::fs::create_dir(&native_root).unwrap();
-    let native_root = native_root.canonicalize().unwrap();
-    std::fs::write(
-        preferred.join(".fixture-codex-config.json"),
-        json!({
-            "developer_instructions":"Keep the native developer instructions.",
-            "sandbox_workspace_write":{"writable_roots":[native_root]}
-        })
-        .to_string(),
-    )
-    .unwrap();
     let project = Uuid::new_v4();
-    h.api(
-        "POST",
-        "/api/projects",
-        json!({"previous":null,"project":{
-            "id":project,"name":"Two workspaces","directories":[first,preferred],
-            "preferred_directory":preferred,
-            "custom_instructions":"Use the project glossary.\nReport test results."
-        }}),
-    );
+    h.api("POST","/api/projects",json!({"project":{"id":project,"name":"Two workspaces","directories":[first,preferred],"preferred_directory":preferred,"custom_instructions":"Use the project glossary."}}));
     h.api(
         "POST",
         "/api/agents/roles",
-        json!({"main_agent":"codex","coding_agents":["pi"],"automatic":false}),
+        json!({"main_agent":"reviewer","coding_agents":["coder"],"automatic":false}),
     );
     let requirement = h.requirement(project, "Workspace test");
     h.group_post(requirement, "添加任务：验证工作目录", None);
-    let post = h.group_post(requirement, "讨论工作目录。", Some("codex"));
-    let chat = h.group_reply(requirement, &post);
-    let expected = json!(preferred.canonicalize().unwrap());
-    assert_eq!(chat["working_directory"], expected);
-    h.wait(&chat, &["completed"]);
-
+    let post = h.group_post(requirement, "讨论工作目录。", Some("reviewer"));
+    let run = h.group_reply(requirement, &post);
+    assert_eq!(
+        run["working_directory"],
+        json!(preferred.canonicalize().unwrap())
+    );
     let workflow = h.workflow();
     let task = workflow["tasks"][0]["id"].as_str().unwrap();
     h.api(
@@ -457,167 +419,73 @@ fn native_workspace_defaults_to_type_directory_and_projects_use_their_preferred_
     let run_id = done["tasks"][0]["last_run_id"].as_str().unwrap();
     assert_eq!(
         h.api("GET", &format!("/api/runs/{run_id}"), Value::Null)["run"]["working_directory"],
-        expected
+        json!(preferred.canonicalize().unwrap())
     );
     let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
-    let entries: Vec<Value> = trace
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .collect();
-    let first = first.canonicalize().unwrap();
-    let codex = entries
-        .iter()
-        .find_map(|entry| {
-            let request = &entry["request"];
-            (request["method"] == "thread/start" && request["params"]["cwd"] == expected)
-                .then_some(&request["params"])
-        })
-        .unwrap();
-    assert_eq!(codex["sandbox"], "workspace-write");
-    assert_eq!(codex["approvalPolicy"], "on-request");
-    assert_eq!(codex["approvalsReviewer"], "auto_review");
-    assert_eq!(
-        codex["config"]["sandbox_workspace_write.writable_roots"],
-        json!([native_root, first])
+    assert!(
+        trace.lines().any(|line| {
+            let entry: Value = serde_json::from_str(line).unwrap();
+            entry["method"] == "session/new"
+                && entry["details"]["cwd"] == json!(preferred.canonicalize().unwrap())
+                && entry["details"]["additional_directories"]
+                    .as_array()
+                    .is_some_and(|roots| roots.contains(&json!(first.canonicalize().unwrap())))
+        }),
+        "{trace}"
     );
-    assert!(codex["developerInstructions"].as_str().unwrap().starts_with(
-        "Keep the native developer instructions.\n\n## Project custom instructions\nUse the project glossary.\nReport test results."
-    ));
-    assert!(entries.iter().any(|entry| {
-        entry["startup"]["reinSessionInstructions"]
-            .as_str()
-            .is_some_and(|text| text.contains("Use the project glossary.\nReport test results."))
-    }));
-    for expected_start in ["You are codex, an addressed Agent", "REIN TASK RUNTIME"] {
-        assert!(entries.iter().any(|entry| {
-            let request = &entry["request"];
-            let text = match request["method"].as_str() {
-                Some("turn/start") => request["params"]["input"][0]["text"].as_str(),
-                _ => request["message"].as_str(),
-            };
-            text.is_some_and(|text| {
-                text.starts_with("Additional project directories (absolute paths): ")
-                    && text.contains(first.to_str().unwrap())
-                    && text.contains(&format!("\n\n{expected_start}"))
-                    && !text.contains("Use the project glossary.")
-            })
-        }));
-    }
 }
 
 #[test]
-fn native_chat_forks_resume_at_the_anchor_for_both_providers() {
+fn acp_chat_fork_survives_restart_and_deletes_independently() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    for provider in ["codex", "pi"] {
-        h.workflow_agent(provider, provider);
-        let first = h.start(provider, "source prompt", None);
-        h.wait(&first, &["completed"]);
-        let session = first["session_id"].as_str().unwrap();
-        let later = h.start(provider, "later main message", Some(session));
-        h.wait(&later, &["completed"]);
-        let source = first["run_id"].as_str().unwrap();
-        if provider == "codex" {
-            h.sql(&format!("UPDATE local_runs SET snapshot=json_remove(snapshot,'$.working_directory') WHERE id='{source}'"));
-        }
-        let submit = format!("/api/runs/{source}/fork");
-        let list = format!("/api/sessions/{session}/forks");
-        let context = h.api(
-            "GET",
-            &format!("/api/runs/{source}/fork-context"),
-            Value::Null,
-        );
-        assert_eq!(context["runs"].as_array().unwrap().len(), 1);
-        assert_eq!(context["runs"][0]["run"]["run_id"], first["run_id"]);
-        assert_eq!(h.api("GET", &list, Value::Null), json!([]));
-        assert_eq!(
-            h.http(
-                "POST",
-                &submit,
-                json!({"prompt":" ","request_id":Uuid::new_v4()})
-            )
-            .0,
-            400
-        );
-        assert_eq!(h.api("GET", &list, Value::Null), json!([]));
-        let prompt = json!({"prompt":"first fork prompt","request_id":Uuid::new_v4()});
-        let created = h.api("POST", &submit, prompt.clone());
-        let id = created["fork"]["id"].as_str().unwrap();
-        let new_run = &created["run"];
-        assert_ne!(id, session);
-        assert_eq!(created["fork"]["title"], "first fork prompt");
-        let retry: Value = serde_json::from_str(&h.ok(&[
-            "chat",
-            "fork",
-            source,
-            "--text",
-            "first fork prompt",
-            "--request-id",
-            prompt["request_id"].as_str().unwrap(),
-            "--json",
-        ]))
-        .unwrap();
-        assert_eq!(retry["fork"]["id"], id);
-        assert_eq!(retry["run"]["run_id"], new_run["run_id"]);
-        let completed = h.wait(new_run, &["completed"]);
-        assert!(
-            completed["events"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|event| event["event"]["complete"] == true
-                    && event["event"]["text"] == "Hello 2")
-        );
-        let latest = h.start(provider, "main keeps going", Some(session));
-        let completed = h.wait(&latest, &["completed"]);
-        assert!(
-            completed["events"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|event| event["event"]["complete"] == true
-                    && event["event"]["text"] == "Hello 3")
-        );
-        assert_eq!(new_run["working_directory"], first["working_directory"]);
-        h.ok(&["daemon", "restart"]);
-        let forks = h.api("GET", &list, Value::Null);
-        assert_eq!(forks[0]["title"], "first fork prompt");
-        assert_eq!(forks[0]["message_count"], 2);
-        let history = h.api(
-            "GET",
-            &format!("/api/agents/{provider}/history"),
-            Value::Null,
-        );
-        assert!(
-            history["sessions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|entry| entry["id"] != id)
-        );
-        h.api("DELETE", &format!("/api/chat-forks/{id}"), Value::Null);
-        assert_eq!(
-            h.http(
-                "POST",
-                "/api/runs",
-                json!({"agent_id":provider,
-            "session_id":id,"prompt":"old ID","request_id":Uuid::new_v4()})
-            )
-            .0,
-            400
-        );
-        let recreated = h.api(
+    for agent in ["coder", "reviewer"] {
+        h.add_acp("fixture", agent);
+        let first = h.start(agent, "anchor", None);
+        let first = h.wait(&first, &["completed"]);
+        let session = first["run"]["session_id"].as_str().unwrap();
+        let second = h.start(agent, "later parent", Some(session));
+        h.wait(&second, &["completed"]);
+        let fork = h.api(
             "POST",
-            &submit,
-            json!({"prompt":"new fork","request_id":Uuid::new_v4()}),
+            &format!(
+                "/api/runs/{}/fork",
+                first["run"]["run_id"].as_str().unwrap()
+            ),
+            json!({"prompt":"branch","request_id":Uuid::new_v4()}),
         );
-        assert_ne!(recreated["fork"]["id"], id);
-        h.wait(&recreated["run"], &["completed"]);
+        let branch = h.wait(&fork["run"], &["completed"]);
+        let fork_id = branch["run"]["session_id"].as_str().unwrap();
+        assert_ne!(fork_id, session);
+        h.ok(&["daemon", "restart"]);
+        let next = h.start(agent, "branch continuation", Some(fork_id));
+        let next = h.wait(&next, &["completed"]);
+        assert_eq!(
+            next["run"]["acp_session_id"],
+            branch["run"]["acp_session_id"]
+        );
+        let forks = h.api(
+            "GET",
+            &format!("/api/sessions/{session}/forks"),
+            Value::Null,
+        );
+        assert!(forks.to_string().contains(fork_id));
+        h.api("DELETE", &format!("/api/chat-forks/{fork_id}"), Value::Null);
+        assert!(
+            !h.api(
+                "GET",
+                &format!("/api/sessions/{session}/forks"),
+                Value::Null
+            )
+            .to_string()
+            .contains(fork_id)
+        );
+        assert_eq!(h.get(&first["run"])["run"]["state"], "completed");
     }
 }
 
 #[test]
-fn project_and_agent_instructions_are_frozen_for_native_session_resume() {
+fn project_and_agent_instructions_are_frozen_for_acp_session_rebuild() {
     for provider in ["pi", "codex"] {
         let h = Harness::new();
         h.ok(&["daemon", "start"]);
@@ -673,30 +541,53 @@ fn project_and_agent_instructions_are_frozen_for_native_session_resume() {
         assert_eq!(chat(requirement)["session_id"], session);
         assert_ne!(chat(other_requirement)["session_id"], session);
         let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
-        let inputs: Vec<String> = trace
+        let prompt_entries: Vec<Value> = trace
             .lines()
-            .filter_map(|line| {
-                let entry: Value = serde_json::from_str(line).unwrap();
-                let instructions = if provider == "pi" {
-                    &entry["startup"]["reinSessionInstructions"]
-                } else {
-                    &entry["request"]["params"]["developerInstructions"]
-                };
-                instructions.as_str().map(str::to_owned)
-            })
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|entry| entry["method"] == "session/prompt")
             .collect();
-        assert_eq!(inputs.len(), 3, "{inputs:?}");
-        assert_eq!(inputs[0], inputs[1]);
+        assert_eq!(prompt_entries.len(), 3);
         assert!(
-            inputs[0].contains("Project rules A.") && inputs[0].contains("Agent preference A.")
+            prompt_entries[0]["details"]["prompt"]
+                .to_string()
+                .contains("Project rules A.")
         );
         assert!(
-            inputs[2].contains("Project rules B.") && inputs[2].contains("Agent preference B.")
+            prompt_entries[0]["details"]["prompt"]
+                .to_string()
+                .contains("Agent preference A.")
+        );
+        assert!(
+            prompt_entries[2]["details"]["prompt"]
+                .to_string()
+                .contains("Project rules B.")
+        );
+        assert!(
+            prompt_entries[2]["details"]["prompt"]
+                .to_string()
+                .contains("Agent preference B.")
         );
         h.sql(&format!(
-            "UPDATE local_sessions SET blocked=1 WHERE id='{session}'"
+            "UPDATE local_sessions SET acp_id=NULL,blocked=0 WHERE id='{session}'"
         ));
         assert_eq!(chat(requirement)["session_id"], session);
+        let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
+        let last = trace
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|entry| entry["method"] == "session/prompt")
+            .next_back()
+            .unwrap();
+        assert!(
+            last["details"]["prompt"]
+                .to_string()
+                .contains("Project rules A.")
+        );
+        assert!(
+            last["details"]["prompt"]
+                .to_string()
+                .contains("Agent preference A.")
+        );
     }
 }
 
@@ -752,655 +643,119 @@ fn a_task_waits_when_its_extra_directory_overlaps_an_active_workspace() {
 }
 
 #[test]
-fn native_agents_import_and_share_type_config_with_per_agent_model_and_effort() {
-    use sha2::{Digest, Sha256};
-
+fn acp_agent_defaults_are_independent_of_provider_and_verified_on_execution() {
     let h = Harness::new();
-    let original_dir = h.0.path().join("native-config");
-    std::fs::create_dir(&original_dir).unwrap();
-    let original = "model = \"fixture-default\"\nnotify = [\"desktop\"]\n[mcp_servers.desktop]\ncommand = \"open\"\n";
-    std::fs::write(original_dir.join("config.toml"), original).unwrap();
-    std::fs::write(
-        original_dir.join("settings.json"),
-        r#"{"defaultModel":"pi-default","defaultProvider":"fixture","defaultThinkingLevel":"medium","theme":"dark","packages":["desktop"]}"#,
-    )
-    .unwrap();
-    std::fs::write(
-        original_dir.join("models.json"),
-        r#"{"providers":{"fixture":{"models":[]}}}"#,
-    )
-    .unwrap();
-    std::fs::write(original_dir.join("auth.json"), "{}").unwrap();
-    let native_codex = h.0.path().join(".codex");
-    std::fs::create_dir(&native_codex).unwrap();
-    std::fs::write(
-        native_codex.join("config.toml"),
-        "model = \"native-default\"\n",
-    )
-    .unwrap();
     h.ok(&["daemon", "start"]);
-    h.add_native("codex", "fast");
-    h.add_native("codex", "deep");
-    h.add_native("codex", "unrestricted");
-    h.add_native("pi", "helper");
-    let default = h.api("GET", "/api/agent-types/codex", Value::Null);
-    assert_eq!(default["independent"], false);
-    assert_eq!(default["files"], json!([]));
-    assert_eq!(default["defaults"]["model"], "native-default");
-    assert!(!h.0.path().join("agents/codex/config.toml").exists());
-    let default_run = h.start("deep", "normal", None);
-    let default_record = h.wait(&default_run, &["completed"]);
-    let default_session = default_run["session_id"].as_str().unwrap();
-    let files = h.api(
-        "PUT",
-        "/api/agent-types/codex/config-mode",
-        json!({"independent":true}),
-    );
-    assert_eq!(files["independent"], true);
-    let continued = h.start("deep", "normal", Some(default_session));
-    let continued = h.wait(&continued, &["completed"]);
-    assert_eq!(
-        continued["run"]["native_session_id"],
-        default_record["run"]["native_session_id"]
-    );
-    let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
-    let starts: Vec<Value> = trace
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .filter(|entry: &Value| entry["startup"].is_object())
-        .collect();
-    assert_eq!(starts.len(), 2);
-    for entry in starts {
+    for agent in ["fast", "deep"] {
+        h.add_acp("arbitrary", agent);
+        h.ok(&["agent", "probe", agent]);
+    }
+    h.ok(&[
+        "agent", "update", "fast", "--model", "small", "--effort", "low",
+    ]);
+    h.ok(&[
+        "agent", "update", "deep", "--model", "large", "--effort", "high",
+    ]);
+    for (agent, model, thought) in [("fast", "small", "low"), ("deep", "large", "high")] {
+        let run = h.start(agent, "normal", None);
+        let result = h.wait(&run, &["completed", "failed"]);
+        assert_eq!(result["run"]["state"], "completed", "{result}");
+        assert_eq!(result["run"]["effective_config"][0]["currentValue"], model);
         assert_eq!(
-            entry["startup"]["configHome"],
-            native_codex.to_str().unwrap()
+            result["run"]["effective_config"][1]["currentValue"],
+            thought
         );
     }
-    let imported = files["files"][0]["content"].as_str().unwrap();
-    assert!(imported.contains("fixture-default"));
-    assert!(!imported.contains("desktop"));
-    let endpoint = "/api/agent-types/codex/config.toml";
-    for (previous, content) in [(imported, "invalid ["), ("stale", "")] {
-        assert_eq!(
-            h.http(
-                "PUT",
-                endpoint,
-                json!({ "previous":previous,"content":content })
-            )
-            .0,
-            400
-        );
-    }
-    let changed = "model = \"shared-edited\"\nmodel_reasoning_effort = \"medium\"\nsandbox_mode = \"read-only\"\napproval_policy = \"never\"\n";
-    let saved = h.api(
-        "PUT",
-        endpoint,
-        json!({ "previous":imported,"content":changed }),
-    );
-    assert_eq!(saved["defaults"]["model"], "shared-edited");
-    assert_eq!(saved["defaults"]["reasoning_effort"], "medium");
-    assert_eq!(saved["defaults"]["permissions"], "full_access");
+    h.ok(&["agent", "update", "fast", "--effort", "high"]);
+    let invalid = h.start("fast", "invalid configuration", None);
     assert_eq!(
-        h.api("GET", "/api/agent-types/codex/defaults", Value::Null),
-        saved["defaults"]
+        h.wait(&invalid, &["failed", "completed"])["run"]["state"],
+        "failed"
+    );
+    let deep = h.start("deep", "unchanged", None);
+    assert_eq!(
+        h.wait(&deep, &["completed"])["run"]["effective_config"][0]["currentValue"],
+        "large"
     );
     assert_eq!(
-        h.api("GET", "/api/agent-types/codex", Value::Null)["files"][0]["content"],
-        changed
+        h.http("GET", "/api/agent-types/arbitrary", Value::Null).0,
+        404
     );
-    assert_eq!(
-        std::fs::read_to_string(original_dir.join("config.toml")).unwrap(),
-        original
-    );
-    assert_eq!(
-        h.api("GET", "/api/agent-types/pi", Value::Null)["independent"],
-        false
-    );
-    let pi = h.api(
-        "PUT",
-        "/api/agent-types/pi/config-mode",
-        json!({"independent":true}),
-    );
-    assert_eq!(
-        serde_json::from_str::<Value>(pi["files"][1]["content"].as_str().unwrap()).unwrap(),
-        json!({"defaultModel":"pi-default","defaultProvider":"fixture","defaultThinkingLevel":"medium"})
-    );
-    assert_eq!(
-        pi["defaults"],
-        json!({"model":"pi-default","model_provider":"fixture","reasoning_effort":"medium","permissions":"full_access"})
-    );
-    assert!(
-        pi["files"][0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("fixture")
-    );
-    assert!(!h.0.path().join("agents/pi/auth.json").exists());
-    let prior = h.start("deep", "normal", None);
-    let prior_native_id = h.wait(&prior, &["completed"])["run"]["native_session_id"].clone();
-    let prior_session = prior["session_id"].as_str().unwrap();
-    let previous = h.ok(&["agent", "inspect", "deep"]);
-    let previous: rein::agents::AgentConfig = serde_json::from_str(&previous).unwrap();
-    let base_hash = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&previous).unwrap())
-    );
-    let old_hash = format!(
-        "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(&json!([base_hash, h.0.path().join("agents/codex")])).unwrap()
-        )
-    );
-    h.sql(&format!(
-        "UPDATE local_sessions SET config_hash='{old_hash}' WHERE id='{prior_session}'"
-    ));
-    assert_eq!(
-        h.http(
-            "PUT",
-            "/api/agent-types/pi/permissions",
-            json!({"permissions":"approve_for_me"})
-        )
-        .0,
-        400
-    );
-    h.api(
-        "PUT",
-        "/api/agent-types/codex/permissions",
-        json!({"permissions":"approve_for_me"}),
-    );
-    h.ok(&["daemon", "restart"]);
-    assert_eq!(
-        h.api("GET", "/api/agent-types/codex/defaults", Value::Null)["permissions"],
-        "approve_for_me"
-    );
-    for (name, model, effort, permissions, sandbox, approval, reviewer) in [
-        (
-            "fast",
-            "fixture-fast",
-            "low",
-            Some("workspace_write"),
-            "workspace-write",
-            "on-request",
-            "user",
-        ),
-        (
-            "deep",
-            "fixture-deep",
-            "high",
-            None,
-            "workspace-write",
-            "on-request",
-            "auto_review",
-        ),
-        (
-            "unrestricted",
-            "fixture-full",
-            "high",
-            Some("full_access"),
-            "danger-full-access",
-            "never",
-            "user",
-        ),
-        ("helper", "pi-model", "medium", None, "", "", ""),
-    ] {
-        let mut config: Value = serde_json::from_str(&h.ok(&["agent", "inspect", name])).unwrap();
-        config["model"] = json!(model);
-        config["reasoning_effort"] = json!(effort);
-        config["permissions"] = json!(permissions);
-        let saved = h.api("PUT", &format!("/api/agents/{name}"), config);
-        assert_eq!(
-            saved["agent"].get("permissions"),
-            permissions.map(|p| json!(p)).as_ref()
-        );
-        let session = (name == "deep").then_some(prior_session);
-        let run = h.start(name, "normal", session);
-        let finished = h.wait(&run, &["completed", "failed"]);
-        assert_eq!(finished["run"]["state"], "completed", "{finished}");
-        if session.is_some() {
-            assert_eq!(finished["run"]["native_session_id"], prior_native_id);
-        }
-        let trace: Vec<Value> = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl"))
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        let last = &trace
-            .iter()
-            .rev()
-            .find(|entry| entry["startup"].is_object())
-            .unwrap()["startup"];
-        let provider = if name == "helper" { "pi" } else { "codex" };
-        assert_eq!(
-            std::path::Path::new(last["configHome"].as_str().unwrap())
-                .canonicalize()
-                .unwrap(),
-            h.0.path()
-                .join("agents")
-                .join(provider)
-                .canonicalize()
-                .unwrap()
-        );
-        let args = last["args"].as_array().unwrap();
-        if provider == "codex" {
-            assert!(args.contains(&json!(format!("model_reasoning_effort=\"{effort}\""))));
-            let method = if session.is_some() {
-                "thread/resume"
-            } else {
-                "thread/start"
-            };
-            let params = &trace
-                .iter()
-                .rev()
-                .find(|entry| entry["request"]["method"] == method)
-                .unwrap()["request"]["params"];
-            assert_eq!(params["model"], model);
-            assert_eq!(params["sandbox"], sandbox);
-            assert_eq!(params["approvalPolicy"], approval);
-            assert_eq!(params["approvalsReviewer"], reviewer);
-        } else {
-            assert!(
-                args.windows(2)
-                    .any(|pair| pair == [json!("--model"), json!(model)])
-            );
-            assert!(
-                args.windows(2)
-                    .any(|pair| pair == [json!("--thinking"), json!(effort)])
-            );
-        }
-    }
-    let disabled = h.api(
-        "PUT",
-        "/api/agent-types/codex/config-mode",
-        json!({"independent":false}),
-    );
-    assert_eq!(disabled["files"], json!([]));
-    assert_eq!(disabled["independent"], false);
-    assert_eq!(disabled["defaults"]["model"], default["defaults"]["model"]);
-    assert_eq!(disabled["defaults"]["permissions"], "approve_for_me");
-    assert_eq!(
-        h.http("PUT", endpoint, json!({"previous":changed,"content":""}))
-            .0,
-        400
-    );
-    let continued = h.start("deep", "normal", Some(prior_session));
-    assert_eq!(
-        h.wait(&continued, &["completed"])["run"]["native_session_id"],
-        prior_native_id
-    );
-    let restored = h.api(
-        "PUT",
-        "/api/agent-types/codex/config-mode",
-        json!({"independent":true}),
-    );
-    assert_eq!(restored["files"][0]["content"], changed);
-    h.api(
-        "PUT",
-        "/api/agents/deep",
-        json!({"name":"deep","provider":"pi"}),
-    );
-    let (status, error) = h.http(
-        "POST", "/api/runs",
-        json!({"agent_id":"deep","prompt":"continue","session_id":prior_session,"request_id":Uuid::new_v4()}),
-    );
-    assert_eq!(status, 400);
-    assert!(error.to_string().contains("different execution backend"));
 }
 
 #[test]
-fn agents_default_to_rein_skills_and_can_opt_into_native_compatibility() {
+fn acp_agents_expose_only_bundled_rein_skills() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    let platform_manifest = h.0.path().join("skills/rein-platform/SKILL.md");
-    assert!(platform_manifest.is_file());
-    for provider in ["codex", "pi"] {
-        h.workflow_agent(provider, provider);
-        h.api(
-            "PUT",
-            &format!("/api/agent-types/{provider}/config-mode"),
-            json!({"independent":true}),
-        );
-        let native =
-            h.0.path()
-                .join(format!("agents/{provider}/skills/native-only"));
-        let project =
-            h.0.path()
-                .join(provider)
-                .join(".agents/skills/project-only");
-        let managed = h.0.path().join("skills/rein-only");
-        for (root, name) in [
-            (&native, "native-only"),
-            (&project, "project-only"),
-            (&managed, "rein-only"),
-        ] {
-            std::fs::create_dir_all(root).unwrap();
-            std::fs::write(
-                root.join("SKILL.md"),
-                format!("---\nname: {name}\ndescription: Test skill\n---\nTest"),
-            )
-            .unwrap();
-        }
-        let endpoint = format!("/api/agents/{provider}/skills");
-        let status = h.api("GET", &endpoint, Value::Null);
-        assert_eq!(
-            status["names"],
-            json!(["rein-only", "rein-platform", "rein-spec"])
-        );
-        assert_eq!(status["rein_spec_installed"], false);
-        let run = h.start(provider, "normal", None);
-        h.wait(&run, &["completed"]);
-        let trace: Vec<Value> = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl"))
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        if provider == "codex" {
-            let params = &trace
-                .iter()
-                .rev()
-                .find(|record| record["request"]["method"] == "thread/start")
-                .unwrap()["request"]["params"];
-            let selection = params["config"]["skills.config"].as_array().unwrap();
-            for (manifest, enabled) in [
-                (native.join("SKILL.md"), false),
-                (project.join("SKILL.md"), false),
-                (managed.join("SKILL.md"), true),
-                (platform_manifest.clone(), true),
-            ] {
-                assert!(
-                    selection.iter().any(|skill| std::path::Path::new(
-                        skill["path"].as_str().unwrap()
-                    )
-                    .canonicalize()
-                    .unwrap()
-                        == manifest.canonicalize().unwrap()
-                        && skill["enabled"] == enabled),
-                    "{selection:?}"
-                );
-            }
-        } else {
-            let args = trace
-                .iter()
-                .rev()
-                .find_map(|record| record["startup"]["args"].as_array())
-                .unwrap();
-            assert!(args.contains(&json!("--no-skills")));
-            assert!(args.contains(&json!(managed.join("SKILL.md").canonicalize().unwrap())));
-            assert!(!args.contains(&json!(native.join("SKILL.md").canonicalize().unwrap())));
-            assert!(args.contains(&json!(platform_manifest.canonicalize().unwrap())));
-        }
-        let mut config: Value =
-            serde_json::from_str(&h.ok(&["agent", "inspect", provider])).unwrap();
-        assert!(config.get("skill_directories").is_none());
-        let agent_endpoint = format!("/api/agents/{provider}");
-        config["disabled_skills"] = json!([platform_manifest.canonicalize().unwrap()]);
-        config = h.api("PUT", &agent_endpoint, config)["agent"].clone();
-        assert_eq!(
-            config["disabled_skills"],
-            json!([platform_manifest.canonicalize().unwrap()])
-        );
-        config["memory"] = json!({"provider": "openviking"});
-        config = h.api("PUT", &agent_endpoint, config)["agent"].clone();
-        assert!(config.get("disabled_skills").is_none());
-        let status = h.api("GET", &endpoint, Value::Null);
-        assert!(
-            status["entries"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|skill| { skill["name"] == "rein-platform" && skill["enabled"] == true })
-        );
-        config["skill_source"] = json!("native");
-        config = h.api("PUT", &agent_endpoint, config)["agent"].clone();
-        assert_eq!(
-            h.api("GET", &endpoint, Value::Null)["names"],
-            json!(["native-only", "project-only", "rein-platform"])
-        );
-        let run = h.start(provider, "fixture-platform-memory", None);
-        let enabled = json_agent_reply(&h.wait(&run, &["completed", "failed"]));
-        assert!(
-            enabled["context"]["allowed_actions"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("memory.search"))
-        );
-        assert_eq!(enabled["other"]["error"]["code"], "ACCESS_DENIED");
-        let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
-        assert!(
-            trace
-                .lines()
-                .rev()
-                .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .any(|line| {
-                    if provider == "codex" {
-                        line["request"]["method"] == "skills/extraRoots/set"
-                            && line["request"]["params"]["extraRoots"]
-                                == json!([platform_manifest
-                                    .parent()
-                                    .unwrap()
-                                    .canonicalize()
-                                    .unwrap()])
-                    } else {
-                        line["startup"]["args"].as_array().is_some_and(|args| {
-                            args.contains(&json!(
-                                platform_manifest.parent().unwrap().canonicalize().unwrap()
-                            ))
-                        })
-                    }
-                })
-        );
-        config["memory"] = json!({"provider": "disabled"});
-        h.api("PUT", &agent_endpoint, config);
-        let status = h.api("GET", &endpoint, Value::Null);
-        assert_eq!(
-            status["names"],
-            json!(["native-only", "project-only", "rein-platform"])
-        );
-        let run = h.start(provider, "fixture-platform-memory", None);
-        let disabled = json_agent_reply(&h.wait(&run, &["completed", "failed"]));
-        assert_eq!(disabled["context"]["allowed_actions"], json!(["context"]));
-        assert_eq!(disabled["own"]["error"]["code"], "ACCESS_DENIED");
-        let trace: Vec<Value> = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl"))
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        if provider == "codex" {
-            assert!(
-                trace
-                    .iter()
-                    .rev()
-                    .find(|record| record["request"]["method"] == "thread/start")
-                    .unwrap()["request"]["params"]
-                    .get("config")
-                    .is_none()
-            );
-        } else {
-            assert!(
-                !trace
-                    .iter()
-                    .rev()
-                    .find_map(|record| record["startup"]["args"].as_array())
-                    .unwrap()
-                    .contains(&json!("--no-skills"))
-            );
-        }
-    }
+    h.add_acp("anything", "coder");
+    let custom = h.0.path().join("coder/.agents/skills/third-party");
+    std::fs::create_dir_all(&custom).unwrap();
+    std::fs::write(
+        custom.join("SKILL.md"),
+        "---\nname: third-party\ndescription: external skill\n---\n",
+    )
+    .unwrap();
+    let skills = h.api("GET", "/api/agents/coder/skills", Value::Null);
+    let names = skills["names"].as_array().unwrap();
+    assert!(names.contains(&json!("rein-platform")) && names.contains(&json!("rein-spec")));
+    assert!(!names.contains(&json!("third-party")));
+    assert!(
+        !h.run(&["agent", "skill", "disable", "coder", "rein-spec"])
+            .status
+            .success()
+    );
+    assert!(custom.join("SKILL.md").is_file());
 }
 
 #[test]
-fn native_skill_install_requires_consent_preserves_files_and_reports_shared_skills() {
+fn bundled_skill_refresh_preserves_customized_manifest_and_uses_consent() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.add_native("pi", "helper");
-    h.add_native("pi", "second");
-    h.add_native("codex", "coder");
-    let pi = "/api/agents/helper/skills";
-    let before = h.api("GET", pi, Value::Null);
-    let target = h.0.path().join(".pi/agent/skills/rein-spec");
-    assert_eq!(before["install_path"], target.to_str().unwrap());
-    assert_eq!(before["rein_spec_installed"], false);
-    let source = h.0.path().join("skills/rein-spec");
-    assert_eq!(before["source_path"], source.to_str().unwrap());
-    assert_eq!(
-        std::fs::read_to_string(source.join("SKILL.md")).unwrap(),
-        rein::agents::skills::REIN_SPEC
-    );
-    std::fs::create_dir_all(source.join("references")).unwrap();
-    std::fs::write(source.join("references/SKILL.md"), "supporting resource").unwrap();
-    for name in ["design-feature.md", "design-bugfix.md"] {
-        assert!(source.join("references").join(name).is_file());
-    }
-    assert!(!target.exists());
-    assert_eq!(h.http("POST", pi, json!({"confirmed":false})).0, 400);
-    assert!(!target.exists());
-    let installed = h.api("POST", pi, json!({"confirmed":true}));
-    assert_eq!(installed["rein_spec_installed"], true);
-    for name in ["design-feature.md", "design-bugfix.md"] {
-        assert_eq!(
-            std::fs::read(target.join("references").join(name)).unwrap(),
-            std::fs::read(source.join("references").join(name)).unwrap()
-        );
-    }
-
-    assert_eq!(
-        std::fs::read_to_string(target.join("references/SKILL.md")).unwrap(),
-        "supporting resource"
-    );
-    assert_eq!(
-        std::fs::read_to_string(target.join("SKILL.md")).unwrap(),
-        rein::agents::skills::REIN_SPEC
-    );
-    assert_eq!(
-        h.api("GET", "/api/agents/second/skills", Value::Null)["names"],
-        json!(["rein-platform", "rein-spec"])
-    );
-    std::fs::write(
-        target.join("SKILL.md"),
-        "---\nname: rein-spec\ndescription: user edit\n---\nUser content",
-    )
-    .unwrap();
-    h.api("POST", pi, json!({"confirmed":true}));
-    assert!(
-        std::fs::read_to_string(target.join("SKILL.md"))
-            .unwrap()
-            .contains("User content")
-    );
-
-    h.ok(&["agent", "skill", "install", "helper", "--force", "--json"]);
-    assert_eq!(
-        std::fs::read_to_string(target.join("SKILL.md")).unwrap(),
-        rein::agents::skills::REIN_SPEC
-    );
-    assert!(
-        std::fs::read_dir(&target)
-            .unwrap()
-            .filter_map(Result::ok)
-            .any(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("SKILL.rein-backup-")
-                    && std::fs::read_to_string(entry.path())
-                        .is_ok_and(|body| body.contains("User content"))
-            })
-    );
-
-    // Codex's current user-level location is shared with Pi.
-    std::fs::remove_dir_all(&target).unwrap();
-    let edited_source = format!(
-        "{}\nLocal source customization\n",
-        rein::agents::skills::REIN_SPEC
-    );
-    std::fs::write(source.join("SKILL.md"), &edited_source).unwrap();
+    h.add_acp("fixture", "coder");
+    let path = h.0.path().join("skills/rein-spec/SKILL.md");
+    let custom = "---\nname: rein-spec\ndescription: User customization\n---\nCustom text";
+    std::fs::write(&path, custom).unwrap();
+    let api = "/api/agents/coder/skills";
+    assert_eq!(h.http("POST", api, json!({"confirmed":false})).0, 400);
+    h.api("POST", api, json!({"confirmed":true}));
     h.ok(&["daemon", "restart"]);
-    assert_eq!(
-        std::fs::read_to_string(source.join("SKILL.md")).unwrap(),
-        edited_source
-    );
-    let codex = h.api(
+    assert_eq!(std::fs::read_to_string(path).unwrap(), custom);
+    assert_eq!(h.api("GET", api, Value::Null)["rein_spec_installed"], true);
+}
+
+#[test]
+fn bundled_skills_refuse_symlinked_directories_and_preserve_incomplete_files() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "coder");
+    let root = h.0.path().join("skills/rein-spec");
+    std::fs::write(root.join("SKILL.md"), "user draft").unwrap();
+    h.api(
         "POST",
         "/api/agents/coder/skills",
         json!({"confirmed":true}),
     );
     assert_eq!(
-        codex["install_path"],
-        h.0.path()
-            .join(".agents/skills/rein-spec")
-            .to_str()
-            .unwrap()
+        std::fs::read_to_string(root.join("SKILL.md")).unwrap(),
+        "user draft"
     );
     assert_eq!(
-        std::fs::read_to_string(h.0.path().join(".agents/skills/rein-spec/SKILL.md")).unwrap(),
-        edited_source
+        h.api("GET", "/api/agents/coder/skills", Value::Null)["rein_spec_installed"],
+        false
     );
-    let agents = h.api("GET", "/api/agents", Value::Null);
-    assert!(
-        agents["agents"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|a| a["skills"]["rein_spec_installed"] == true)
-    );
-}
-
-#[test]
-fn skill_install_refuses_existing_incomplete_or_symlinked_skill_directories() {
-    let h = Harness::new();
-    h.ok(&["daemon", "start"]);
-    h.add_native("pi", "helper");
-    h.api(
-        "PUT",
-        "/api/agent-types/pi/config-mode",
-        json!({"independent":true}),
-    );
-    let target = h.0.path().join("agents/pi/skills/rein-spec");
-    std::fs::create_dir_all(&target).unwrap();
-    std::fs::write(target.join("keep.txt"), "do not overwrite").unwrap();
+    let external = tempfile::tempdir().unwrap();
+    std::fs::remove_dir_all(root.join("references")).unwrap();
+    std::os::unix::fs::symlink(external.path(), root.join("references")).unwrap();
     assert_eq!(
         h.http(
             "POST",
-            "/api/agents/helper/skills",
+            "/api/agents/coder/skills",
             json!({"confirmed":true})
         )
         .0,
         400
     );
-    assert_eq!(
-        std::fs::read_to_string(target.join("keep.txt")).unwrap(),
-        "do not overwrite"
-    );
-    std::fs::remove_file(target.join("keep.txt")).unwrap();
-    std::fs::remove_dir(&target).unwrap();
-    let elsewhere = h.0.path().join("elsewhere");
-    std::fs::create_dir(&elsewhere).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, &target).unwrap();
-    assert_eq!(
-        h.http(
-            "POST",
-            "/api/agents/helper/skills",
-            json!({"confirmed":true})
-        )
-        .0,
-        400
-    );
-    assert!(!elsewhere.join("SKILL.md").exists());
-    std::fs::remove_file(&target).unwrap();
-    let resource = h.0.path().join("skills/rein-spec/external");
-    std::os::unix::fs::symlink(&elsewhere, &resource).unwrap();
-    assert_eq!(
-        h.http(
-            "POST",
-            "/api/agents/helper/skills",
-            json!({"confirmed":true})
-        )
-        .0,
-        400
-    );
-    assert!(
-        !target.exists(),
-        "failed installs remove only their new directory"
-    );
-    assert!(!elsewhere.join("SKILL.md").exists());
+    assert!(std::fs::read_dir(external.path()).unwrap().next().is_none());
 }
 
 #[test]
@@ -1468,9 +823,9 @@ fn spec_state_from_agent_controls_phases_without_matching_confirmation_words() {
     let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
     assert!(trace.lines().any(|line| {
         let entry: Value = serde_json::from_str(line).unwrap();
-        entry["startup"]["reinSessionInstructions"]
-            .as_str()
-            .is_some_and(|instructions| instructions.contains("Use the product's public terms."))
+        entry["details"]["prompt"]
+            .to_string()
+            .contains("Use the product's public terms.")
     }));
     assert!(
         record["prompt"]
@@ -1732,7 +1087,7 @@ fn markdown_tasks_submit_idempotently_and_sync_without_agent_runs() {
             .unwrap()
             .contains("[x]")
     );
-    h.api("POST", &format!("/api/runs/{run_id}/reply"), json!({"attempt_id":record["run"]["attempt_id"],"interaction_id":interaction["event"]["interaction_id"],"command_id":Uuid::new_v4(),"response":{"decision":"accept"}}));
+    h.api("POST", &format!("/api/runs/{run_id}/reply"), json!({"attempt_id":record["run"]["attempt_id"],"interaction_id":interaction["event"]["interaction_id"],"command_id":Uuid::new_v4(),"response":{"option_id":"allow"}}));
     h.wait_workflow(|state| {
         state["messages"].as_array().unwrap().iter().any(|m| {
             m["kind"] == "completed" && m["agent_id"] == "coder" && m["update_done"] == true
@@ -2049,12 +1404,7 @@ fn applying_a_spec_revision_preserves_runs_and_reconciles_pending_tasks() {
         h.wait_workflow(|state| state["tasks"][0]["execution_state"] == "waiting_approval");
     let run_id = waiting["tasks"][0]["run_id"].as_str().unwrap();
     let record = h.api("GET", &format!("/api/runs/{run_id}"), Value::Null);
-    assert!(
-        record["prompt"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("revisions/{revision}/tasks.md"))
-    );
+    assert!(record["prompt"].as_str().unwrap().contains(revision));
     let interaction = record["events"]
         .as_array()
         .unwrap()
@@ -2136,7 +1486,7 @@ fn applying_a_spec_revision_preserves_runs_and_reconciles_pending_tasks() {
         json!({
             "attempt_id":record["run"]["attempt_id"],
             "interaction_id":interaction["event"]["interaction_id"],
-            "command_id":Uuid::new_v4(),"response":{"decision":"accept"}
+            "command_id":Uuid::new_v4(),"response":{"option_id":"allow"}
         }),
     );
     let resumed = h.wait_workflow(|state| {
@@ -2244,6 +1594,22 @@ fn workflow_roles_sequence_handoffs_and_responsible_task_repair() {
         .0,
         400
     );
+    let first_task = state["tasks"][0]["id"].as_str().unwrap();
+    h.ok(&[
+        "todo",
+        "configure",
+        first_task,
+        "--agent",
+        "coder",
+        "--model",
+        "small",
+        "--thought-level",
+        "low",
+        "--json",
+    ]);
+    let configured = h.api("GET", &format!("/api/tasks/{first_task}"), Value::Null);
+    assert_eq!(configured["task"]["preferred_agent"], "coder");
+    assert_eq!(configured["task"]["config"]["model"], "small");
     let mut enabled = settings;
     enabled["automatic"] = json!(true);
     h.api("POST", "/api/agents/roles", enabled);
@@ -2255,6 +1621,16 @@ fn workflow_roles_sequence_handoffs_and_responsible_task_repair() {
             .unwrap()
             .iter()
             .all(|t| t["status"] == "done" && t["agent_id"] == "coder")
+    );
+    let configured_run = built["tasks"][0]["last_run_id"].as_str().unwrap();
+    let execution = h.api("GET", &format!("/api/runs/{configured_run}"), Value::Null);
+    assert_eq!(
+        execution["run"]["effective_config"][0]["currentValue"],
+        "small"
+    );
+    assert_eq!(
+        execution["run"]["effective_config"][1]["currentValue"],
+        "low"
     );
     let first_id = built["tasks"][0]["id"].clone();
     std::fs::write(directory.join("review-fail-once"), "").unwrap();
@@ -2612,7 +1988,7 @@ fn local_cli_lifecycle_files_and_console_are_real() {
         "POST",
         "/api/agents",
         json!({
-            "name":"api-agent", "provider":"pi", "directory":h.0.path(), "enabled":true
+            "name":"api-agent", "provider":"pi", "command":env!("CARGO_BIN_EXE_fake-acp-agent"), "directory":h.0.path(), "enabled":true
         }),
     );
     assert_eq!(
@@ -2629,7 +2005,7 @@ fn local_cli_lifecycle_files_and_console_are_real() {
         400
     );
     h.ok(&["agent", "rm", "api-agent"]);
-    h.add_native("pi", "helper");
+    h.add_acp("pi", "helper");
     assert!(
         !h.0.path().join("agent-trace.jsonl").exists(),
         "up must not start an idle process"
@@ -2643,7 +2019,17 @@ fn local_cli_lifecycle_files_and_console_are_real() {
         std::fs::metadata(h.0.path()).unwrap().permissions().mode() & 0o777,
         0o700
     );
-    assert!(!h.run(&["agent", "add", "pi", "helper"]).status.success());
+    assert!(
+        !h.run(&[
+            "agent",
+            "add",
+            "helper",
+            "--command",
+            env!("CARGO_BIN_EXE_fake-acp-agent")
+        ])
+        .status
+        .success()
+    );
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert!(config.get("a2a").is_none());
     config["a2a"] = Value::Null;
@@ -2665,7 +2051,15 @@ fn local_cli_lifecycle_files_and_console_are_real() {
         400
     );
     h.ok(&["agent", "up", "helper"]);
-    h.ok(&["agent", "add", "codex", "second"]);
+    h.ok(&[
+        "agent",
+        "add",
+        "second",
+        "--provider",
+        "codex",
+        "--command",
+        env!("CARGO_BIN_EXE_fake-acp-agent"),
+    ]);
     for flag in ["--a2a", "-a2a", "--token-env"] {
         assert!(
             !h.run(&["agent", "add", "codex", "remote", flag, "value"])
@@ -2674,9 +2068,15 @@ fn local_cli_lifecycle_files_and_console_are_real() {
         );
     }
     assert!(
-        !h.run(&["agent", "add", "codex", "../unsafe"])
-            .status
-            .success()
+        !h.run(&[
+            "agent",
+            "add",
+            "../unsafe",
+            "--command",
+            env!("CARGO_BIN_EXE_fake-acp-agent")
+        ])
+        .status
+        .success()
     );
     h.ok(&["daemon", "restart"]);
     assert_eq!(
@@ -2702,11 +2102,11 @@ fn local_cli_lifecycle_files_and_console_are_real() {
 }
 
 #[test]
-fn native_streams_resume_after_restart_and_idempotency() {
+fn acp_streams_resume_after_restart_and_idempotency() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
     for provider in ["pi", "codex"] {
-        h.add_native(provider, provider);
+        h.add_acp(provider, provider);
         let key = Uuid::new_v4();
         let body = json!({"agent_id":provider,"prompt":"hello","request_id":key});
         let run = h.api("POST", "/api/runs", body.clone())["run"].clone();
@@ -2738,12 +2138,12 @@ fn native_streams_resume_after_restart_and_idempotency() {
         assert!(
             events
                 .iter()
-                .any(|e| e["event"]["text"] == "Hello 1" && e["event"]["complete"] == true)
+                .any(|e| e["event"]["text"] == "fake response" && e["event"]["complete"] == true)
         );
         assert_eq!(events.last().unwrap()["event"]["execution_stopped"], true);
         let mut config: Value =
             serde_json::from_str(&h.ok(&["agent", "inspect", provider])).unwrap();
-        config["model"] = json!("next-model");
+        config["model"] = json!("small");
         h.api("PUT", &format!("/api/agents/{provider}"), config);
         h.ok(&["daemon", "restart"]);
         assert_eq!(h.get(&run)["events"], record["events"]);
@@ -2755,15 +2155,15 @@ fn native_streams_resume_after_restart_and_idempotency() {
         let next = h.wait(&next, &["completed", "failed"]);
         assert_eq!(next["run"]["state"], "completed", "{next}");
         assert_eq!(
-            next["run"]["native_session_id"],
-            record["run"]["native_session_id"]
+            next["run"]["acp_session_id"],
+            record["run"]["acp_session_id"]
         );
         assert!(
             next["events"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|e| e["event"]["text"] == "Hello 2")
+                .any(|e| e["event"]["text"] == "fake response")
         );
         let history = h.api(
             "GET",
@@ -2771,32 +2171,26 @@ fn native_streams_resume_after_restart_and_idempotency() {
             Value::Null,
         );
         assert_eq!(history["runs"].as_array().unwrap().len(), 2);
-        if provider == "codex" {
-            let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
-            for method in ["thread/start", "thread/resume"] {
-                let request = trace
-                    .lines()
-                    .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                    .find(|entry| entry["request"]["method"] == method)
-                    .unwrap()["request"]
-                    .clone();
-                assert_eq!(request["params"]["sandbox"], "danger-full-access");
-                assert_eq!(request["params"]["approvalPolicy"], "never");
-                if method == "thread/resume" {
-                    assert_eq!(request["params"]["model"], "next-model");
-                }
-            }
-        }
+        assert_eq!(next["run"]["effective_config"][0]["currentValue"], "small");
+        assert!(
+            next["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["event"]["type"] == "session_recovery"
+                    && event["event"]["method"] == "resume")
+        );
     }
+    h.ok(&["daemon", "stop"]);
     h.processes_stopped();
 }
 
 #[test]
-fn native_approvals_allow_concurrent_http_requests() {
+fn acp_approvals_allow_concurrent_http_requests() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
     for provider in ["pi", "codex"] {
-        h.add_native(provider, provider);
+        h.add_acp(provider, provider);
         let run = h.start(provider, "approval", None);
         let record = h.wait(&run, &["waiting_input", "waiting_approval"]);
         assert!(!h.run(&["agent", "rm", provider]).status.success());
@@ -2815,11 +2209,8 @@ fn native_approvals_allow_concurrent_http_requests() {
             .find(|e| e["event"]["type"] == "interaction")
             .unwrap()["event"]
             .clone();
-        let response = if provider == "pi" {
-            json!({"confirmed":true})
-        } else {
-            json!({"decision":"accept"})
-        };
+        assert_eq!(interaction["method"], "session/request_permission");
+        let response = json!({"option_id":"allow"});
         for extra in [
             json!({"attempt_id":"stale","interaction_id":interaction["interaction_id"],"response":response}),
             json!({"interaction_id":"wrong","response":response}),
@@ -2857,7 +2248,11 @@ fn cancellation_shutdown_and_protocol_errors_clean_up_children() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
     for provider in ["pi", "codex"] {
-        h.add_native(provider, provider);
+        h.add_acp(provider, provider);
+        let path = h.0.path().join("agents").join(format!("{provider}.json"));
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        config["timeouts"]["cancel_grace_seconds"] = json!(1);
+        std::fs::write(path, config.to_string()).unwrap();
         for prompt in [
             "execution",
             "crash",
@@ -3057,7 +2452,7 @@ fn console_state_sse_sends_snapshots_changes_and_recovers_agent_file_errors() {
 
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.add_native("pi", "helper");
+    h.add_acp("pi", "helper");
     let url = h.url();
     let path = h.0.path().join("agents/helper.json");
     tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -3147,84 +2542,33 @@ fn startup_recovers_stale_http_endpoint() {
 }
 
 #[test]
-fn retired_remote_agent_keeps_history_and_cannot_execute() {
-    let h = Harness::new();
-    h.ok(&["daemon", "start"]);
-    h.add_native("codex", "former-remote");
-    let old_run = h.start("former-remote", "old remote turn", None);
-    let record = h.wait(&old_run, &["completed"]);
-    let session = old_run["session_id"].as_str().unwrap();
-    let run_id = old_run["run_id"].as_str().unwrap();
-    h.sql(&format!(
-        "UPDATE local_sessions SET native_id=NULL,context_id='old-context' WHERE id='{session}'"
-    ));
-    h.sql(&format!(
-        "UPDATE local_runs SET snapshot=json_set(snapshot,'$.native',json('false'),'$.native_session_id',NULL) WHERE id='{run_id}'"
-    ));
-    let legacy = json!({
-        "name":"former-remote","provider":"codex","enabled":true,
-        "a2a":{"url":"http://127.0.0.1:1","token_env":"LEGACY_TOKEN"},
-        "future_option":42
-    });
-    let path = h.0.path().join("agents/former-remote.json");
-    let legacy_file = serde_json::to_vec(&legacy).unwrap();
-    std::fs::write(&path, &legacy_file).unwrap();
-    h.ok(&["daemon", "restart"]);
-    let agents = h.api("GET", "/api/agents", Value::Null);
-    let retired = &agents["agents"][0];
-    assert_eq!(retired["name"], "former-remote");
-    assert_eq!(retired["provider"], "codex");
-    assert_eq!(retired["retired_remote"], true);
-    assert_eq!(retired["enabled"], false);
-    assert!(retired.get("a2a").is_none());
-    assert!(retired["skills"]["install_path"].is_null());
-    assert!(!h.run(&["agent", "up", "former-remote"]).status.success());
-    h.ok(&["agent", "down", "former-remote"]);
-    assert_eq!(std::fs::read(&path).unwrap(), legacy_file);
+fn acp_default_data_directory_preserves_existing_stable_data() {
+    let home = tempfile::tempdir().unwrap();
+    let stable = home.path().join(".reind");
+    std::fs::create_dir_all(&stable).unwrap();
+    std::fs::write(stable.join("stable-data"), "preserve").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rein"))
+            .args(args)
+            .env("HOME", home.path())
+            .env_remove("REIND_HOME")
+            .env_remove("REIN_HOME")
+            .env("REIND_HTTP_ADDR", "127.0.0.1:0")
+            .output()
+            .unwrap()
+    };
+    let start = run(&["daemon", "start"]);
+    assert!(
+        start.status.success(),
+        "{}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+    assert!(home.path().join(".reind-acp/daemon-http.json").is_file());
+    assert!(!stable.join("daemon-http.json").exists());
+    assert!(run(&["daemon", "stop"]).status.success());
     assert_eq!(
-        h.http(
-            "PUT",
-            "/api/agents/former-remote",
-            json!({"name":"former-remote","provider":"codex"})
-        )
-        .0,
-        400
-    );
-    assert_eq!(
-        h.http(
-            "POST",
-            "/api/agents",
-            json!({"name":"new-remote","provider":"pi","a2a":legacy["a2a"]})
-        )
-        .0,
-        400
-    );
-    let history_url = "/api/agents/former-remote/history";
-    let history = h.api("GET", history_url, Value::Null);
-    assert_eq!(history["runs"][0]["events"], record["events"]);
-    assert_eq!(history["runs"][0]["run"]["native"], false);
-    let trace = std::fs::read(h.0.path().join("agent-trace.jsonl")).unwrap();
-    let (status, error) = h.http(
-        "POST",
-        "/api/runs",
-        json!({"agent_id":"former-remote","prompt":"do not run","request_id":Uuid::new_v4()}),
-    );
-    assert_eq!(status, 400);
-    assert!(error.to_string().contains("只能查看历史"));
-
-    // Even explicit removal and recreation under the same name cannot resume a remote session.
-    h.ok(&["agent", "rm", "former-remote"]);
-    h.add_native("codex", "former-remote");
-    let (status, error) = h.http(
-        "POST", "/api/runs",
-        json!({"agent_id":"former-remote","session_id":session,"prompt":"do not resume","request_id":Uuid::new_v4()}),
-    );
-    assert_eq!(status, 400);
-    assert!(error.to_string().contains("旧远程会话"));
-    assert_eq!(h.api("GET", history_url, Value::Null), history);
-    assert_eq!(
-        std::fs::read(h.0.path().join("agent-trace.jsonl")).unwrap(),
-        trace
+        std::fs::read_to_string(stable.join("stable-data")).unwrap(),
+        "preserve"
     );
 }
 
@@ -3374,125 +2718,41 @@ fn project_config_has_no_tasks_and_cannot_overwrite_sqlite_tasks() {
 }
 
 #[test]
-fn agent_settings_persist_validate_isolate_and_reach_native_launch() {
+fn acp_agent_settings_persist_validate_and_protect_credentials() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.add_native("codex", "settings-codex");
-    h.add_native("pi", "settings-pi");
-    let original: Value =
-        serde_json::from_str(&h.ok(&["agent", "inspect", "settings-codex"])).unwrap();
-    let pi: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "settings-pi"])).unwrap();
-    let skill_root = h.0.path().join("extra-skills");
-    std::fs::create_dir_all(skill_root.join("review")).unwrap();
-    let manifest = skill_root.join("review/SKILL.md");
-    std::fs::write(
-        &manifest,
-        "---\nname: review\ndescription: Review code\n---\nReview",
-    )
-    .unwrap();
-    let mut next = original.clone();
-    next["permissions"] = json!("full_access");
-    next["reasoning_effort"] = json!("high");
-    next["model"] = json!("test-model");
-    let personalization = "回复简洁。\n附上验证结果。";
-    next["personalization"] = json!(personalization);
-    next["skill_directories"] = json!([skill_root]);
-    next["disabled_skills"] = json!([manifest]);
-    next["enabled"] = json!(false);
-    let saved = h.api("PUT", "/api/agents/settings-codex", next.clone());
-    assert_eq!(saved["agent"]["enabled"], true);
-    assert_eq!(saved["agent"]["reasoning_effort"], "high");
-    assert_eq!(saved["agent"]["personalization"], personalization);
-    let disk: Value = serde_json::from_slice(
-        &std::fs::read(h.0.path().join("agents/settings-codex.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(disk["personalization"], personalization);
-    assert_eq!(
-        serde_json::from_str::<Value>(&h.ok(&["agent", "inspect", "settings-pi"])).unwrap(),
-        pi
-    );
-    let skills = h.api("GET", "/api/agents/settings-codex/skills", Value::Null);
-    assert!(
-        skills["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|skill| skill["name"] == "review" && skill["enabled"] == false)
-    );
-    let run = h.start("settings-codex", "normal", None);
-    h.wait(&run, &["completed"]);
-    let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
-    assert!(
-        trace.contains("\"sandbox\": \"danger-full-access\""),
-        "{trace}"
-    );
-    assert!(
-        trace.contains("model_reasoning_effort=\\\"high\\\""),
-        "{trace}"
-    );
-    assert!(trace.contains("skills.config="), "{trace}");
-    assert!(trace.contains("test-model"), "{trace}");
-    let mut invalid = next.clone();
-    invalid["reasoning_effort"] = json!("injected; command");
-    assert!(h.http("PUT", "/api/agents/settings-codex", invalid).0 >= 400);
-    let mut invalid = next.clone();
-    invalid["name"] = json!("renamed");
-    assert!(h.http("PUT", "/api/agents/settings-codex", invalid).0 >= 400);
-    let run = h.start("settings-codex", "slow", None);
-    h.wait(&run, &["running"]);
-    assert!(h.http("PUT", "/api/agents/settings-codex", next.clone()).0 >= 400);
-    h.control(&run, "cancel", json!({}));
-    h.wait(&run, &["cancelled"]);
-    next["permissions"] = json!("read_only");
-    next.as_object_mut().unwrap().remove("personalization");
-    h.api("PUT", "/api/agents/settings-codex", next);
+    for name in ["first", "second"] {
+        h.add_acp("custom", name);
+    }
+    let mut config: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "first"])).unwrap();
+    config["env"] = json!({"REIN_FAKE_SENTINEL":"private-fixture"});
+    config["personalization"] = json!("Follow fixture conventions");
+    config["model"] = json!("small");
+    config["reasoning_effort"] = json!("low");
+    let saved = h.api("PUT", "/api/agents/first", config.clone());
+    assert_eq!(saved["agent"]["env"]["REIN_FAKE_SENTINEL"], "[redacted]");
+    let mut invalid = saved["agent"].clone();
+    invalid["command"] = json!("relative/path");
+    assert_eq!(h.http("PUT", "/api/agents/first", invalid).0, 400);
+    let mut invalid = saved["agent"].clone();
+    invalid["env"]["REIN_RUN_ACCESS"] = json!("unauthorized");
+    assert_eq!(h.http("PUT", "/api/agents/first", invalid).0, 400);
+    h.api("PUT", "/api/agents/first", saved["agent"].clone());
     h.ok(&["daemon", "restart"]);
-    let persisted: Value =
-        serde_json::from_str(&h.ok(&["agent", "inspect", "settings-codex"])).unwrap();
-    assert_eq!(persisted["permissions"], "read_only");
-    assert_eq!(persisted["model"], "test-model");
-    assert_eq!(persisted["personalization"], personalization);
-    let run = h.start("settings-codex", "normal", None);
-    h.wait(&run, &["completed"]);
-    let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
-    assert!(trace.contains("\"sandbox\": \"read-only\""), "{trace}");
-    let mut cleared = persisted;
-    cleared["personalization"] = json!("");
+    let first = h.start("first", "normal", None);
+    let first = h.wait(&first, &["completed"]);
+    assert_eq!(first["run"]["effective_config"][0]["currentValue"], "small");
+    let second = h.start("second", "normal", None);
+    let second = h.wait(&second, &["completed"]);
     assert_eq!(
-        h.api("PUT", "/api/agents/settings-codex", cleared)["agent"]["personalization"],
-        ""
+        second["run"]["effective_config"][0]["currentValue"],
+        "large"
     );
-    let mut invalid_pi = pi.clone();
-    invalid_pi["permissions"] = json!("read_only");
-    assert!(h.http("PUT", "/api/agents/settings-pi", invalid_pi).0 >= 400);
-    let mut pi = pi;
-    pi["reasoning_effort"] = json!("medium");
-    pi["skill_directories"] = json!([skill_root]);
-    pi["disabled_skills"] = json!([manifest]);
-    std::fs::create_dir_all(skill_root.join("testing")).unwrap();
-    std::fs::write(
-        skill_root.join("testing/SKILL.md"),
-        "---\nname: testing\ndescription: Test code\n---\nTest",
-    )
-    .unwrap();
-    h.api("PUT", "/api/agents/settings-pi", pi);
-    let run = h.start("settings-pi", "normal", None);
-    h.wait(&run, &["completed"]);
-    let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
-    let args = trace
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|record| record["startup"]["args"].as_array().cloned())
-        .find(|args| args.iter().any(|arg| arg == "--mode"))
-        .unwrap();
-    assert!(args.contains(&json!("--no-skills")));
-    assert!(args.contains(&json!("--thinking")));
-    assert!(args.contains(&json!("medium")));
-    assert!(args.contains(&json!(
-        skill_root.join("testing/SKILL.md").canonicalize().unwrap()
-    )));
-    assert!(!args.contains(&json!(manifest.canonicalize().unwrap())));
+    assert_eq!(
+        serde_json::from_str::<Value>(&h.ok(&["agent", "inspect", "first"])).unwrap()["personalization"],
+        "Follow fixture conventions"
+    );
+    assert!(!h.ok(&["agent", "ls", "--full"]).contains("private-fixture"));
 }
 
 #[test]
@@ -3553,7 +2813,7 @@ fn removed_project_knowledge_is_ignored_in_legacy_configs_and_runs() {
         assert_eq!(h.http(method, &path, Value::Null).0, 404, "{method} {path}");
     }
 
-    h.add_native("pi", "helper");
+    h.add_acp("pi", "helper");
     let run = h.start("helper", "hello", None);
     h.wait(&run, &["completed"]);
     let run_id = run["run_id"].as_str().unwrap();
@@ -3592,7 +2852,7 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
         let h = Harness::new();
         h.ok(&["daemon", "start"]);
         h.workflow_agent(provider, "coordinator");
-        h.add_native(provider, "target");
+        h.add_acp(provider, "target");
         h.ok(&["agent", "down", "target"]);
         let work = tempfile::tempdir().unwrap();
         let project = Uuid::new_v4();
@@ -3625,10 +2885,8 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
             .to_string();
         let file = h.0.path().join("agents/coordinator.json");
         let mut config: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        let work_arg = work.path().to_str().unwrap().replace('\'', "'\\''");
-        config["prepare"] = json!(format!(
-            "unset A2ALINKER_TEST_TRACE; export PI_CODING_AGENT_DIR='{work_arg}' CODEX_HOME='{work_arg}' REIN_TEST_OTHER_REQUIREMENT={other} REIN_TEST_OTHER_PROJECT={other_project} REIN_TEST_SIBLING_REQUIREMENT={sibling} REIN_TEST_OWN_SPEC={own_spec} REIN_TEST_OTHER_SPEC={other_spec}"
-        ));
+        config["env"] = json!({"REIN_TEST_OTHER_REQUIREMENT":other.to_string(),"REIN_TEST_OTHER_PROJECT":other_project.to_string(),
+            "REIN_TEST_SIBLING_REQUIREMENT":sibling.to_string(),"REIN_TEST_OWN_SPEC":own_spec,"REIN_TEST_OTHER_SPEC":other_spec});
         std::fs::write(&file, serde_json::to_vec(&config).unwrap()).unwrap();
         h.api(
             "POST",
@@ -4150,8 +3408,8 @@ fn platform_cli_chat_runs_and_diagnostics() {
     );
     h.ok(&["agent", "model", "list", "coder"]);
     h.ok(&["agent", "skill", "list", "coder"]);
-    h.ok(&["agent", "skill", "disable", "coder", "rein-spec"]);
-    h.ok(&["agent", "skill", "enable", "coder", "rein-spec"]);
+    h.ok(&["agent", "probe", "coder"]);
+    h.ok(&["agent", "capabilities", "coder"]);
     h.ok(&["agent", "model", "set", "coder", "default"]);
     h.ok(&["doctor", "agent", "coder"]);
     h.ok(&["doctor", "todo"]);
@@ -4555,18 +3813,14 @@ fn cli_output_counts_sessions_runs_skills_and_agents() {
     );
     let agents = cli(&["agent", "ls", "--enabled", "true"]);
     assert_eq!(agents[0]["busy"], false);
-    assert!(agents[0].get("executable").is_none());
-    assert!(cli(&["agent", "ls", "--full"])[0]["executable"].is_string());
+    assert!(agents[0].get("command").is_none());
+    assert!(cli(&["agent", "ls", "--full"])[0]["command"].is_string());
     assert_eq!(
         cli(&["agent", "ls", "--count", "--group-by", "provider"])["groups"]["codex"],
         1
     );
-    h.ok(&["agent", "skill", "disable", "author", "rein-spec"]);
-    let skills = cli(&["agent", "skill", "list", "author", "--enabled", "false"]);
-    assert_eq!(
-        skills["entries"],
-        json!([{"name":"rein-spec","enabled":false}])
-    );
+    let skills = cli(&["agent", "skill", "list", "author", "--enabled", "true"]);
+    assert_eq!(skills["entries"].as_array().unwrap().len(), 2);
     assert_eq!(
         cli(&[
             "agent",
@@ -4576,8 +3830,8 @@ fn cli_output_counts_sessions_runs_skills_and_agents() {
             "--count",
             "--group-by",
             "enabled"
-        ])["groups"]["false"],
-        1
+        ])["groups"]["true"],
+        2
     );
     assert!(cli(&["agent", "skill", "list", "author", "--full"])["entries"][0]["path"].is_string());
 }
@@ -4624,12 +3878,7 @@ fn cli_memory_pages_omit_bodies_and_count_beyond_default_limit() {
 fn http_credentials_are_run_scoped_and_never_downgrade() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.add_native("codex", "principal");
-    h.ok(&["agent", "skill", "disable", "principal", "rein-platform"]);
-    let config_path = h.0.path().join("agents/principal.json");
-    let mut config: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
-    config["prepare"] = json!(r#"printf '%s' "$REIN_RUN_ACCESS" > "$REIND_HOME/test-run-token""#);
-    std::fs::write(config_path, config.to_string()).unwrap();
+    h.add_acp("codex", "principal");
     h.api(
         "POST",
         "/api/agents/roles",
@@ -4660,15 +3909,26 @@ fn http_credentials_are_run_scoped_and_never_downgrade() {
             "ACCESS_DENIED"
         );
     }
-    let file = h.0.path().join("test-run-token");
+    let read_token = || {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Ok(entries) = std::fs::read_dir(h.0.path().join("acp-leases")) {
+                for entry in entries.flatten() {
+                    if entry.path().extension().is_some_and(|ext| ext == "token") {
+                        return format!(
+                            "Bearer {}",
+                            std::fs::read_to_string(entry.path()).unwrap()
+                        );
+                    }
+                }
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
     let first = h.start("principal", "slow", None);
     h.wait(&first, &["running"]);
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while !file.is_file() {
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(10));
-    }
-    let token = format!("Bearer {}", std::fs::read_to_string(&file).unwrap());
+    let token = read_token();
     let (status, ctx) = h.token_context(Some(&token));
     assert_eq!(status, 200);
     assert_eq!(ctx["role"], "system");
@@ -4710,20 +3970,15 @@ fn http_credentials_are_run_scoped_and_never_downgrade() {
     assert_eq!(h.control(&first, "cancel", json!({})).0, 200);
     assert_eq!(h.token_context(Some(&token)).0, 401);
     h.wait(&first, &["cancelled"]);
-    let second = h.start("principal", "normal", None);
-    h.wait(&second, &["completed"]);
-    let token2 = format!("Bearer {}", std::fs::read_to_string(&file).unwrap());
+    let second = h.start("principal", "slow", None);
+    h.wait(&second, &["running"]);
+    let token2 = read_token();
     assert_ne!(token, token2);
+    h.wait(&second, &["completed"]);
     assert_eq!(h.token_context(Some(&token2)).0, 401);
-    std::fs::remove_file(&file).unwrap();
     let third = h.start("principal", "slow", None);
     h.wait(&third, &["running"]);
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while !file.is_file() {
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(10));
-    }
-    let token3 = format!("Bearer {}", std::fs::read_to_string(&file).unwrap());
+    let token3 = read_token();
     assert_eq!(h.token_context(Some(&token3)).0, 200);
     h.ok(&["daemon", "restart"]);
     assert_eq!(h.token_context(Some(&token3)).0, 401);
@@ -5115,4 +4370,520 @@ fn delegation_blockers_and_cancellation_are_persistent() {
             .all(|event| event["state"] != "queued")
     );
     assert!(!h.run(&["todo", "start", id]).status.success());
+}
+
+#[test]
+fn acp_agent_registration_runs_streams_and_persists_configuration() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let agent = h.api(
+        "POST",
+        "/api/agents",
+        json!({
+            "name": "arbitrary", "provider": "custom-provider",
+            "command": env!("CARGO_BIN_EXE_fake-acp-agent"),
+            "directory": h.0.path(),
+            "model": "small",
+            "env": {"REIN_FAKE_SENTINEL": "private-test-value"}
+        }),
+    );
+    assert_eq!(agent["agent"]["env"]["REIN_FAKE_SENTINEL"], "[redacted]");
+    let inspected: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "arbitrary"])).unwrap();
+    assert_eq!(inspected["env"]["REIN_FAKE_SENTINEL"], "[redacted]");
+    h.ok(&["agent", "up", "arbitrary"]);
+    let run = h.start("arbitrary", "hello", None);
+    let record = h.wait(&run, &["completed", "failed"]);
+    assert_eq!(record["run"]["state"], "completed", "{record}");
+    assert!(
+        record["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["event"]["type"] == "text"
+                && event["event"]["text"] == "fake response"
+                && event["event"]["complete"] == true),
+        "{record}"
+    );
+    assert_eq!(
+        record["run"]["effective_config"][0]["currentValue"],
+        "small"
+    );
+    assert_eq!(record["run"]["effective_config"][1]["currentValue"], "low");
+    let session = record["run"]["session_id"].as_str().unwrap();
+    let next = h.start("arbitrary", "hello again", Some(session));
+    let next = h.wait(&next, &["completed", "failed"]);
+    assert_eq!(next["run"]["state"], "completed", "{next}");
+    assert_eq!(
+        record["run"]["acp_session_id"],
+        next["run"]["acp_session_id"]
+    );
+}
+
+#[test]
+fn acp_probe_and_session_config_share_console_and_cli_state() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("custom", "coder");
+    let initial: Value =
+        serde_json::from_str(&h.ok(&["agent", "probe", "coder", "--json"])).unwrap();
+    assert_eq!(initial["initialized"]["protocolVersion"], 1);
+    assert_eq!(initial["config_options"][0]["category"], "model");
+    let cached = h.api("GET", "/api/agents/coder/capabilities", Value::Null);
+    assert_eq!(cached["config_options"], initial["config_options"]);
+    let models: Value =
+        serde_json::from_str(&h.ok(&["agent", "models", "coder", "--json"])).unwrap();
+    assert_eq!(models["options"][0]["category"], "model");
+    let first = h.start("coder", "hello", None);
+    let first = h.wait(&first, &["completed", "failed"]);
+    assert_eq!(first["run"]["state"], "completed", "{first}");
+    let session = first["run"]["session_id"].as_str().unwrap();
+    let set: Value = serde_json::from_str(&h.ok(&[
+        "session", "config", "set", session, "--model", "small", "--json",
+    ]))
+    .unwrap();
+    assert_eq!(set["desired"]["model"], "small");
+    let second = h.start("coder", "next", Some(session));
+    let second = h.wait(&second, &["completed", "failed"]);
+    assert_eq!(second["run"]["state"], "completed", "{second}");
+    assert_eq!(
+        second["run"]["effective_config"][0]["currentValue"],
+        "small"
+    );
+    assert_eq!(second["run"]["effective_config"][1]["currentValue"], "low");
+    let separate = h.start("coder", "another session", None);
+    let separate = h.wait(&separate, &["completed", "failed"]);
+    assert_eq!(
+        separate["run"]["effective_config"][0]["currentValue"],
+        "large"
+    );
+    let current = h.api(
+        "GET",
+        &format!("/api/sessions/{session}/config"),
+        Value::Null,
+    );
+    assert_eq!(current["desired"]["model"], "small");
+    assert_eq!(current["effective"][0]["currentValue"], "small");
+    let overridden: Value = serde_json::from_str(&h.ok(&[
+        "run",
+        "start",
+        "coder",
+        "once",
+        "--session",
+        session,
+        "--model",
+        "large",
+        "--json",
+    ]))
+    .unwrap();
+    let overridden = h.wait(&overridden["run"], &["completed", "failed"]);
+    assert_eq!(
+        overridden["run"]["effective_config"][0]["currentValue"],
+        "large"
+    );
+    let unchanged = h.api(
+        "GET",
+        &format!("/api/sessions/{session}/config"),
+        Value::Null,
+    );
+    assert_eq!(unchanged["desired"]["model"], "small");
+    h.ok(&["session", "config", "reset", session]);
+    let reset = h.api(
+        "GET",
+        &format!("/api/sessions/{session}/config"),
+        Value::Null,
+    );
+    assert!(reset["desired"]["model"].is_null());
+}
+
+#[test]
+fn acp_guidance_queues_and_interrupts_with_durable_turn_configuration() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "coder");
+    for (prompt, interrupt) in [("slow", false), ("cancel", true)] {
+        let run = h.start("coder", prompt, None);
+        h.wait(&run, &["running"]);
+        let session = run["session_id"].as_str().unwrap();
+        h.api(
+            "PUT",
+            &format!("/api/sessions/{session}/config"),
+            json!({"config":{"model":"small"}}),
+        );
+        let (status, ack) = h.control(
+            &run,
+            "instruction",
+            json!({"instruction":"follow up","interrupt":interrupt}),
+        );
+        assert_eq!(status, 200, "{ack}");
+        h.api(
+            "PUT",
+            &format!("/api/sessions/{session}/config"),
+            json!({"config":{"model":"large"}}),
+        );
+        let completed = h.wait(&run, &["completed", "failed", "cancelled"]);
+        assert_eq!(completed["run"]["state"], "completed", "{completed}");
+        let turns: Vec<_> = completed["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["event"]["type"] == "turn_finished")
+            .collect();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(
+            turns[0]["event"]["turn"]["state"],
+            if interrupt { "cancelled" } else { "completed" }
+        );
+        assert_eq!(turns[1]["event"]["turn"]["state"], "completed");
+        assert_eq!(
+            completed["run"]["effective_config"][0]["currentValue"],
+            "small"
+        );
+    }
+}
+
+#[test]
+fn acp_reuses_scoped_process_without_reusing_execution_token() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "coder");
+    let read_token = || {
+        let dir = h.0.path().join("acp-leases");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    if entry.path().extension().is_some_and(|ext| ext == "token") {
+                        assert_eq!(
+                            entry.metadata().unwrap().permissions().mode() & 0o777,
+                            0o600
+                        );
+                        return std::fs::read_to_string(entry.path()).unwrap();
+                    }
+                }
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let first = h.start("coder", "slow", None);
+    h.wait(&first, &["running"]);
+    let first_token = format!("Bearer {}", read_token());
+    let (status, ctx) = h.token_context(Some(&first_token));
+    assert_eq!(status, 200);
+    assert_eq!(ctx["run_id"], first["run_id"]);
+    h.wait(&first, &["completed"]);
+    assert_eq!(h.token_context(Some(&first_token)).0, 401);
+    assert_eq!(
+        std::fs::read_dir(h.0.path().join("acp-leases"))
+            .unwrap()
+            .count(),
+        0
+    );
+    let session = first["session_id"].as_str().unwrap();
+    let next = h.start("coder", "slow", Some(session));
+    h.wait(&next, &["running"]);
+    let second_token = format!("Bearer {}", read_token());
+    assert_ne!(first_token, second_token);
+    assert_eq!(h.token_context(Some(&first_token)).0, 401);
+    assert_eq!(
+        h.token_context(Some(&second_token)).1["run_id"],
+        next["run_id"]
+    );
+    h.wait(&next, &["completed"]);
+    let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
+    let records: Vec<Value> = trace
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["method"] == "initialize")
+            .count(),
+        1,
+        "{trace}"
+    );
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["method"] == "session/prompt")
+            .count(),
+        2,
+        "{trace}"
+    );
+    h.ok(&["agent", "down", "coder"]);
+    h.processes_stopped();
+}
+
+#[test]
+fn acp_cancellation_resolves_pending_approval_and_enforces_read_only_mode() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "coder");
+    let run = h.start("coder", "permission", None);
+    let pending = h.wait(&run, &["waiting_approval"]);
+    let interaction = pending["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event"]["type"] == "interaction")
+        .unwrap()["event"]["interaction_id"]
+        .clone();
+    assert_eq!(h.control(&run, "cancel", json!({})).0, 200);
+    let cancelled = h.wait(&run, &["cancelled", "failed"]);
+    assert_eq!(cancelled["run"]["state"], "cancelled", "{cancelled}");
+    assert_eq!(
+        h.control(
+            &run,
+            "reply",
+            json!({"interaction_id":interaction,"response":{"option_id":"allow"}})
+        )
+        .0,
+        400
+    );
+
+    let path = h.0.path().join("agents/coder.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["permissions"] = json!("read_only");
+    std::fs::write(&path, config.to_string()).unwrap();
+    let run = h.start("coder", "permission", None);
+    let result = h.wait(&run, &["completed", "failed"]);
+    assert_eq!(result["run"]["state"], "completed", "{result}");
+    assert_eq!(
+        result["run"]["effective_config"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|option| option["category"] == "mode")
+            .unwrap()["currentValue"],
+        "read-only"
+    );
+    assert!(
+        !result["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["event"]["type"] == "interaction")
+    );
+    assert!(
+        result["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["event"]["type"] == "tool" && event["event"]["output"] == "deny")
+    );
+    let response=h.api("POST","/api/runs",json!({"agent_id":"coder","prompt":"hello","request_id":Uuid::new_v4(),"config":{"mode":"workspace-write"}}));
+    let denied = h.wait(&response["run"], &["failed", "completed"]);
+    assert_eq!(denied["run"]["state"], "failed", "{denied}");
+}
+
+#[test]
+fn acp_restores_by_load_or_rebuild_without_replaying_business_events() {
+    for (feature, expected) in [
+        ("REIN_FAKE_NO_RESTORE", "rebuild"),
+        ("REIN_FAKE_MISSING_SESSION", "rebuild"),
+        ("REIN_FAKE_LOAD_ONLY", "load"),
+    ] {
+        let h = Harness::new();
+        h.ok(&["daemon", "start"]);
+        h.add_acp("fixture", "coder");
+        let path = h.0.path().join("agents/coder.json");
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        config["env"][feature] = json!("1");
+        config["timeouts"]["idle_ttl_seconds"] = json!(0);
+        std::fs::write(&path, config.to_string()).unwrap();
+        let first = h.start("coder", "original context unique", None);
+        let first = h.wait(&first, &["completed", "failed"]);
+        assert_eq!(first["run"]["state"], "completed", "{first}");
+        let second = h.start(
+            "coder",
+            "follow-up",
+            Some(first["run"]["session_id"].as_str().unwrap()),
+        );
+        let second = h.wait(&second, &["completed", "failed"]);
+        assert_eq!(second["run"]["state"], "completed", "{second}");
+        assert!(
+            second["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["event"]["type"] == "session_recovery"
+                    && event["event"]["method"] == expected),
+            "{second}"
+        );
+        assert!(
+            !second["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["event"]["text"] == "historical response")
+        );
+        let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
+        let records: Vec<Value> = trace
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let second_prompt = records
+            .iter()
+            .filter(|entry| entry["method"] == "session/prompt")
+            .next_back()
+            .unwrap()["details"]["prompt"]
+            .to_string();
+        if expected == "rebuild" {
+            assert_ne!(
+                first["run"]["acp_session_id"],
+                second["run"]["acp_session_id"]
+            );
+            assert!(
+                second_prompt.contains("original context unique"),
+                "{second_prompt}"
+            );
+        } else {
+            assert_eq!(
+                first["run"]["acp_session_id"],
+                second["run"]["acp_session_id"]
+            );
+            assert!(
+                !second_prompt.contains("original context unique"),
+                "{second_prompt}"
+            );
+        }
+    }
+}
+
+#[test]
+fn acp_soft_fork_copies_anchor_context_and_effective_configuration() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "coder");
+    let response=h.api("POST","/api/runs",json!({"agent_id":"coder","prompt":"anchor message unique","request_id":Uuid::new_v4(),"session_config":{"model":"small"}}));
+    let anchor = h.wait(&response["run"], &["completed", "failed"]);
+    assert_eq!(anchor["run"]["state"], "completed", "{anchor}");
+    let session = anchor["run"]["session_id"].as_str().unwrap();
+    h.api(
+        "PUT",
+        &format!("/api/sessions/{session}/config"),
+        json!({"config":{"model":"large"}}),
+    );
+    let later = h.start("coder", "later message excluded", Some(session));
+    h.wait(&later, &["completed"]);
+    let branch = h.api(
+        "POST",
+        &format!(
+            "/api/runs/{}/fork",
+            anchor["run"]["run_id"].as_str().unwrap()
+        ),
+        json!({"prompt":"branch question","request_id":Uuid::new_v4()}),
+    );
+    let branch = h.wait(&branch["run"], &["completed", "failed"]);
+    assert_eq!(branch["run"]["state"], "completed", "{branch}");
+    assert_ne!(branch["run"]["session_id"], anchor["run"]["session_id"]);
+    assert_ne!(
+        branch["run"]["acp_session_id"],
+        anchor["run"]["acp_session_id"]
+    );
+    assert_eq!(
+        branch["run"]["effective_config"][0]["currentValue"],
+        "small"
+    );
+    let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
+    let records: Vec<Value> = trace
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let prompt = records
+        .iter()
+        .filter(|entry| entry["method"] == "session/prompt")
+        .next_back()
+        .unwrap()["details"]["prompt"]
+        .to_string();
+    assert!(prompt.contains("anchor message unique"), "{prompt}");
+    assert!(!prompt.contains("later message excluded"), "{prompt}");
+    let parent = h.api(
+        "GET",
+        &format!("/api/sessions/{session}/config"),
+        Value::Null,
+    );
+    assert_eq!(parent["desired"]["model"], "large");
+}
+
+#[test]
+fn acp_checkpoint_cli_records_workspace_state_and_scopes_agent_access() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "coder");
+    let workspace = h.0.path().join("coder");
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&workspace)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(workspace.join("untracked.txt"), "checkpoint-test").unwrap();
+    let run = h.start("coder", "checkpoint", None);
+    let finished = h.wait(&run, &["completed", "failed"]);
+    assert_eq!(finished["run"]["state"], "completed", "{finished}");
+    let list: Value =
+        serde_json::from_str(&h.ok(&["context", "checkpoint", "list", "--json"])).unwrap();
+    let checkpoint = &list["checkpoints"][0];
+    assert_eq!(checkpoint["run_id"], finished["run"]["run_id"]);
+    assert_eq!(checkpoint["completed_work"], "fixture completed");
+    assert_eq!(checkpoint["workspace_snapshot"]["git"], true);
+    assert!(
+        checkpoint["workspace_snapshot"]["status"]
+            .as_str()
+            .unwrap()
+            .contains("untracked.txt")
+    );
+    assert_eq!(
+        h.api(
+            "GET",
+            &format!(
+                "/api/context/checkpoints/{}",
+                checkpoint["id"].as_str().unwrap()
+            ),
+            Value::Null
+        )["checkpoint"],
+        *checkpoint
+    );
+}
+
+#[test]
+fn acp_daemon_crash_recovers_only_owned_processes_and_rebuilds_session() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "coder");
+    let run = h.start("coder", "child", None);
+    h.wait(&run, &["running"]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !h.0.path().join("tool.pid").is_file() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let endpoint: rein::Endpoint =
+        serde_json::from_slice(&std::fs::read(h.0.path().join(rein::ENDPOINT_FILE)).unwrap())
+            .unwrap();
+    let pid = rustix::process::Pid::from_raw(endpoint.pid as i32).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+    h.ok(&["daemon", "start"]);
+    h.processes_stopped();
+    let interrupted = h.get(&run);
+    assert_eq!(interrupted["run"]["state"], "failed");
+    let next = h.start(
+        "coder",
+        "after restart",
+        Some(run["session_id"].as_str().unwrap()),
+    );
+    let next = h.wait(&next, &["completed", "failed"]);
+    assert_eq!(next["run"]["state"], "completed", "{next}");
+    assert!(
+        next["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["event"]["type"] == "session_recovery"
+                && event["event"]["method"] == "context_rebuild")
+    );
 }

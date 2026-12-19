@@ -1,3 +1,5 @@
+import { ComposerConfig } from './ComposerConfig'
+import { acpConfig, snapshotConfig, type ConfigOverrides } from '../services/acpConfig'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
@@ -161,6 +163,16 @@ export function AgentChat({
     fork ? (fork.id ?? '') : (spec?.session_id ?? savedSession(agent.id)),
   )
   const session = selectedSession ?? ''
+  const configScope = `${agent.id}:${session}`
+  const [draftEntry, setDraftEntry] = useState<{ scope: string; value: ConfigOverrides }>({
+    scope: configScope,
+    value: {},
+  })
+  const draftConfig = draftEntry.scope === configScope ? draftEntry.value : {}
+  const setDraftConfig = useCallback(
+    (value: ConfigOverrides) => setDraftEntry({ scope: configScope, value }),
+    [configScope],
+  )
   const sessionRef = useRef(session)
   const draftKey = fork
     ? `fork:${agent.id}:${fork.source_run_id}`
@@ -251,7 +263,7 @@ export function AgentChat({
     return () => onForkVisibilityChange?.(false)
   }, [hasSideChat, onForkVisibilityChange])
   useEffect(() => {
-    if (!onForkVisibilityChange || !session || agent.retired_remote) return
+    if (!onForkVisibilityChange || !session) return
     const controller = new AbortController()
     forkRequest.current = controller
     void localService.chatForks(session, controller.signal).then(
@@ -261,7 +273,7 @@ export function AgentChat({
       () => {},
     )
     return () => controller.abort()
-  }, [onForkVisibilityChange, session, agent.retired_remote, forkActivity])
+  }, [onForkVisibilityChange, session, forkActivity])
   function openFork(record: LoadedRun, source: HTMLElement) {
     forkOpener.current = source
     setMainPaneWidth(undefined)
@@ -525,7 +537,6 @@ export function AgentChat({
   const active = visible.find((record) => !terminalRun(record.run))
   const canGuide =
     !readOnly &&
-    !agent.retired_remote &&
     active?.run.state === 'RUN_STATE_RUNNING' &&
     !active.run.cancelRequested
   const running = Boolean(active || sending || starting || loading)
@@ -544,13 +555,13 @@ export function AgentChat({
       restoreScroll.current = null
     } else if (followBottom.current) panel.scrollTop = panel.scrollHeight
   }, [records, session, sessionMessages.length, historyOpen])
-  async function postChat(text: string, requestId: string, expectedSession?: string) {
+  async function postChat(text: string, requestId: string, expectedSession?: string, config?: ConfigOverrides) {
     if (spec && hasUnsavedSpec?.()) {
       throw new Error('请先保存右侧 Spec 草稿，再继续对话或确认阶段。')
     }
     const submittedFork =
       fork && !fork.id
-        ? await localService.submitFork(agent.id, fork.source_run_id, text, requestId)
+        ? await localService.submitFork(agent.id, fork.source_run_id, text, requestId, draftConfig)
         : undefined
     const response =
       submittedFork ??
@@ -559,10 +570,10 @@ export function AgentChat({
             spec.id,
             text,
             requestId,
-            undefined,
+            { session_config: draftConfig, config },
             expectedSession ?? session,
           )
-        : await localService.create(agent.id, branchSession ?? session, text, requestId))
+        : await localService.create(agent.id, branchSession ?? session, text, requestId, session ? undefined : draftConfig, config))
     if (submittedFork) onForkSubmitted?.(submittedFork.fork)
     const record = cache.current.get(response.run.id) ?? pendingRecord(response.run, text)
     cache.current.set(response.run.id, record)
@@ -600,9 +611,14 @@ export function AgentChat({
     }
     setError('')
     if (active && !steer) {
-      await queueFollowup(active.run.id, async (text, requestId) => {
-        await postChat(text, requestId, active.run.sessionId)
-      })
+      try {
+        const config = snapshotConfig(await acpConfig.session(active.run.sessionId))
+        await queueFollowup(active.run.id, async (text, requestId) => {
+          await postChat(text, requestId, active.run.sessionId, config)
+        })
+      } catch (failure) {
+        setError(String(failure))
+      }
       return
     }
     const key = `${steer ? active?.run.attemptId : session}:${draft}`
@@ -727,15 +743,8 @@ export function AgentChat({
           <div className="chat-heading">
             <h1>{title ?? agent.name}</h1>
             <span>
-              {spec
-                ? `主 Agent · ${agent.name}`
-                : agent.retired_remote
-                  ? '原远程 Agent'
-                  : `${agent.cli} · 原生`}{' '}
-              ·{' '}
-              {agent.retired_remote
-                ? '已停用'
-                : agent.disabled
+              {spec ? `主 Agent · ${agent.name}` : `${agent.cli} · ACP`} ·{' '}
+              {agent.disabled
                   ? 'Agent 已下线'
                   : agent.online
                     ? '在线'
@@ -790,9 +799,7 @@ export function AgentChat({
       )}
       {!agent.online && (
         <Alert severity="warning" className="hub-alert">
-          {agent.retired_remote
-            ? '此远程 Agent 已停用，仍可查看聊天记录。'
-            : agent.disabled
+          {agent.disabled
               ? `此 Agent 已下线，历史记录仍可查看。通过 rein agent up ${agent.name} 上线后可继续对话。`
               : 'Daemon 当前离线。执行记录仍可查看，连接恢复后可继续对话。'}
         </Alert>
@@ -887,9 +894,7 @@ export function AgentChat({
               sideChatSelected={openedFork?.source_run_id === item.record.run.id}
               createSideChat={
                 onForkVisibilityChange &&
-                item.record.run.canFork &&
-                !readOnly &&
-                !agent.retired_remote
+                item.record.run.canFork && !readOnly
                   ? (button) => openFork(item.record, button)
                   : undefined
               }
@@ -1028,15 +1033,14 @@ export function AgentChat({
                 if (action) void send(action === 'steer')
               }}
             />
+            <ComposerConfig agent={agent.id} session={session} active={!!active} draft={draftConfig} onDraft={setDraftConfig} />
             <div className="composer-actions">
               <span className="hub-connection-note">
                 {active
                   ? canGuide
                     ? `Enter 排队 · ${steerShortcut} 立即指导`
                     : 'Enter 排队，结束后发送'
-                  : agent.retired_remote
-                    ? '仅查看历史'
-                    : '原生 Agent'}
+                  : 'ACP Agent'}
               </span>
               <span className="spacer" />
               {canGuide && (
@@ -1624,6 +1628,7 @@ export function RunMessages({
             <div className="message-author">
               <strong>{userName}</strong>
               <time dateTime={record.created_at}>{when}</time>
+              {record.run.effectiveConfig?.length ? <small title="实际执行配置">{record.run.effectiveConfig.filter((option) => ['model', 'thought_level', 'mode'].includes(option.category ?? '')).map((option) => String(option.currentValue)).join(' · ')}</small> : null}
             </div>
             <div className="message-bubble-row">
               <Paper elevation={0} className="message-bubble">
@@ -1646,9 +1651,11 @@ export function RunMessages({
                   你 · 运行中指导 ·{' '}
                   {ack.state === 'COMMAND_ACK_STATE_APPLIED'
                     ? 'Agent 已接收'
-                    : ack.state === 'COMMAND_ACK_STATE_REJECTED'
-                      ? '发送失败'
-                      : '接收状态待确认'}
+                    : ack.state === 'COMMAND_ACK_STATE_RECEIVED'
+                      ? '已排队，本轮结束后执行'
+                      : ack.state === 'COMMAND_ACK_STATE_REJECTED'
+                        ? '发送失败'
+                        : '接收状态待确认'}
                 </span>
               </div>
               <div className="message-bubble-row">
@@ -1926,6 +1933,7 @@ function InteractionForm({
     cwd?: string
     itemId?: string
     options?: string[]
+    toolCall?: { toolCallId?: string; title?: string; rawInput?: unknown }
     questions?: {
       id: string
       question: string
@@ -1934,8 +1942,10 @@ function InteractionForm({
       isSecret?: boolean
     }[]
   }>(interaction.parametersJson)
-  const tool = events.findLast((event) => event.tool?.callId === params.itemId)?.tool
-  const details = { ...decodeJson(tool?.inputJson || ''), ...params }
+  const permissionRequest = interaction.method === 'session/request_permission'
+  const permissionOptions = permissionRequest ? (params.options as unknown as { optionId: string; name: string; kind: string }[]) ?? [] : []
+  const tool = events.findLast((event) => event.tool?.callId === (params.toolCall?.toolCallId ?? params.itemId))?.tool
+  const details = { ...decodeJson(tool?.inputJson || ''), ...(params.toolCall?.rawInput as Record<string, unknown> ?? {}), ...params }
   const [value, setValue] = useState('')
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
@@ -1973,7 +1983,7 @@ function InteractionForm({
       {params.message && <p>{params.message}</p>}
       {interaction.approvalRequired && (
         <div className="hub-interaction-details">
-          {params.title && <p>{params.title}</p>}
+          {(params.toolCall?.title ?? params.title) && <p>{params.toolCall?.title ?? params.title}</p>}
           {params.reason && <p>{params.reason}</p>}
           {typeof details.command === 'string' && <pre>{details.command}</pre>}
           {params.cwd && (
@@ -1997,7 +2007,26 @@ function InteractionForm({
             : '回复已提交，等待 Agent 继续执行。'}
         </p>
       )}
-      {interaction.approvalRequired || confirm ? (
+      {permissionRequest ? (
+        <div className="hub-interaction-actions">
+          {[...permissionOptions]
+            .sort((a, b) => {
+              const rank = (kind: string) =>
+                kind.startsWith('reject') ? 0 : kind === 'allow_always' ? 1 : 2
+              return rank(a.kind) - rank(b.kind)
+            })
+            .map((option) => (
+              <Button
+                key={option.optionId}
+                variant={option.kind.startsWith('allow') ? 'contained' : 'outlined'}
+                disabled={disabled}
+                onClick={() => void reply({ option_id: option.optionId })}
+              >
+                {option.name}
+              </Button>
+            ))}
+        </div>
+      ) : interaction.approvalRequired || confirm ? (
         <div className="hub-interaction-actions">
           <Button
             variant="outlined"

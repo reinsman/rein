@@ -9,21 +9,21 @@ export type AgentMemoryConfig =
 
 export interface AgentConfig {
   name: string
-  provider: 'pi' | 'codex'
+  provider: string
   enabled: boolean
-  retired_remote?: boolean
   directory?: string | null
-  executable?: string | null
-  native_config?: string | null
+  command: string
+  args?: string[]
+  env?: Record<string, string>
+  env_passthrough?: string[]
+  secret_refs?: Record<string, string>
+  mode?: string | null
+  read_only_mode?: string | null
   model?: string | null
-  prepare?: string | null
   personalization?: string
   memory?: AgentMemoryConfig
   permissions?: AgentPermissions | null
   reasoning_effort?: string | null
-  skill_directories?: string[]
-  skill_source?: 'rein' | 'native'
-  disabled_skills?: string[]
   skills?: AgentSkills
 }
 export interface AgentSkills {

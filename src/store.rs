@@ -25,6 +25,17 @@ impl LocalStore {
         sqlx::raw_sql(include_str!("../migrations/0004_local.sql"))
             .execute(&pool)
             .await?;
+        sqlx::raw_sql(include_str!("../migrations/0005_acp.sql"))
+            .execute(&pool)
+            .await?;
+        let has_group_config: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('group_dispatches') WHERE name='config')",
+        ).fetch_one(&pool).await?;
+        if !has_group_config {
+            sqlx::raw_sql(include_str!("../migrations/0006_group_config.sql"))
+                .execute(&pool)
+                .await?;
+        }
         let has_instructions: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('local_sessions') WHERE name='instructions')",
         )

@@ -2,7 +2,7 @@ CREATE TABLE IF NOT EXISTS local_sessions (
     id TEXT PRIMARY KEY,
     agent_id TEXT NOT NULL,
     config_hash TEXT NOT NULL,
-    native_id TEXT,
+    acp_id TEXT,
     context_id TEXT,
     blocked INTEGER NOT NULL DEFAULT 0
 );

@@ -21,6 +21,8 @@ struct PlanningContext {
 pub struct PlanningOptions {
     pub edited_document: Option<String>,
     pub next_document: Option<NextDocument>,
+    pub session_config: Option<crate::acp::config::ConfigOverrides>,
+    pub config: Option<crate::acp::config::ConfigOverrides>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -641,6 +643,9 @@ impl Workflow {
                     memory_prompt: Some(prompt),
                     chat_context: Some(chat_context),
                     role: crate::agent_access::RunRole::Spec,
+                    spec_revision: spec.document_revision.clone(),
+                    session_config: options.session_config,
+                    config: options.config.unwrap_or_default(),
                     ..Default::default()
                 },
             )

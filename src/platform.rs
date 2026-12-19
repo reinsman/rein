@@ -1,4 +1,5 @@
 //! Typed CLI operations shared by the local client and daemon.
+pub use crate::context::checkpoint::CheckpointOps;
 use crate::{
     agent_access::{AgentContext, RunRole, requirement_id, visible_spec, visible_task},
     agents::{memory, skills},
@@ -18,6 +19,8 @@ pub enum Operation {
     Memory(MemoryOps),
     Chat(ChatOps),
     Run(RunOps),
+    Session(SessionOps),
+    Checkpoint(CheckpointOps),
     Spec(SpecOps),
     Apply {
         id: String,
@@ -53,6 +56,12 @@ pub enum AuditOps {
 
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum AgentOps {
+    /// Negotiate ACP capabilities and cache the Agent's configuration options
+    Probe { name: String },
+    /// Read the most recent ACP capability snapshot
+    Capabilities { name: String },
+    /// List the Agent's advertised model options
+    Models { name: String },
     /// Inspect effective execution permissions
     #[command(subcommand)]
     Permission(PermissionOps),
@@ -61,7 +70,7 @@ pub enum AgentOps {
         name: String,
         #[arg(long)]
         model: Option<String>,
-        #[arg(long)]
+        #[arg(long, visible_alias = "thought-level")]
         effort: Option<String>,
     },
     /// Manage discovered skills
@@ -211,7 +220,86 @@ pub enum ChatOps {
     },
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum SessionOps {
+    #[command(subcommand)]
+    Config(SessionConfigOps),
+}
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
+pub enum SessionConfigOps {
+    Get {
+        id: String,
+    },
+    Set {
+        id: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        thought_level: Option<String>,
+        #[arg(long)]
+        mode: Option<String>,
+        #[arg(long = "option")]
+        options: Vec<String>,
+        #[arg(long)]
+        revision: Option<i64>,
+    },
+    Reset {
+        id: String,
+        #[arg(long)]
+        revision: Option<i64>,
+    },
+}
+
+fn config_selection(
+    model: Option<String>,
+    thought_level: Option<String>,
+    mode: Option<String>,
+    options: Vec<String>,
+) -> Result<crate::acp::config::ConfigOverrides> {
+    let options = options
+        .into_iter()
+        .map(|item| {
+            let (id, value) = item
+                .split_once('=')
+                .context("configuration option must be ID=VALUE")?;
+            ensure!(
+                !id.is_empty() && !value.is_empty(),
+                "configuration option cannot be empty"
+            );
+            Ok((
+                id.to_owned(),
+                agent_client_protocol::v1::schema::SessionConfigOptionValue::value_id(
+                    value.to_owned(),
+                ),
+            ))
+        })
+        .collect::<Result<_>>()?;
+    Ok(crate::acp::config::ConfigOverrides {
+        model,
+        thought_level,
+        mode,
+        options,
+    })
+}
+
+#[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum RunOps {
+    /// Start a prompt with optional one-run execution settings
+    Start {
+        agent: String,
+        prompt: String,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        thought_level: Option<String>,
+        #[arg(long)]
+        mode: Option<String>,
+        #[arg(long = "option")]
+        options: Vec<String>,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
     /// Wait for a run to stop or need user input
     Wait {
         id: String,
@@ -250,6 +338,8 @@ pub enum RunOps {
         text: String,
         #[arg(long)]
         command_id: String,
+        #[arg(long)]
+        interrupt: bool,
     },
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
@@ -376,6 +466,8 @@ pub enum TodoOps {
         text: String,
         #[arg(long)]
         command_id: String,
+        #[arg(long)]
+        interrupt: bool,
     },
     /// Report Coding results from the bound task
     #[command(subcommand)]
@@ -404,8 +496,12 @@ pub struct Report {
     #[arg(long)]
     pub responsible_task: Option<String>,
     /// Path to a Markdown handoff, read locally by the CLI
-    #[arg(long)]
+    #[arg(long, default_value = "", conflicts_with = "handoff_text")]
     pub handoff: String,
+    /// Inline Markdown handoff for read-only review workflows
+    #[arg(long, required_unless_present = "handoff")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_text: Option<String>,
 }
 #[derive(Debug, Serialize, Deserialize, Subcommand)]
 pub enum Diagnostic {
@@ -431,6 +527,10 @@ impl Operation {
     pub(crate) fn permission(&self, ctx: &AgentContext) -> Option<&'static str> {
         use Operation::*;
         Some(match self {
+            Checkpoint(CheckpointOps::Save(_)) => "checkpoint.save",
+            Checkpoint(CheckpointOps::Get { .. } | CheckpointOps::List { .. }) => "checkpoint.read",
+            Agent(AgentOps::Probe { .. }) => "agent.probe",
+            Agent(AgentOps::Capabilities { .. } | AgentOps::Models { .. }) => "agent.capabilities",
             Agent(AgentOps::Permission(_)) => "agent.permission.get",
             Doctor(Some(Diagnostic::Permissions)) => "doctor.permissions",
             Doctor(Some(Diagnostic::Blockers { .. })) => "doctor.blockers",
@@ -567,6 +667,32 @@ pub(crate) async fn execute(
             Ok(json!({"run":run}))
         }
         Run(op) => run_operation(local, op).await,
+        Checkpoint(op) => crate::context::checkpoint::execute(workflow, ctx, op).await,
+        Session(SessionOps::Config(op)) => match op {
+            SessionConfigOps::Get { id } => local.session_config(&id).await,
+            SessionConfigOps::Set {
+                id,
+                model,
+                thought_level,
+                mode,
+                options,
+                revision,
+            } => {
+                local
+                    .update_session_config(
+                        &id,
+                        config_selection(model, thought_level, mode, options)?,
+                        false,
+                        revision,
+                    )
+                    .await
+            }
+            SessionConfigOps::Reset { id, revision } => {
+                local
+                    .update_session_config(&id, Default::default(), true, revision)
+                    .await
+            }
+        },
         Chat(op) => chat_operation(workflow, ctx, op, view).await,
         Apply {
             id,
@@ -643,13 +769,7 @@ fn agent_health(local: &LocalRuntime, name: &str) -> Result<Value> {
     if let Some(error) = status.error {
         issues.push(error);
     }
-    let executable = config
-        .executable
-        .clone()
-        .unwrap_or_else(|| match config.provider {
-            crate::agents::AgentType::Pi => "pi".into(),
-            crate::agents::AgentType::Codex => "codex".into(),
-        });
+    let executable = config.command.clone();
     let found = if executable.is_absolute() {
         executable.is_file()
     } else {
@@ -673,15 +793,23 @@ async fn health(local: &LocalRuntime) -> Result<Value> {
 
 pub(crate) async fn permission_view(local: &LocalRuntime, name: &str) -> Result<Value> {
     let config = local.agents.get(name)?;
-    let default = local.agents.default_permissions(config.provider)?;
+    let default = crate::agents::Permissions::default();
     Ok(
         json!({"agent":name,"provider":config.provider,"configured_permissions":config.permissions,
         "effective_permissions":config.permissions.unwrap_or(default),"main_agent":local.main_agent().as_deref()==Some(name)}),
     )
 }
 
-async fn agent_operation(local: &LocalRuntime, op: AgentOps, brief: bool) -> Result<Value> {
+async fn agent_operation(local: &LocalRuntime, op: AgentOps, _brief: bool) -> Result<Value> {
     match op {
+        AgentOps::Probe { name } => local.probe_agent(&name).await,
+        AgentOps::Capabilities { name } => local.agent_capabilities(&name).await,
+        AgentOps::Models { name } => {
+            let caps = local.agent_capabilities(&name).await?;
+            Ok(
+                json!({"agent":name,"options":caps["config_options"].as_array().into_iter().flatten().filter(|option| option["category"] == "model").collect::<Vec<_>>()}),
+            )
+        }
         AgentOps::Skill(SkillOps::Install { name, force }) => {
             let _guard = local.operations.lock().await;
             Ok(json!(skills::install(
@@ -694,48 +822,9 @@ async fn agent_operation(local: &LocalRuntime, op: AgentOps, brief: bool) -> Res
             &local.agents.get(&name)?,
             &local.directory
         ))),
-        AgentOps::Skill(action) => {
-            let enabled = matches!(action, SkillOps::Enable { .. });
-            let (SkillOps::Enable { name, skill } | SkillOps::Disable { name, skill }) = action
-            else {
-                unreachable!()
-            };
-            let config = local
-                .edit_agent(&name, |config| {
-                    let status = skills::status(config, &local.directory);
-                    let mut entries = status
-                        .entries
-                        .iter()
-                        .filter(|e| e.name == skill || e.path.to_str() == Some(&skill));
-                    let path = &entries
-                        .next()
-                        .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "skill not found"))?
-                        .path;
-                    ensure!(
-                        entries.next().is_none(),
-                        "ambiguous skill name; use the manifest path"
-                    );
-                    config
-                        .disabled_skills
-                        .retain(|p| p.canonicalize().as_ref().unwrap_or(p) != path);
-                    if !enabled {
-                        config.disabled_skills.push(path.clone());
-                    }
-                    Ok(())
-                })
-                .await?;
-            let status = skills::status(&config, &local.directory);
-            if brief {
-                let entry = status
-                    .entries
-                    .iter()
-                    .find(|e| e.name == skill || e.path.to_str() == Some(&skill));
-                return Ok(
-                    json!({"agent":name,"skill":skill,"enabled":entry.map(|e|e.enabled),"error":status.error}),
-                );
-            }
-            Ok(json!(status))
-        }
+        AgentOps::Skill(_) => bail!(
+            "Rein bundled skills are always available; external agent skills are configured externally"
+        ),
         AgentOps::Model(ModelOps::List { name }) => {
             let configs = match name {
                 Some(name) => vec![local.agents.get(&name)?],
@@ -743,8 +832,7 @@ async fn agent_operation(local: &LocalRuntime, op: AgentOps, brief: bool) -> Res
             };
             let mut rows = Vec::new();
             for config in configs {
-                let defaults = local.type_defaults(config.provider).await?;
-                rows.push(json!({"name":config.name,"provider":config.provider,"model":config.model,"effort":config.reasoning_effort,"default_model":defaults.model,"default_effort":defaults.reasoning_effort}));
+                rows.push(json!({"name":config.name,"provider":config.provider,"model":config.model,"effort":config.reasoning_effort}));
             }
             Ok(json!({"agents":rows}))
         }
@@ -943,6 +1031,7 @@ async fn todo_operation(
             id,
             text,
             command_id,
+            interrupt,
         } => {
             let task = visible_task(workflow, ctx, &id).await?;
             let run = task.run_id.context("task is not running")?;
@@ -952,6 +1041,7 @@ async fn todo_operation(
                     id: run,
                     text,
                     command_id,
+                    interrupt,
                 },
             )
             .await
@@ -1000,8 +1090,34 @@ fn wait_state(state: &str) -> bool {
 }
 
 async fn run_operation(local: &LocalRuntime, op: RunOps) -> Result<Value> {
-    use crate::execution::proto::{self as pb, control_command::Payload};
+    use crate::execution::events::{self as pb, control_command::Payload};
     let (id, key, payload) = match op {
+        RunOps::Start {
+            agent,
+            prompt,
+            session,
+            model,
+            thought_level,
+            mode,
+            options,
+            request_id,
+        } => {
+            let run = local
+                .start_with_context(
+                    agent,
+                    session,
+                    prompt.clone(),
+                    request_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+                    crate::local::RunContext {
+                        config: config_selection(model, thought_level, mode, options)?,
+                        user_chat: true,
+                        memory_prompt: Some(prompt),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            return Ok(json!({"run":run}));
+        }
         RunOps::Wait { id, timeout } => {
             let deadline = wait_deadline(timeout)?;
             let mut local_rx = local.subscribe();
@@ -1061,10 +1177,14 @@ async fn run_operation(local: &LocalRuntime, op: RunOps) -> Result<Value> {
             id,
             text,
             command_id,
+            interrupt,
         } => (
             id,
             command_id,
-            Payload::Instruction(pb::InstructionCommand { instruction: text }),
+            Payload::Instruction(pb::InstructionCommand {
+                instruction: text,
+                interrupt,
+            }),
         ),
     };
     let run = local.get(&id, 0).await?.run;
@@ -1147,7 +1267,7 @@ async fn chat_operation(
             text,
             request_id,
         } => {
-            let (fork, run) = local.submit_chat_fork(&run, text, request_id).await?;
+            let (fork, run) = local.submit_chat_fork(&run, text, request_id, None).await?;
             return Ok(json!({"fork":fork,"run":run}));
         }
         ChatOps::Send {

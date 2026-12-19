@@ -145,6 +145,7 @@ fn default_brief(r: &Request) -> bool {
         | Request::RequirementUpdate { .. }
         | Request::TaskCreate { .. }
         | Request::TaskAction { .. }
+        | Request::TaskConfigure { .. }
         | Request::SpecCreate { .. }
         | Request::AddAgent { .. }
         | Request::SetAgentEnabled { .. } => true,

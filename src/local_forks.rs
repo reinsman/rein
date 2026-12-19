@@ -1,8 +1,5 @@
 use super::{LocalRuntime, RunContext, RunRecord};
-use crate::execution::{
-    LocalRun,
-    fork::{self, ForkPoint},
-};
+use crate::execution::LocalRun;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -66,6 +63,7 @@ impl LocalRuntime {
         source: &str,
         prompt: String,
         request_id: String,
+        session_config: Option<crate::acp::config::ConfigOverrides>,
     ) -> Result<(ChatFork, LocalRun)> {
         let _guard = self.operations.lock().await;
         self.validate_run_request(&prompt, &request_id)?;
@@ -87,6 +85,7 @@ impl LocalRuntime {
                 request_id,
                 RunContext {
                     memory_prompt,
+                    session_config,
                     ..Default::default()
                 },
             )
@@ -108,101 +107,50 @@ impl LocalRuntime {
         let run = &record.run;
         let source = &run.run_id;
         ensure!(
-            run.state == "completed" && !run.fork && run.native != Some(false),
-            "只能从主栏中已经完成的原生 Agent 回复分叉"
+            run.state == "completed" && !run.fork,
+            "只能从主栏中已经完成的Agent 回复分叉"
         );
         let id = Uuid::new_v4().to_string();
-        let native = run.native_session_id.as_ref().context("无法识别原生会话")?;
-        let mut config = self.agents.get(&record.agent_id)?;
-        ensure!(
-            !config.retired_remote && config.provider.name() == run.provider,
-            "原会话的 Agent 类型已更改"
-        );
+        let config = self.agents.get(&record.agent_id)?;
         ensure!(config.enabled, "Agent 已下线，请上线后再发送消息");
         self.ensure_idle(&record.agent_id).await?;
-        let (saved_hash, started): (String, i64) = sqlx::query_as(
-            "SELECT s.config_hash, CAST(strftime('%s',r.created_at) AS INTEGER)*1000 +
-                CAST(substr(strftime('%f',r.created_at),4,3) AS INTEGER)
-             FROM local_runs r JOIN local_sessions s ON s.id=r.session_id WHERE r.id=?",
-        )
-        .bind(source)
-        .fetch_one(&self.store.pool)
-        .await?;
-        let provider = config.provider;
-        let independent_key = format!("native:{}", provider.name());
-        let default_key = format!("{independent_key}:default");
-        let independent = if saved_hash == independent_key {
-            true
-        } else if saved_hash == default_key {
-            false
-        } else {
-            self.agents.independent_config(provider)?
-        };
-        let hash = if independent {
-            config.native_config = Some(
-                self.agents
-                    .prepare_type(provider, config.native_config.as_deref())?,
-            );
-            independent_key
-        } else {
-            config.native_config = None;
-            default_key
-        };
-        // The startup directory for looking up a legacy thread is never used as its fork's workspace.
-        config.directory = Some(
-            run.working_directory
-                .clone()
-                .unwrap_or_else(|| self.directory.clone()),
+        let workspace = run
+            .working_directory
+            .clone()
+            .unwrap_or_else(|| self.directory.clone());
+        let hash = format!("acp:{}", config.name);
+        ensure!(
+            record
+                .events
+                .iter()
+                .any(|event| event.event["type"] == "text"
+                    && event.event["complete"] == true
+                    && event.event["reasoning"] != true),
+            "原消息没有可以分叉的回复"
         );
-        if config.permissions.is_none() {
-            config.permissions = Some(self.agents.default_permissions(provider)?);
-        }
-        let answer = record
-            .events
-            .iter()
-            .rev()
-            .map(|event| &event.event)
-            .find(|event| {
-                event["type"] == "text"
-                    && event["complete"] == true
-                    && event["reasoning"] != true
-                    && event["text"].as_str().is_some_and(|text| !text.is_empty())
-            })
-            .context("原消息没有可以分叉的回复")?;
-        let point = ForkPoint {
-            native_session: native.clone(),
-            item: answer["item_id"]
-                .as_str()
-                .context("原消息缺少定位标识")?
-                .to_owned(),
-            answer: answer["text"].as_str().unwrap().to_owned(),
-            started: started.try_into()?,
-            finished: run.finished_at,
-            timestamp: record.created_at.clone(),
-            directory: run.working_directory.clone(),
-        };
-        let (forked, workspace) = fork::create(
-            config.native_options(&self.directory)?.resolve()?,
-            point,
-            self.directory.clone(),
-            id.clone(),
-        )
-        .await?;
         let mut transaction = self.store.pool.begin().await?;
         sqlx::query(
-            "INSERT INTO local_sessions (id,agent_id,config_hash,native_id,instructions)
+            "INSERT INTO local_sessions (id,agent_id,config_hash,acp_id,instructions)
              SELECT ?,?,?,?,instructions FROM local_sessions WHERE id=?",
         )
         .bind(&id)
         .bind(&record.agent_id)
         .bind(hash)
-        .bind(forked)
+        .bind(None::<String>)
         .bind(&run.session_id)
         .execute(&mut *transaction)
         .await?;
         sqlx::query("INSERT INTO local_chat_forks (id,source_session_id,source_run_id,working_directory) VALUES (?,?,?,?)")
             .bind(&id).bind(&run.session_id).bind(source).bind(workspace.to_str().context("工作目录必须为 UTF-8")?)
             .execute(&mut *transaction).await?;
+        let options: Vec<agent_client_protocol::v1::schema::SessionConfigOption> =
+            serde_json::from_value(run.effective_config.clone()).unwrap_or_default();
+        let inherited = crate::acp::config::ConfigOverrides::from_options(&options);
+        sqlx::query("INSERT INTO acp_session_config(session_id,desired) VALUES(?,?)")
+            .bind(&id)
+            .bind(serde_json::to_string(&inherited)?)
+            .execute(&mut *transaction)
+            .await?;
         transaction.commit().await?;
         Ok(id)
     }
@@ -246,21 +194,20 @@ impl LocalRuntime {
         let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM local_runs WHERE session_id=? AND json_extract(snapshot,'$.state') NOT IN ('completed','cancelled','failed'))")
             .bind(id).fetch_one(&mut *transaction).await?;
         ensure!(!active, "请先停止侧边对话中的执行，再删除");
+        let agent: Option<String> =
+            sqlx::query_scalar("SELECT agent_id FROM local_sessions WHERE id=?")
+                .bind(id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+        if let Some(agent) = agent {
+            self.acp_pool.close(&format!("{agent}:{id}")).await?;
+        }
         super::history::purge_session(&mut transaction, id).await?;
         sqlx::query("UPDATE local_chat_forks SET deleted=1 WHERE id=?")
             .bind(id)
             .execute(&mut *transaction)
             .await?;
         transaction.commit().await?;
-        self.remove_fork_file(id);
         Ok(())
-    }
-
-    pub(super) fn remove_fork_file(&self, id: &str) {
-        let native = self
-            .directory
-            .join("fork-sessions")
-            .join(format!("{id}.jsonl"));
-        let _ = std::fs::remove_file(native);
     }
 }

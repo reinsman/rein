@@ -1,14 +1,6 @@
-//! Native in-process execution protocol types (replaces legacy Hub protobuf definitions).
+//! Internal business execution events and control commands. ACP wire messages use the official SDK.
 
 use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[repr(i32)]
-pub enum BackendKind {
-    #[default]
-    Unspecified = 0,
-    Native = 1,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[repr(i32)]
@@ -125,6 +117,8 @@ pub struct CancelCommand {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstructionCommand {
     pub instruction: String,
+    #[serde(default)]
+    pub interrupt: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,30 +212,8 @@ pub struct UsageEvent {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NativeExecutionRef {
-    pub provider: String,
-    pub session_ref: String,
-    pub turn_id: String,
-}
-
-pub mod execution_ref {
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Backend {
-        Native(super::NativeExecutionRef),
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExecutionRef {
-    pub backend: Option<execution_ref::Backend>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResultEvent {
     pub state: i32,
-    pub execution: Option<ExecutionRef>,
     pub execution_stopped: bool,
     pub output: String,
 }
@@ -263,6 +235,12 @@ pub mod execution_event {
         Interaction(super::InteractionEvent),
         Error(super::ErrorEvent),
         Usage(super::UsageEvent),
+        Capabilities(serde_json::Value),
+        Configuration(serde_json::Value),
+        Baseline(serde_json::Value),
+        Recovery(String),
+        TurnStarted(serde_json::Value),
+        TurnFinished(serde_json::Value),
         Result(super::ResultEvent),
     }
 }

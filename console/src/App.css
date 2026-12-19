@@ -5322,3 +5322,15 @@ button.memory-card-title:hover {
   margin-inline-start: auto;
   color: var(--secondary);
 }
+
+.composer-config {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-block: 6px;
+}
+.composer-config .MuiFormControl-root { max-width: min(240px, 100%); }
+.composer-config .MuiSelect-select { padding-block: 5px; font-size: 12px; }
+.composer-config small { color: var(--text-secondary, #666); }
+.composer-config [role="alert"] { color: #b3261e; }

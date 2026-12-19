@@ -1,5 +1,6 @@
 //! Local HTTP client and shared resource operations.
 
+pub mod acp;
 mod agent_access;
 pub mod agents;
 mod audit;
@@ -43,6 +44,7 @@ pub enum TodoAction {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum Request {
     Platform {
         operation: platform::Operation,
@@ -111,6 +113,11 @@ pub enum Request {
         id: String,
         action: TodoAction,
     },
+    TaskConfigure {
+        id: String,
+        agent: Option<String>,
+        config: acp::config::ConfigOverrides,
+    },
     TaskStatus {
         requirement_id: Option<String>,
     },
@@ -174,6 +181,7 @@ pub enum Request {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum Response {
     Status {
         pid: u32,
@@ -230,7 +238,7 @@ fn runtime_path() -> Result<PathBuf> {
             PathBuf::from(path)
         } else {
             PathBuf::from(env::var_os("HOME").context("HOME is not set; set REIND_HOME")?)
-                .join(".reind")
+                .join(".reind-acp")
         },
     )
 }
@@ -247,8 +255,14 @@ pub fn send_request(request: &Request) -> Result<Response> {
 }
 
 pub fn validate_agent_environment() -> Result<Option<String>> {
-    let token = env::var_os(AGENT_TOKEN);
+    let file = env::var_os(acp::pool::TOKEN_FILE_ENV);
+    let token = if let Some(path) = &file {
+        fs::read_to_string(path).ok().map(std::ffi::OsString::from)
+    } else {
+        env::var_os(AGENT_TOKEN)
+    };
     if token.is_none()
+        && file.is_none()
         && env::var_os("REIN_AGENT_NAME").is_none()
         && env::var_os("REIN_AGENT_RUN").is_none()
     {
@@ -408,3 +422,5 @@ mod tests {
         );
     }
 }
+
+mod context;

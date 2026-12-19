@@ -1,7 +1,5 @@
-//! 原生 Agent 的执行事件和并发控制。
-pub(crate) mod fork;
-pub mod native;
-pub mod proto;
+//! Rein execution events and directory concurrency control.
+pub mod events;
 
 use std::{
     collections::HashMap,
@@ -10,24 +8,10 @@ use std::{
 };
 
 use anyhow::Result;
-use async_trait::async_trait;
-use proto::{self as pb, execution_event};
+use events::{self as pb, execution_event};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 use uuid::Uuid;
-
-#[async_trait]
-pub trait Backend: Send {
-    fn kind(&self) -> pb::BackendKind;
-    fn capabilities(&self) -> &[String];
-    async fn execute(
-        &mut self,
-        lease: &pb::RunLease,
-        events: mpsc::Sender<pb::ExecutionEvent>,
-    ) -> Result<()>;
-    async fn control(&mut self, command: &pb::ControlCommand) -> Result<pb::CommandAck>;
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunUsage {
@@ -49,9 +33,13 @@ pub struct LocalRun {
     pub provider: String,
     pub state: String,
     pub cancel_requested: bool,
-    pub native_session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub native: Option<bool>,
+    pub acp_session_id: Option<String>,
+    #[serde(default)]
+    pub requested_config: Value,
+    #[serde(default)]
+    pub effective_config: Value,
+    #[serde(default)]
+    pub workspace_baseline: Value,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fork: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,8 +69,10 @@ pub enum DirectoryLockMode {
     Exclusive,
 }
 
+type ActiveLocks = HashMap<String, (Vec<PathBuf>, DirectoryLockMode)>;
+
 #[derive(Clone, Default)]
-pub struct ExecutionManager(Arc<Mutex<HashMap<String, (Vec<PathBuf>, DirectoryLockMode)>>>);
+pub struct ExecutionManager(Arc<Mutex<ActiveLocks>>);
 pub struct ExecutionPermit {
     manager: ExecutionManager,
     id: String,
@@ -204,6 +194,16 @@ pub(crate) fn local_event(event: pb::ExecutionEvent) -> LocalEvent {
         execution_event::Payload::Usage(v) => {
             json!({"type":"usage","model":v.model,"input_tokens":v.input_tokens,"output_tokens":v.output_tokens,"cache_read_tokens":v.cache_read_tokens,"cache_write_tokens":v.cache_write_tokens})
         }
+        execution_event::Payload::Capabilities(v) => {
+            json!({"type":"capabilities","capabilities":v})
+        }
+        execution_event::Payload::Configuration(v) => json!({"type":"configuration","options":v}),
+        execution_event::Payload::Baseline(v) => {
+            json!({"type":"configuration_baseline","options":v})
+        }
+        execution_event::Payload::Recovery(v) => json!({"type":"session_recovery","method":v}),
+        execution_event::Payload::TurnStarted(v) => json!({"type":"turn_started","turn":v}),
+        execution_event::Payload::TurnFinished(v) => json!({"type":"turn_finished","turn":v}),
         execution_event::Payload::Result(v) => {
             json!({"type":"result","state":state_name(v.state),"output":v.output,"execution_stopped":v.execution_stopped})
         }

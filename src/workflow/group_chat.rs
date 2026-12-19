@@ -17,6 +17,7 @@ enum GroupPart {
 pub(crate) struct GroupPost {
     request_id: String,
     parts: Vec<GroupPart>,
+    config: Option<crate::acp::config::ConfigOverrides>,
 }
 
 fn now_ms() -> u64 {
@@ -120,8 +121,16 @@ impl Workflow {
             .map(|agent_id| GroupPart::Mention { agent_id })
             .collect();
         parts.push(GroupPart::Text { text });
-        self.post_as(id, GroupPost { request_id, parts }, sender)
-            .await
+        self.post_as(
+            id,
+            GroupPost {
+                request_id,
+                parts,
+                config: None,
+            },
+            sender,
+        )
+        .await
     }
     async fn post_as(&self, id: &str, body: GroupPost, sender: Option<&str>) -> Result<Value> {
         let (project, requirement) = self.requirement(id)?;
@@ -148,6 +157,15 @@ impl Workflow {
             }
         }
         bounded(&content, 32 * 1024)?;
+        ensure!(
+            body.config.is_none() || (sender.is_none() && recipients.len() == 1),
+            "group configuration requires one user-selected Agent"
+        );
+        let configuration = body
+            .config
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         let encoded = serde_json::to_string(&body.parts)?;
         let mut guard = self.state.lock().await;
         let mut tx = self.local.store.pool.begin().await?;
@@ -168,7 +186,7 @@ impl Workflow {
             return Ok(json!({"message_id":request}));
         }
         for agent in &recipients {
-            self.local.agents.get(agent)?.ensure_native()?;
+            self.local.agents.get(agent)?.validate()?;
         }
         let mut next = None;
         if sender.is_none()
@@ -256,8 +274,8 @@ impl Workflow {
                     instruction.trim()
                 }
             );
-            sqlx::query("INSERT INTO group_dispatches(request_id,message_id,agent_id,prompt) VALUES(?,?,?,?)")
-                .bind(Uuid::new_v4().to_string()).bind(&request).bind(agent).bind(prompt).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO group_dispatches(request_id,message_id,agent_id,prompt,config) VALUES(?,?,?,?,?)")
+                .bind(Uuid::new_v4().to_string()).bind(&request).bind(agent).bind(prompt).bind(&configuration).execute(&mut *tx).await?;
         }
         tx.commit().await?;
         if let Some(next) = next {
@@ -309,7 +327,7 @@ impl Workflow {
 
     async fn dispatch_group_chats(&self) -> Result<()> {
         let rows = sqlx::query(
-            "SELECT d.request_id,d.agent_id,d.prompt,m.id AS message_id,m.requirement_id,m.kind AS sender_kind,r.snapshot
+            "SELECT d.request_id,d.agent_id,d.prompt,d.config,m.id AS message_id,m.requirement_id,m.kind AS sender_kind,r.snapshot
              FROM group_dispatches d JOIN group_messages m ON m.id=d.message_id
              LEFT JOIN local_runs r ON r.request_id=d.request_id
              WHERE d.done=0 AND d.rowid IN (
@@ -391,6 +409,7 @@ impl Workflow {
                 self.local.start_with_context(agent.clone(), Some(session), prompt, request.clone(), RunContext {
                     directory, project: Some(project), group_requirement_id: Some(id.clone()),
                     agent_message: row.get::<String,_>("sender_kind")!="user", source_message_id: Some(message_id), role: crate::agent_access::RunRole::Group,
+                    config: row.get::<Option<String>,_>("config").map(|value| serde_json::from_str(&value)).transpose()?.unwrap_or_default(),
                     ..Default::default()
                 }).await
             }.await;
@@ -421,6 +440,7 @@ impl Workflow {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn finish_group_dispatch(
         &self,
         id: &str,

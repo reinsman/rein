@@ -52,7 +52,7 @@ pub(crate) async fn respond(
                     });
                     data["process_isolation"] = serde_json::json!("provider");
                     if let Some(agent) = agent {
-                        data["native_permissions"] = serde_json::json!(agent.native_permissions);
+                        data["permission_policy"] = serde_json::json!(agent.permission_policy);
                         data["permission_source"] = serde_json::json!(match agent.role {
                             agent_access::RunRole::System
                             | agent_access::RunRole::GroupCoordinator => "main_agent_assignment",
@@ -81,7 +81,7 @@ pub(crate) async fn respond(
                         let mut item = if agent.is_some() || view.brief || view.counting() {
                             agent_view(config)
                         } else {
-                            serde_json::json!(config)
+                            serde_json::json!(config.redacted())
                         };
                         item["busy"] = serde_json::json!(active);
                         item
@@ -95,7 +95,7 @@ pub(crate) async fn respond(
                 data: agent_view(local.agents.get(&name)?),
             },
             Request::InspectAgent { name } => Response::LocalAgent {
-                agent: local.agents.get(&name)?,
+                agent: local.agents.get(&name)?.redacted(),
             },
             Request::SearchAgentMemory { name, query } => Response::AgentMemoryMatches {
                 result: local
@@ -103,7 +103,7 @@ pub(crate) async fn respond(
                     .await?,
             },
             Request::AddAgent { config } => Response::LocalAgent {
-                agent: local.add_agent(config).await?,
+                agent: local.add_agent(config).await?.redacted(),
             },
             Request::SetAgentEnabled { name, enabled } => {
                 let config = local
@@ -114,7 +114,9 @@ pub(crate) async fn respond(
                         data: agent_view(config),
                     }
                 } else {
-                    Response::LocalAgent { agent: config }
+                    Response::LocalAgent {
+                        agent: config.redacted(),
+                    }
                 }
             }
             Request::RemoveAgent { name } => {
@@ -251,6 +253,7 @@ pub(crate) fn route(request: &Request) -> Result<Route> {
         TaskGet { id } => (GET, task(id)?),
         TaskExplain { id } => (GET, format!("{}/status", task(id)?)),
         TaskAction { id, .. } => (POST, format!("{}/action", task(id)?)),
+        TaskConfigure { id, .. } => (PUT, format!("{}/config", task(id)?)),
         WorkflowSettings => (GET, "/api/agents/roles".into()),
         SetWorkflowSettings { .. } => (POST, "/api/agents/roles".into()),
         Platform { operation } => match operation {
@@ -258,6 +261,11 @@ pub(crate) fn route(request: &Request) -> Result<Route> {
             Operation::Audit(AuditOps::Get { id }) => (GET, format!("/api/audit/{id}")),
 
             Operation::Agent(op) => match op {
+                AgentOps::Probe { name } => (POST, format!("{}/probe", agent(name)?)),
+                AgentOps::Capabilities { name } | AgentOps::Models { name } => {
+                    (GET, format!("{}/capabilities", agent(name)?))
+                }
+
                 AgentOps::Permission(PermissionOps::Get { name }) => {
                     (GET, format!("{}/permissions", agent(name)?))
                 }
@@ -305,7 +313,24 @@ pub(crate) fn route(request: &Request) -> Result<Route> {
                 }
                 ChatOps::Fork { run: id, .. } => (POST, format!("{}/fork", run(id)?)),
             },
+            Operation::Checkpoint(CheckpointOps::Save(_)) => {
+                (POST, "/api/context/checkpoints".into())
+            }
+            Operation::Checkpoint(CheckpointOps::List { .. }) => {
+                (GET, "/api/context/checkpoints".into())
+            }
+            Operation::Checkpoint(CheckpointOps::Get { id }) => {
+                (GET, format!("/api/context/checkpoints/{}", segment(id)?))
+            }
+            Operation::Session(SessionOps::Config(SessionConfigOps::Get { id })) => {
+                (GET, format!("/api/sessions/{}/config", segment(id)?))
+            }
+            Operation::Session(SessionOps::Config(
+                SessionConfigOps::Set { id, .. } | SessionConfigOps::Reset { id, .. },
+            )) => (PUT, format!("/api/sessions/{}/config", segment(id)?)),
             Operation::Run(op) => match op {
+                RunOps::Start { .. } => (POST, "/api/runs".into()),
+
                 RunOps::Wait { id, .. } => (GET, format!("{}/wait", run(id)?)),
                 RunOps::List { .. } => (GET, "/api/runs".into()),
                 RunOps::Get { id } => (GET, run(id)?),
@@ -376,6 +401,7 @@ fn request_action(request: &Request) -> &'static str {
             crate::TodoAction::Update { .. } => "todo.update",
         },
         TaskCreate { .. } => "todo.create",
+        TaskConfigure { .. } => "todo.configure",
         SetWorkflowSettings { .. } => "agent.role.set",
         SetAgentEnabled { enabled: true, .. } => "agent.up",
         SetAgentEnabled { enabled: false, .. } => "agent.down",

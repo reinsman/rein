@@ -1,4 +1,5 @@
 import type { Agent } from '../types'
+import type { ConfigOverrides, ConfigOption } from './acpConfig'
 import type { AgentConfig, AgentSkills, Project, Requirement } from '../localTypes'
 export type { Agent } from '../types'
 
@@ -50,6 +51,7 @@ export type AgentRun = {
   cancelRequested: boolean
   finishedAt?: number | null
   usage?: RunUsage
+  effectiveConfig?: ConfigOption[]
 }
 export type AgentEvent = {
   attempt: { runId: string; attemptId: string }
@@ -126,11 +128,12 @@ interface LocalRun {
   working_directory?: string
   native?: boolean
   fork?: boolean
-  native_session_id?: string | null
+  acp_session_id?: string | null
   cancel_requested: boolean
   last_sequence: number
   finished_at?: number | null
   error?: string
+  effective_config?: ConfigOption[]
   usage?: RunUsage
 }
 interface LocalRecord {
@@ -150,14 +153,15 @@ function toRun(run: LocalRun, agentId: string): AgentRun {
     sessionId: run.session_id,
     agentId,
     workingDirectory: run.working_directory,
-    canPreviewFiles: !!run.working_directory && (run.native ?? !!run.native_session_id),
+    canPreviewFiles: !!run.working_directory,
     canFork:
-      run.state === 'completed' && run.native !== false && !!run.native_session_id && !run.fork,
+      run.state === 'completed' && !!run.acp_session_id && !run.fork,
     fork: run.fork,
     state: stateName(run.state),
     cancelRequested: run.cancel_requested,
     finishedAt: run.finished_at,
     usage: run.usage,
+    effectiveConfig: run.effective_config,
   }
 }
 const encode = (value: unknown) =>
@@ -235,7 +239,7 @@ export function toAgent(a: AgentConfig): Agent {
     id: a.name,
     online: a.enabled,
     disabled: !a.enabled,
-    cli: a.provider === 'pi' ? 'Pi' : 'Codex',
+    cli: a.provider || a.command,
   }
 }
 export const localService = {
@@ -314,10 +318,10 @@ export const localService = {
   },
   chatForks: (session: string, signal?: AbortSignal) =>
     request<ChatFork[]>(`/api/sessions/${encodeURIComponent(session)}/forks`, { signal }),
-  async submitFork(agent: string, source: string, prompt: string, request_id: string) {
+  async submitFork(agent: string, source: string, prompt: string, request_id: string, session_config?: ConfigOverrides) {
     const { fork, run } = await request<{ fork: ChatFork; run: LocalRun }>(
       `/api/runs/${encodeURIComponent(source)}/fork`,
-      { method: 'POST', body: JSON.stringify({ prompt, request_id }) },
+      { method: 'POST', body: JSON.stringify({ prompt, request_id, session_config }) },
     )
     return { fork, run: toRun(run, agent) }
   },
@@ -330,10 +334,10 @@ export const localService = {
   },
   deleteFork: (id: string) =>
     request(`/api/chat-forks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  async create(agent_id: string, session_id: string, prompt: string, request_id: string) {
+  async create(agent_id: string, session_id: string, prompt: string, request_id: string, session_config?: ConfigOverrides, config?: ConfigOverrides) {
     const { run } = await request<{ run: LocalRun }>('/api/runs', {
       method: 'POST',
-      body: JSON.stringify({ agent_id, session_id, prompt, request_id }),
+      body: JSON.stringify({ agent_id, session_id, prompt, request_id, session_config, config }),
     })
     return { run: toRun(run, agent_id) }
   },
@@ -434,7 +438,11 @@ export async function waitUntil(
   }
 }
 export function instructionError(ack: NonNullable<RunRecord['command_acks']>[number]) {
-  if (ack.state === 'COMMAND_ACK_STATE_APPLIED') return
+  if (
+    ack.state === 'COMMAND_ACK_STATE_APPLIED' ||
+    ack.state === 'COMMAND_ACK_STATE_RECEIVED'
+  )
+    return
   return ack.state === 'COMMAND_ACK_STATE_REJECTED'
     ? `Agent 未接收指导：${ack.errorCode}`
     : '暂时无法确认 Agent 是否接收，请查看指导记录后再决定是否重试。'

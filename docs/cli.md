@@ -150,15 +150,24 @@ rein spec complete "$SPEC_ID"
 - 构建后，先用 `rein spec plan diff "$SPEC_ID" --json` 审阅草稿，确认后用 `rein spec plan apply "$SPEC_ID" --token "$TOKEN"` 提交 `changes.token`。可加 `--stop-running` 请求停止受影响的运行。草稿变更后必须重新预览。未应用的草稿不改变当前验收依据。
 - CLI 的 approve、build、complete、reopen 和 plan apply 仅限本机用户。Spec Agent 可更新当前文档。主 Agent 和群协调者可在授权范围内暂停、恢复、提交计划项和发起验收。
 
-## Agent 配置与记忆
+## Agent 配置、会话配置与记忆
 
 ```sh
-rein agent update NAME --model MODEL --effort high
+rein agent add NAME --command codex-acp --provider codex [--directory DIR]
+rein agent probe NAME
+rein agent capabilities NAME
+rein agent models NAME
+rein agent update NAME --model MODEL --thought-level high --mode MODE
 rein agent model list [NAME]
 rein agent model set NAME MODEL
 rein agent skill list NAME
-rein agent skill enable NAME SKILL
-rein agent skill disable NAME SKILL
+rein session config get SESSION_ID
+rein session config set SESSION_ID [--model MODEL] [--thought-level LEVEL] [--mode MODE] [--option KEY=VALUE]
+rein session config reset SESSION_ID
+rein todo configure TASK_ID --agent NAME [--model MODEL] [--thought-level LEVEL] [--mode MODE]
+rein context checkpoint save --completed TEXT [--remaining TEXT] [--decisions TEXT] [--validation TEXT] [--risks TEXT] [--next-action TEXT]
+rein context checkpoint get ID
+rein context checkpoint list [--session ID] [--task ID]
 rein memory status
 rein memory sync --agent NAME
 rein memory list --agent NAME
@@ -169,7 +178,7 @@ rein memory update --agent NAME --path preferences/review.md --revision "$REV" -
 rein memory delete --agent NAME --path preferences/review.md
 ```
 
-配置变更要求目标 Agent 空闲。`model list` 展示本机配置和提供方默认选择，填 `default` 清除覆盖。Skill 可用唯一名称或清单路径指定。Agent 只能操作本人已启用的记忆，路径相对其记忆目录。写入仅支持普通 Markdown 文件，`save` 防止覆盖已有内容，`update` 使用 `read` 返回的版本。删除仅限本机用户。
+配置变更要求目标 Agent 空闲（会话配置可在运行中提交，下一轮生效）。`probe` / `capabilities` / `models` 通过 ACP v1 实际协商并缓存于 SQLite。Rein 仅管理内置工作流技能（`rein-platform` / `rein-spec`），不支持启停第三方 Agent 技能。Agent 只能操作本人已启用的记忆，路径相对其记忆目录。写入仅支持普通 Markdown 文件，`save` 防止覆盖已有内容，`update` 使用 `read` 返回的版本。删除仅限本机用户。
 
 ## 会话、运行与诊断
 
@@ -242,9 +251,11 @@ rein chat forks SESSION --json
 
 主 Agent 可由本机用户通过 `agent role set --main-agent NAME` 配置，或使用 `--clear-main-agent` 清除。执行中的 Agent 不可变更主 Agent 归属。
 
-`run reply` 使用 `run get` 返回的 attempt 和 interaction ID，响应 JSON 遵循原生提供商协议，例如 Pi 确认使用 `{"confirmed":true}`，Codex 审批使用 `{"decision":"accept"}`。同一次回复重试复用 command ID 和响应内容。
+`run reply` 使用 `run get` 返回的 attempt 和 interaction ID，响应 JSON 使用 ACP Agent 返回的动态 `option_id`，例如 `{"option_id":"allow"}` 或 `{"option_id":"deny"}`。同一次回复重试复用 command ID 和响应内容。
 
-本机用户可运行 `rein agent skill install NAME` 安装或升级原生 Rein Skill。已修改或来源未知的文件默认保留；显式使用 `--force` 可在备份原文件后更新。
+`run instruct` 默认将指导排队到当前轮结束后执行；追加 `--interrupt` 会先取消当前轮，等待结束后再继续执行指导内容。
+
+Rein 仅管理内置工作流技能，运行 `rein agent skill install NAME` 可在不覆盖用户自定义编辑的前提下初始化/刷新内置 `rein-spec` / `rein-platform` 目录。
 
 
 ## Agent 异步协调与委派

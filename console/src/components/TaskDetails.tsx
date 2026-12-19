@@ -1,3 +1,6 @@
+import { ComposerConfig } from './ComposerConfig'
+import type { ConfigOverrides } from '../services/acpConfig'
+import { workflowService } from '../services/workflow'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Alert,
@@ -74,6 +77,27 @@ export function TaskDetails({
   const [draft, setDraft] = useState(() => taskDraft(task))
   const [baseline, setBaseline] = useState(() => JSON.stringify(taskDraft(task)))
   const [saving, setSaving] = useState(false)
+  const savedPreferredAgent = task?.queue?.preferred_agent ?? ''
+  const savedTaskConfig = task?.queue?.config
+  const taskConfigScope = `${task?.id ?? ''}:${savedPreferredAgent}:${JSON.stringify(savedTaskConfig ?? {})}`
+  const [taskConfigDraft, setTaskConfigDraft] = useState<{
+    scope: string
+    agent: string
+    config: ConfigOverrides
+  }>({
+    scope: taskConfigScope,
+    agent: savedPreferredAgent,
+    config: savedTaskConfig ?? {},
+  })
+  const preferredAgent =
+    taskConfigDraft.scope === taskConfigScope ? taskConfigDraft.agent : savedPreferredAgent
+  const taskConfig =
+    taskConfigDraft.scope === taskConfigScope ? taskConfigDraft.config : (savedTaskConfig ?? {})
+  const setPreferredAgent = (value: string) =>
+    setTaskConfigDraft({ scope: taskConfigScope, agent: value, config: {} })
+  const setTaskConfig = (value: ConfigOverrides) =>
+    setTaskConfigDraft({ scope: taskConfigScope, agent: preferredAgent, config: value })
+
   const [error, setError] = useState('')
   const [discard, setDiscard] = useState(false)
   const dirty = JSON.stringify(draft) !== baseline
@@ -388,6 +412,30 @@ export function TaskDetails({
               ))}
             </select>
           </div>
+          {task.queue && task.status === 'todo' && (
+            <section className="composer-config" aria-label="任务 ACP 配置">
+              <label>执行 Agent
+                <select aria-label="任务执行 Agent" value={preferredAgent} onChange={(event) => {
+                  setPreferredAgent(event.target.value)
+                  setTaskConfig({})
+                }}>
+                  <option value="">按角色自动分配</option>
+                  {(task.queue.role === 'coding' ? data.workflow?.settings.coding_agents : data.workflow?.settings.review_agents)?.map((name) => <option key={name} value={name}>{name}</option>)}
+                </select>
+              </label>
+              {preferredAgent && <ComposerConfig agent={preferredAgent} session="" active={false} draft={taskConfig} onDraft={setTaskConfig} />}
+              <Button size="small" disabled={saving} onClick={async () => {
+                setSaving(true)
+                try {
+                  await workflowService.configureTask(task.id, preferredAgent || null, taskConfig)
+                  await reinService.refreshWorkflow()
+                  notify('任务执行配置已保存')
+                } catch (failure) {
+                  setError(String(failure))
+                } finally { setSaving(false) }
+              }}>保存执行配置</Button>
+            </section>
+          )}
           {!!dependencies.length && (
             <div className="sdd-dependencies" aria-label="前置任务">
               <span>前置任务</span>
