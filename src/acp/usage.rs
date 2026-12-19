@@ -177,7 +177,7 @@ pub async fn record_context_usage(
     cost: Option<(f64, &str)>,
     active_turn_id: Option<&str>,
 ) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let prev = sqlx::query(
         "SELECT cost_amount, cost_currency FROM acp_session_context WHERE session_id=?",
     )

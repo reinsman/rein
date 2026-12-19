@@ -178,7 +178,7 @@ fn row_to_delivery(row: &sqlx::sqlite::SqliteRow) -> MessageDelivery {
 /// On daemon restart: mark in-flight deliveries as `uncertain` (never blindly resend)
 /// and pause auto-dispatch for affected sessions; keep `queued` messages and existing pauses intact.
 pub async fn recover_on_startup(pool: &SqlitePool) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let affected_sessions: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT session_id FROM acp_inbox_messages WHERE state='delivering'",
     )
@@ -255,7 +255,7 @@ pub async fn insert_message(
         !body.is_empty() && body.len() <= 48 * 1024,
         "message body must contain 1-48 KiB"
     );
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     if let Some(key) = input.idempotency_key.as_deref().filter(|k| !k.is_empty())
         && let Some(existing) = sqlx::query(
             "SELECT id,session_id,seq,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE session_id=? AND idempotency_key=?",
@@ -323,7 +323,7 @@ pub async fn edit_queued_message(
         !body.is_empty() && body.len() <= 48 * 1024,
         "message body must contain 1-48 KiB"
     );
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let current = sqlx::query(
         "SELECT state, delivery_mode, config_snapshot FROM acp_inbox_messages WHERE session_id=? AND id=?",
     )
@@ -366,7 +366,7 @@ pub async fn withdraw_queued_message(
     session_id: &str,
     msg_id: &str,
 ) -> Result<InboxMessage> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let updated = sqlx::query(
         "UPDATE acp_inbox_messages SET state='withdrawn', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE session_id=? AND id=? AND state='queued'",
     )
@@ -422,7 +422,7 @@ pub async fn resolve_uncertain_message(
     } else {
         "discarded"
     };
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let updated = sqlx::query(
         "UPDATE acp_inbox_messages SET state=?, error=NULL, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), delivered_at=CASE WHEN ?='delivered' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE delivered_at END WHERE session_id=? AND id=? AND state='uncertain'",
     )
@@ -517,7 +517,7 @@ pub async fn mark_message_accepted(
     protocol_message_id: &str,
     turn_id: Option<&str>,
 ) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
         "UPDATE acp_inbox_messages SET state='accepted', protocol_message_id=?, turn_id=COALESCE(?,turn_id), delivered_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
     )
@@ -544,7 +544,7 @@ pub async fn mark_message_delivered(
     protocol_message_id: Option<&str>,
     turn_id: Option<&str>,
 ) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
         "UPDATE acp_inbox_messages SET state='delivered', protocol_message_id=COALESCE(?,protocol_message_id), turn_id=COALESCE(?,turn_id), delivered_at=COALESCE(delivered_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
     )
@@ -572,7 +572,7 @@ pub async fn mark_message_failed(
     uncertain: bool,
 ) -> Result<()> {
     let state = if uncertain { "uncertain" } else { "failed" };
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
         "UPDATE acp_inbox_messages SET state=?, error=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
     )
@@ -611,7 +611,7 @@ pub async fn claim_next_queued(
     session_id: &str,
     attempt_filter: Option<&str>,
 ) -> Result<Option<InboxMessage>> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     if let Some(st) = sqlx::query(
         "SELECT foreground_state, replaying, auto_dispatch_paused FROM acp_session_state WHERE session_id=?",
     )
@@ -682,7 +682,7 @@ pub async fn evaluate_task_settlement(
     has_valid_receipt: bool,
     stopped_or_failed: bool,
 ) -> Result<TaskSettlementAction> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let queued_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM acp_inbox_messages WHERE session_id=? AND delivery_mode='queue' AND state='queued' AND (attempt_id=? OR attempt_id IS NULL)",
     )
@@ -776,6 +776,52 @@ pub async fn evaluate_task_settlement(
 mod tests {
     use super::*;
     use crate::store::LocalStore;
+
+    #[tokio::test]
+    async fn concurrent_inbox_writers_serialize_sequence_and_idempotency() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path().join("concurrent.sqlite"))
+            .await
+            .unwrap();
+        let mut writers = tokio::task::JoinSet::new();
+        for i in 0..48 {
+            let pool = store.pool.clone();
+            writers.spawn(async move {
+                let input = EnqueueInput {
+                    delivery_mode: DeliveryMode::Notify,
+                    body: format!("message {}", i % 12),
+                    idempotency_key: Some(format!("key-{}", i % 12)),
+                    config_snapshot: None,
+                    sender_kind: SenderKind::User,
+                    sender_id: "user".into(),
+                    task_id: None,
+                    attempt_id: None,
+                    reply_to_message_id: None,
+                };
+                insert_message(
+                    &pool,
+                    "concurrent",
+                    &input,
+                    &ConfigOverrides::default(),
+                    "unread",
+                    None,
+                    None,
+                )
+                .await
+            });
+        }
+        let mut created = 0;
+        while let Some(result) = writers.join_next().await {
+            created += usize::from(result.unwrap().unwrap().1);
+        }
+        assert_eq!(created, 12);
+        let messages = list_messages(&store.pool, "concurrent").await.unwrap();
+        assert_eq!(messages.len(), 12);
+        assert_eq!(
+            messages.iter().map(|message| message.seq).collect::<Vec<_>>(),
+            (1..=12).collect::<Vec<_>>()
+        );
+    }
 
     #[tokio::test]
     async fn inbox_queue_edit_withdraw_dedup_restart_recovery_and_task_settlement_matrix() {
