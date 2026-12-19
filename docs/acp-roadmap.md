@@ -682,3 +682,6 @@ cargo +1.89.0 test --locked --test cli workflow_roles_sequence_handoffs_and_resp
 - 同提交：历史 Run 未持久化 Spec Revision，应用新计划后手动保存旧 Run 的 Checkpoint 会误标为新版本。保存 Run 的执行版本，Queue 同任务接力携带版本，历史缺字段保持未知，并在计划修订集成测试中核对旧版本 Checkpoint；1/1 通过。
 - `48f4023`：技术文档同步 architecture、agents、cli、development、cli-testing、acp-test-migration；CI 加入独立 ACP 实验测试。`3fab2b7`：真实验收日志进一步脱敏本机路径。
 - 下一步：以最终候选提交的独立 checkout 执行全量回归，复跑真实 8.7-C 及 A/B（Gemini 仍缺认证）。重复执行用例不计入独立测试数。
+
+- `fa93d55` 独立 checkout 首轮并发验证：lib 23/23，ACP Client 7/7，CLI 71/72。失败为旧的生命周期场景在断言 anomalous 后试图马上启动另一同目录 Session，新的后台目录锁正确将其阻塞。旧场景的启动前置条件已补强为断言 queued，显式 Stop 异常后台后继续原自主轮次与业务收据断言；专项复测 1/1 通过。
+- Console 独立审查：实际界面此前没有分别呈现前台与后台状态，无法在无前台 Run 时显式停止后台，未展示 Notify，Steer 未决显示缺口。新增前后台及协议状态、后台停止、通知读取、未决 Steer 和暂停恢复入口；额度面板 Agent 切换使用独立组件实例，版本检查避免迟到查询覆盖新结果，Inbox 查询失败提示可见。Playwright `tests/inbox-v2.spec.ts tests/quota-usage.spec.ts` 3/3 通过（含 390px）。最终代码变更后再从新候选提交独立全量复验。
