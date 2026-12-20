@@ -4378,6 +4378,82 @@ fn delegation_blockers_and_cancellation_are_persistent() {
 }
 
 #[test]
+fn agent_add_accepts_repeatable_environment_assignments() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let response = h.ok(&[
+        "agent",
+        "add",
+        "with-env",
+        "--command",
+        env!("CARGO_BIN_EXE_fake-acp-agent"),
+        "--env",
+        "REIN_FAKE_SENTINEL=old-value",
+        "--env",
+        "CODEX_PATH=/path with spaces/codex",
+        "--env=EMPTY_VALUE=",
+        "--env",
+        "REIN_FAKE_SENTINEL=fixture=value with spaces",
+        "--env-passthrough",
+        "REIN_FAKE_TRACE",
+        "--json",
+        "--full",
+    ]);
+    let registered: Value = serde_json::from_str(&response).unwrap();
+    let redacted = json!({
+        "REIN_FAKE_SENTINEL": "[redacted]",
+        "CODEX_PATH": "[redacted]",
+        "EMPTY_VALUE": "[redacted]"
+    });
+    assert_eq!(registered["env"], redacted);
+    assert_eq!(registered["enabled"], false);
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(h.0.path().join("agents/with-env.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        saved["env"],
+        json!({
+            "REIN_FAKE_SENTINEL": "fixture=value with spaces",
+            "CODEX_PATH": "/path with spaces/codex",
+            "EMPTY_VALUE": ""
+        })
+    );
+    assert_eq!(saved["env_passthrough"], json!(["REIN_FAKE_TRACE"]));
+    let inspected: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "with-env"])).unwrap();
+    assert_eq!(inspected["env"], redacted);
+
+    for (assignment, error) in [
+        ("missing-equals", "--env must be KEY=VALUE"),
+        ("=value", "invalid environment variable name"),
+        ("BAD-KEY=value", "invalid environment variable name"),
+        ("REIND_HOME=value", "cannot be configured"),
+    ] {
+        let output = h.run(&[
+            "agent",
+            "add",
+            "invalid-env",
+            "--command",
+            "fake-acp-agent",
+            "--env",
+            assignment,
+        ]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(error));
+        assert!(!h.0.path().join("agents/invalid-env.json").exists());
+    }
+
+    h.ok(&["agent", "up", "with-env"]);
+    let run = h.start("with-env", "env", None);
+    let record = h.wait(&run, &["completed", "failed"]);
+    assert_eq!(record["run"]["state"], "completed", "{record}");
+    assert!(record["events"].as_array().unwrap().iter().any(|event| {
+        event["event"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("fixture=value with spaces"))
+    }));
+}
+
+#[test]
 fn acp_agent_registration_runs_streams_and_persists_configuration() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);

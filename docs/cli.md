@@ -153,7 +153,7 @@ rein spec complete "$SPEC_ID"
 ## Agent 配置、会话配置与记忆
 
 ```sh
-rein agent add NAME --command codex-acp --provider codex [--directory DIR]
+rein agent add NAME --command codex-acp --provider codex [--directory DIR] [--env KEY=VALUE] [--env-passthrough KEY]
 rein agent probe NAME
 rein agent capabilities NAME
 rein agent models NAME
@@ -183,6 +183,29 @@ rein memory delete --agent NAME --path preferences/review.md
 ```
 
 配置变更要求目标 Agent 空闲（会话配置可在运行中提交，下一轮生效）。`probe` / `capabilities` / `models` 通过 ACP v2/v1 实际协商并缓存于 SQLite。Rein 仅管理内置工作流技能（`rein-platform` / `rein-spec`），不支持启停第三方 Agent 技能。Agent 只能操作本人已启用的记忆，路径相对其记忆目录。写入仅支持普通 Markdown 文件，`save` 防止覆盖已有内容，`update` 使用 `read` 返回的版本。删除仅限本机用户。
+
+### 注册时指定环境变量
+
+`rein agent add` 支持重复传入 `--env KEY=VALUE`，将变量保存到 Agent 配置的 `env` 字段，启动 ACP 子进程时生效，与 Console 配置环境变量共用同一机制。值可以包含空格、等号或为空字符串；同名键以最后一次指定为准。`--env-passthrough KEY` 则从 reind 的进程环境读取白名单变量。配置遵循现有环境变量名称与 Rein 保留变量校验规则，CLI 和 API 返回的 `env` 值会脱敏。
+
+```sh
+rein agent add codex \
+  --command npx \
+  --arg=-y \
+  --arg=@agentclientprotocol/codex-acp@2.16.1 \
+  --env CODEX_PATH="$HOME/.local/bin/codex"
+
+rein agent add pi \
+  --command npx \
+  --arg=-y \
+  --arg=pi-acp@0.0.36 \
+  --env PI_ACP_PI_COMMAND="$(which pi)"
+
+rein agent up codex
+rein agent up pi
+```
+
+`--env` 的值以明文保存到本机 Agent JSON 配置。认证凭证可使用 `--env-passthrough` 或 Agent 配置中的 `secret_refs`，详见 [Agent 配置](agents.md)。
 
 ## 会话、运行与诊断
 

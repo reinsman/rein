@@ -369,6 +369,9 @@ struct AddAgent {
     thought_level: Option<String>,
     #[arg(long)]
     mode: Option<String>,
+    /// Set an environment variable for the Agent process (repeatable)
+    #[arg(long, value_name = "KEY=VALUE")]
+    env: Vec<String>,
     #[arg(long = "env-passthrough")]
     env_passthrough: Vec<String>,
 }
@@ -858,6 +861,15 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
             },
             AgentCommand::Rm { name } => Request::RemoveAgent { name },
             AgentCommand::Add(options) => {
+                let env = options
+                    .env
+                    .into_iter()
+                    .map(|item| {
+                        let (key, value) =
+                            item.split_once('=').context("--env must be KEY=VALUE")?;
+                        Ok((key.to_owned(), value.to_owned()))
+                    })
+                    .collect::<Result<_>>()?;
                 let command = if options.command.components().count() > 1 {
                     std::fs::canonicalize(options.command)?
                 } else {
@@ -875,7 +887,7 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                             .map(std::fs::canonicalize)
                             .transpose()
                             .context("resolve directory")?,
-                        env: Default::default(),
+                        env,
                         env_passthrough: options.env_passthrough,
                         secret_refs: Default::default(),
                         model: options.model,
