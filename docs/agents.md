@@ -2,20 +2,118 @@
 
 Rein 使用通用 ACP Agent 注册模型，不限定 Codex / Pi 固定类型。`provider` 仅为可选展示标签与启动模板；运行能力（模型、思考强度、运行模式、恢复能力等）通过官方 SDK 优先协商 ACP v2，并按连接结果支持 v1。
 
+## 推荐接入方式
+
+已安装 Codex 或 Pi 的用户可以通过 `npx` 启动对应的 ACP 适配器。首次启动时 npm 可下载适配器及其依赖，后续启动可以利用 npm 缓存。Rein 不需要全局安装适配器。确认 `node`、`npx` 和已有 Agent 程序可用后，注册如下。
+
+### Codex
+
 ```sh
-rein agent add coder --command codex-acp --provider codex --directory /absolute/path/to/project
-rein agent add reviewer --command claude-agent-acp --provider claude --directory /absolute/path/to/project
-rein agent probe coder
-rein agent capabilities coder
-rein agent models coder
-rein agent up coder
+rein agent add codex \
+  --provider codex \
+  --command npx \
+  --arg=-y \
+  --arg=@agentclientprotocol/codex-acp \
+  --env CODEX_PATH="$(command -v codex)"
+```
+
+`CODEX_PATH` 是 Codex ACP 适配器的环境变量，用来指定已有的 Codex 可执行文件。省略时，适配器会使用 npm 包提供的兼容 Codex 依赖。详见 [Codex ACP](https://github.com/agentclientprotocol/codex-acp)。
+
+### Pi
+
+```sh
+rein agent add pi \
+  --provider pi \
+  --command npx \
+  --arg=-y \
+  --arg=pi-acp \
+  --env PI_ACP_PI_COMMAND="$(command -v pi)"
+```
+
+`PI_ACP_PI_COMMAND` 指定本机 Pi 的可执行路径。Phase 8 验收使用的 `pi-acp 0.0.36` 也可以从 `PATH` 查找 Pi，因此 daemon 的 `PATH` 已包含目标 Pi 时可以省略该参数。详见 [Pi ACP](https://www.npmjs.com/package/pi-acp)。
+
+以上命令按 npm 解析的版本启动适配器。需要固定版本时，可将包参数改为 `@agentclientprotocol/codex-acp@2.16.1` 或 `pi-acp@0.0.36`（Phase 8 真实验收使用的版本）。ACP 协议版本由 Rein 自动协商。
+
+如果 Node.js 通过 nvm 管理，daemon 启动时继承的 `PATH` 可能与当前终端不同，也可以在注册命令中追加 `--env PATH="$(dirname "$(command -v node)"):$PATH"`，确保适配器使用当前选定的 Node.js 版本。Pi 的 Node.js 版本需要满足所安装 Pi 及适配器的要求。
+
+### CLI 参数与生命周期
+
+`--command` 指定一个可执行程序，`--arg` 逐项传递启动参数（可重复），`--env KEY=VALUE` 为 Agent 子进程设置环境变量（可重复）。`--provider` 可省略或使用自定义类型标签。
+
+```sh
+rein agent probe codex
+rein agent capabilities codex
+rein agent models codex
+rein agent up codex
+rein agent probe pi
+rein agent up pi
 rein agent ls
-rein agent inspect coder
-rein agent down coder
-rein agent rm coder
+rein agent inspect codex
+rein agent down codex
+rein agent rm codex
 ```
 
 `add` 只保存配置，初始下线；执行 `rein agent up <名称>` 上线后才接受新消息。`down` 停止接受新消息，保留配置和历史。下线和删除会拒绝正在执行的 Agent。`rm` 只删除配置，保留历史；同名重新添加会再次关联这些历史。
+
+## 环境变量与代理
+
+需要代理时，在注册命令中追加以下参数，端口按实际代理设置填写。
+
+```sh
+rein agent add codex \
+  --provider codex \
+  --command npx \
+  --arg=-y \
+  --arg=@agentclientprotocol/codex-acp \
+  --env CODEX_PATH="$(command -v codex)" \
+  --env HTTP_PROXY=http://127.0.0.1:7890 \
+  --env HTTPS_PROXY=http://127.0.0.1:7890 \
+  --env NO_PROXY=localhost,127.0.0.1
+```
+
+`NO_PROXY` 用于让支持这些环境变量的客户端绕过代理访问本机 Rein API。代理变量同样适用于 Pi，是否使用代理取决于适配器、npm、Agent 和模型客户端各自的实现。
+
+也可以用 `--env-passthrough HTTP_PROXY --env-passthrough HTTPS_PROXY --env-passthrough NO_PROXY` 从 daemon 的环境继承变量。认证密钥宜使用已有的环境变量白名单或 `secret_refs`，避免直接写入注册命令。
+
+## 自定义启动脚本
+
+如需在启动 ACP 适配器前初始化环境，可以使用一个独立的 shell 脚本，例如 `~/start-codex-acp.sh`。
+
+```bash
+#!/bin/bash
+set -e
+source "$HOME/setup-codex.sh" >&2
+exec npx -y @agentclientprotocol/codex-acp "$@"
+```
+
+```sh
+rein agent add codex \
+  --provider codex \
+  --command /bin/bash \
+  --arg="$HOME/start-codex-acp.sh" \
+  --env CODEX_PATH="$(command -v codex)"
+```
+
+如果仅需要在启动 Codex 本体前执行初始化，则创建 `~/start-codex.sh`。
+
+```bash
+#!/bin/bash
+set -e
+source "$HOME/setup-codex.sh" >&2
+exec "$HOME/.local/bin/codex" "$@"
+```
+
+```sh
+chmod +x "$HOME/start-codex.sh"
+rein agent add codex \
+  --provider codex \
+  --command npx \
+  --arg=-y \
+  --arg=@agentclientprotocol/codex-acp \
+  --env CODEX_PATH="$HOME/start-codex.sh"
+```
+
+Pi 同样可以用 `--command /bin/bash` 启动 ACP 包装脚本，或通过 `--env PI_ACP_PI_COMMAND=/absolute/path/to/start-pi.sh` 指定 Pi 本体的可执行包装脚本。脚本应使用 `exec` 启动目标程序、原样传递 `"$@"`，初始化日志输出到 `stderr`，以免干扰通过 `stdout` 传输的协议数据。
 
 ## 配置文件
 
