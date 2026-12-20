@@ -431,6 +431,21 @@ async fn main() -> Result<()> {
                             ))),
                         ))?;
                     }
+                    if prompt == "execution-terminal" {
+                        // pi-acp reports Agent-owned shell tools through terminal metadata.
+                        for update in [
+                            serde_json::json!({"sessionUpdate":"tool_call","toolCallId":"terminal-tool","title":"bash","kind":"execute","status":"pending","content":[{"type":"terminal","terminalId":"terminal-tool"}],"_meta":{"terminal_info":{"terminal_id":"terminal-tool","cwd":"/fixture"}}}),
+                            serde_json::json!({"sessionUpdate":"tool_call_update","toolCallId":"terminal-tool","title":"printf fixture","status":"in_progress"}),
+                            serde_json::json!({"sessionUpdate":"tool_call_update","toolCallId":"terminal-tool","status":"in_progress","_meta":{"terminal_output":{"terminal_id":"terminal-tool","data":"first line\n"}}}),
+                            serde_json::json!({"sessionUpdate":"tool_call_update","toolCallId":"terminal-tool","status":"in_progress","_meta":{"terminal_output":{"terminal_id":"terminal-tool","data":"second line\n"}}}),
+                            serde_json::json!({"sessionUpdate":"tool_call_update","toolCallId":"terminal-tool","status":"completed","_meta":{"terminal_exit":{"terminal_id":"terminal-tool","exit_code":0,"signal":null}}}),
+                        ] {
+                            connection.send_notification(SessionNotification::new(
+                                request.session_id.clone(),
+                                serde_json::from_value::<SessionUpdate>(update).unwrap(),
+                            ))?;
+                        }
+                    }
                     if prompt == "execution" || prompt == "execution-banner" || prompt == "execution-pause" || prompt == "arguments-large" {
                         connection.send_notification(SessionNotification::new(
                             request.session_id.clone(),

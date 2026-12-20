@@ -193,6 +193,7 @@ Console 通过全局 SSE 接收侧栏资源摘要。打开 Spec 或需求群聊�
 - 仅显式 `Permissions::ReadOnly` 使用共享目录锁，其余执行角色使用独占锁。Review 允许按 Agent 策略进行验证、生成报告，Coding 负责修复；服务端按任务范围、角色和有效令牌校验业务提交。
 - SQLite 使用 WAL（`synchronous=NORMAL`、4 连接池）。流式 Text/Reasoning 增量在 120ms（上限 32 KiB）窗口内合并落库。任务通过 `rein todo result submit` / `rein todo review submit` 持久化收据；协议结束和消息确认不单独决定业务结算。
 - 流式文本保留 ACP 提供的消息 ID（包括 v2 到统一事件的转换）。没有消息 ID 的 v1 流按连续文本、思考和工具操作的边界分段。Console 将结束前的最终回复与执行过程分别展示，并可从旧记录的流式增量恢复被合并的回复。
+- 工具调用保留 ACP 的参数、内容及结果。对于 Pi 等通过已识别终端扩展发送的 Agent 自管终端，Runtime 根据工具调用及终端 ID 归并命令标题、输出增量和退出码；展示字段独立于业务权限校验。历史事件缺少参数或结果时，Console 显示未上报状态。
 
 ## 消息与用量
 

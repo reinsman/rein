@@ -305,8 +305,38 @@ struct EventStream {
     anonymous_text: Option<(bool, String)>,
     tool_names: HashMap<String, String>,
     tool_inputs: HashMap<String, Value>,
+    terminal_tools: HashMap<String, TerminalTool>,
     turn_id: String,
     current_state: event::RunState,
+}
+
+struct TerminalTool {
+    id: String,
+    cwd: Option<String>,
+    command: Option<String>,
+    output: String,
+    exit: Option<Value>,
+}
+
+fn tool_display_values<'a>(
+    value: &'a Value,
+    terminal: Option<&'a (Value, Value)>,
+) -> (&'a Value, &'a Value) {
+    let input = value.get("rawInput").filter(|value| !value.is_null());
+    let output = value.get("rawOutput").filter(|value| !value.is_null());
+    if let Some((terminal_input, terminal_output)) = terminal {
+        (
+            input.unwrap_or(terminal_input),
+            output.unwrap_or(terminal_output),
+        )
+    } else {
+        (
+            input.unwrap_or(&Value::Null),
+            output
+                .or_else(|| value.get("content"))
+                .unwrap_or(&Value::Null),
+        )
+    }
 }
 
 impl EventStream {
@@ -382,6 +412,66 @@ impl EventStream {
         Ok(())
     }
 
+    // Some ACP adapters (including pi-acp) expose Agent-owned terminal output
+    // through these recognized metadata updates instead of rawInput/rawOutput.
+    fn terminal_tool_details(&mut self, call_id: &str, value: &Value) -> Option<(Value, Value)> {
+        let meta = &value["_meta"];
+        if let Some(info) = meta.get("terminal_info")
+            && let Some(id) = info["terminal_id"].as_str()
+            && (id == call_id
+                || value["content"].as_array().is_some_and(|content| {
+                    content.iter().any(|item| {
+                        item["type"] == "terminal" && item["terminalId"] == id
+                    })
+                }))
+        {
+            self.terminal_tools
+                .entry(call_id.to_owned())
+                .or_insert_with(|| TerminalTool {
+                    id: id.to_owned(),
+                    cwd: info["cwd"].as_str().map(str::to_owned),
+                    command: None,
+                    output: String::new(),
+                    exit: None,
+                });
+        }
+        let terminal = self.terminal_tools.get_mut(call_id)?;
+        if let Some(title) = value["title"]
+            .as_str()
+            .filter(|title| !title.is_empty() && *title != "bash")
+        {
+            terminal.command = Some(title.to_owned());
+        }
+        let mut output_changed = false;
+        if let Some(output) = meta.get("terminal_output")
+            && output["terminal_id"] == terminal.id
+            && let Some(data) = output["data"].as_str()
+        {
+            terminal.output.push_str(data);
+            output_changed = true;
+        }
+        if let Some(exit) = meta.get("terminal_exit")
+            && exit["terminal_id"] == terminal.id
+        {
+            terminal.exit = Some(json!({
+                "exit_code": exit["exit_code"],
+                "signal": exit["signal"]
+            }));
+            output_changed = true;
+        }
+        let input = json!({"command": terminal.command, "cwd": terminal.cwd});
+        let output = if output_changed {
+            json!({
+                "terminal_output": terminal.output,
+                "exit_code": terminal.exit.as_ref().and_then(|exit| exit.get("exit_code")),
+                "signal": terminal.exit.as_ref().and_then(|exit| exit.get("signal"))
+            })
+        } else {
+            Value::Null
+        };
+        Some((input, output))
+    }
+
     async fn notification(&mut self, update: SessionUpdate) -> Result<()> {
         // Typed ACP update is the execution source; persist only the domain
         // fields used by chat and workflow.
@@ -405,13 +495,13 @@ impl EventStream {
                 }
                 let mut value = serde_json::to_value(&call)?;
                 redact_details(&mut value);
+                let terminal = self.terminal_tool_details(&id, &value);
+                let (input, output) = tool_display_values(&value, terminal.as_ref());
                 self.send(Payload::Tool(event::ToolEvent {
                     call_id: id,
                     name: call.title,
-                    input_json: serde_json::to_vec(value.get("rawInput").unwrap_or(&Value::Null))?,
-                    output_json: serde_json::to_vec(
-                        value.get("rawOutput").unwrap_or(&Value::Null),
-                    )?,
+                    input_json: serde_json::to_vec(input)?,
+                    output_json: serde_json::to_vec(output)?,
                     complete: matches!(
                         call.status,
                         ToolCallStatus::Completed | ToolCallStatus::Failed
@@ -428,22 +518,19 @@ impl EventStream {
                 }
                 let mut value = serde_json::to_value(&call)?;
                 redact_details(&mut value);
-                let name = value
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .or_else(|| self.tool_names.get(&id).cloned())
-                    .unwrap_or_default();
+                let terminal = self.terminal_tool_details(&id, &value);
+                if terminal.is_none()
+                    && let Some(title) = value["title"].as_str()
+                {
+                    self.tool_names.insert(id.clone(), title.to_owned());
+                }
+                let name = self.tool_names.get(&id).cloned().unwrap_or_default();
+                let (input, output) = tool_display_values(&value, terminal.as_ref());
                 self.send(Payload::Tool(event::ToolEvent {
                     call_id: id,
                     name,
-                    input_json: serde_json::to_vec(value.get("rawInput").unwrap_or(&Value::Null))?,
-                    output_json: serde_json::to_vec(
-                        value
-                            .get("rawOutput")
-                            .or_else(|| value.get("content"))
-                            .unwrap_or(&Value::Null),
-                    )?,
+                    input_json: serde_json::to_vec(input)?,
+                    output_json: serde_json::to_vec(output)?,
                     complete: matches!(
                         call.fields.status,
                         Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
@@ -497,6 +584,7 @@ impl AcpRuntime {
             anonymous_text: None,
             tool_names: Default::default(),
             tool_inputs: Default::default(),
+            terminal_tools: Default::default(),
             turn_id: String::new(),
             current_state: event::RunState::Unspecified,
         };

@@ -882,7 +882,9 @@ test('legacy anonymous ACP chunks recover a reply after startup and tools', asyn
   const events = [
     text('answer', 'Legacy startup announcement'),
     text('thought', 'First thought'),
-    { type: 'tool', call_id: 'legacy-tool', name: 'bash', input: {}, output: {}, complete: true },
+    { type: 'tool', call_id: 'legacy-tool', name: 'bash', input: null, output: null, complete: false },
+    { type: 'tool', call_id: 'legacy-tool', name: 'printf legacy', input: null, output: null, complete: false },
+    { type: 'tool', call_id: 'legacy-tool', name: 'bash', input: null, output: null, complete: true },
     text('thought', 'Second thought'),
     text('answer', 'Hello from '),
     text('answer', 'Peter.'),
@@ -906,6 +908,42 @@ test('legacy anonymous ACP chunks recover a reply after startup and tools', asyn
   await expect(progress.getByText('Legacy startup announcement', { exact: true })).toBeVisible()
   await expect(progress.locator('.hub-reasoning')).toHaveCount(2)
   await expect(progress.getByText('Hello from Peter.', { exact: true })).toHaveCount(0)
+  await progress.locator('.hub-tool > summary').click()
+  await expect(progress.locator('.hub-tool .hub-activity-content')).toContainText('printf legacy')
+  await expect(progress.locator('.hub-tool .hub-activity-content')).toContainText('Agent 未上报结果')
+})
+
+test('Pi terminal metadata preserves command, streaming output and exit status across reload', async ({ page, request }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: '与pi对话', exact: true }).click()
+  await page.getByRole('button', { name: '新对话', exact: true }).click()
+  await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('execution-terminal')
+  const response = page.waitForResponse((entry) => entry.url().endsWith('/api/runs') && entry.request().method() === 'POST')
+  await page.getByRole('button', { name: '发送消息按钮' }).click()
+  const { run } = await (await response).json()
+  const message = page.locator('.agent-message').last()
+  await expect(message.locator('.hub-final-answer')).toBeVisible()
+  const record = await (await request.get(`/api/runs/${run.run_id}`)).json()
+  const completed = record.events.filter((row: { event: { type: string; complete: boolean } }) => row.event.type === 'tool' && row.event.complete).at(-1).event
+  expect(completed.input).toEqual({ command: 'printf fixture', cwd: '/fixture' })
+  expect(completed.output).toEqual({ terminal_output: 'first line\nsecond line\n', exit_code: 0, signal: null })
+  const openAndCheck = async () => {
+    await page.locator('.agent-message').last().locator('.hub-progress > summary').click()
+    const tool = page.locator('.agent-message').last().locator('.hub-tool')
+    await expect(tool.locator('summary')).toContainText('已运行 bash')
+    await expect(tool.locator('summary')).toContainText('printf fixture')
+    await tool.locator('summary').click()
+    const details = tool.locator('.hub-activity-content')
+    await expect(details).toContainText('printf fixture')
+    await expect(details).toContainText('first line')
+    await expect(details).toContainText('second line')
+    await expect(details).toContainText('退出码：0')
+  }
+  await openAndCheck()
+  await page.reload()
+  await page.getByRole('button', { name: '与pi对话', exact: true }).click()
+  await expect(page.locator('.agent-message').last().locator('.hub-final-answer')).toBeVisible()
+  await openAndCheck()
 })
 
 test('intermediate replies stay inside the process and old records do not invent timing', async ({

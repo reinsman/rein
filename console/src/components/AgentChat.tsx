@@ -1597,7 +1597,7 @@ export function RunMessages({
   const items = new Map<
     string,
     | { kind: 'text'; text: string; reasoning: boolean; itemId: string }
-    | { kind: 'tool'; tool: NonNullable<AgentEvent['tool']> }
+    | { kind: 'tool'; tool: NonNullable<AgentEvent['tool']>; legacyCommand?: string }
   >()
   const errors: string[] = []
   let interaction: Interaction | undefined
@@ -1654,12 +1654,19 @@ export function RunMessages({
       const key = `tool:${event.tool.callId}`
       const previous = items.get(key)
       const tool = previous?.kind === 'tool' ? previous.tool : undefined
+      let legacyCommand = previous?.kind === 'tool' ? previous.legacyCommand : undefined
+      const inputJson = event.tool.inputJson || tool?.inputJson || ''
+      if (!inputJson && (tool?.name === 'bash' || legacyCommand) && event.tool.name && event.tool.name !== 'bash') {
+        legacyCommand = event.tool.name
+      }
       items.set(key, {
         kind: 'tool',
+        legacyCommand,
         tool: {
           ...tool,
           ...event.tool,
-          inputJson: event.tool.inputJson || tool?.inputJson || '',
+          name: legacyCommand && !inputJson ? 'bash' : event.tool.name || tool?.name || '',
+          inputJson,
           outputJson: event.tool.outputJson || tool?.outputJson || '',
         },
       })
@@ -1701,8 +1708,13 @@ export function RunMessages({
   const renderedItems = Array.from(items, ([id, item]) => {
     if (item.kind === 'tool') {
       const tool = item.tool
-      const parameters = decodeJson(tool.inputJson)
-      const preview = Object.values(parameters).find((value) => typeof value === 'string')
+      const parameters = tool.inputJson ? decodeJson(tool.inputJson) : item.legacyCommand ? { command: item.legacyCommand } : null
+      const preview = parameters && Object.values(parameters).find((value) => typeof value === 'string')
+      const output = tool.outputJson ? decodeJson<Record<string, unknown>>(tool.outputJson) : null
+      const terminalOutput = output && typeof output.terminal_output === 'string' ? output.terminal_output : undefined
+      const outputText = terminalOutput === undefined
+        ? output === null ? 'Agent 未上报结果' : JSON.stringify(output, null, 2)
+        : `${terminalOutput}${output?.exit_code == null ? '' : `\n退出码：${output.exit_code}`}${output?.signal == null ? '' : `\n信号：${output.signal}`}`
       return (
         <details className={`hub-tool${tool.isError ? ' hub-tool-error' : ''}`} key={id}>
           <summary className="hub-activity-summary">
@@ -1717,9 +1729,9 @@ export function RunMessages({
           </summary>
           <div className="hub-activity-content">
             <strong>参数</strong>
-            <pre>{JSON.stringify(parameters, null, 2)}</pre>
+            <pre>{parameters === null ? 'Agent 未上报参数' : JSON.stringify(parameters, null, 2)}</pre>
             <strong>结果</strong>
-            <pre>{JSON.stringify(decodeJson(tool.outputJson), null, 2)}</pre>
+            <pre>{outputText}</pre>
           </div>
         </details>
       )
