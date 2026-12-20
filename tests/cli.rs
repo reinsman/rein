@@ -5703,6 +5703,39 @@ fn acp_no_auto_git_or_workspace_scan_and_non_git_checkpoint_handoff_spec_revisio
 }
 
 #[test]
+fn acp_idle_config_notifications_update_session_without_rewriting_finished_runs() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    for (agent, version) in [("idle-v1", "1"), ("idle-v2", "2")] {
+        h.add_acp("fixture", agent);
+        let path = h.0.path().join(format!("agents/{agent}.json"));
+        let mut cfg: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        cfg["env"]["REIN_FAKE_ACP_VERSION"] = json!(version);
+        std::fs::write(&path, cfg.to_string()).unwrap();
+        let probe = h.api("POST", &format!("/api/agents/{agent}/probe"), json!({}));
+        let first = h.start(agent, "idle-config-change", None);
+        let done = h.wait(&first, &["completed", "failed"]);
+        assert_eq!(done["run"]["state"], "completed");
+        assert_eq!(done["run"]["effective_config"][0]["currentValue"], "large");
+        let sid = first["session_id"].as_str().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let config = h.api("GET", &format!("/api/sessions/{sid}/config"), Value::Null);
+            if config["effective"][0]["currentValue"] == "small" { break; }
+            assert!(Instant::now() < deadline, "idle config update not reflected: {config}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(h.get(&first)["run"]["effective_config"][0]["currentValue"], "large");
+        assert_eq!(h.api("GET", &format!("/api/agents/{agent}/capabilities"), Value::Null)["config_options"], probe["config_options"]);
+        let next = h.api("POST", "/api/runs", json!({"agent_id":agent,"session_id":sid,"request_id":Uuid::new_v4(),"prompt":"hello","config":{"model":"large","thought_level":"high"}}))["run"].clone();
+        let done = h.wait(&next, &["completed", "failed"]);
+        assert_eq!(done["run"]["state"], "completed", "{done}");
+        assert_eq!(done["run"]["effective_config"][0]["currentValue"], "large");
+        assert_eq!(done["run"]["effective_config"][1]["currentValue"], "high");
+    }
+}
+
+#[test]
 fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_never_complete_task_without_receipt() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
@@ -5799,6 +5832,15 @@ fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_neve
         saw_autonomous,
         "autonomous v2 turn must be recorded in acp_turns with origin='autonomous' and empty prompt"
     );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let usage = loop {
+        let usage = h.api("GET", &format!("/api/sessions/{auto_sid}/usage"), Value::Null);
+        if usage["turns"].as_array().unwrap().len() == 2 { break usage; }
+        assert!(Instant::now() < deadline, "autonomous usage must be persisted: {usage}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(usage["turns"][1]["model"], "large");
+    assert_eq!(usage["turns"][1]["total_tokens"], 9);
     let user_msg_count_out = std::process::Command::new("sqlite3")
         .arg(&db_path)
         .arg(format!(

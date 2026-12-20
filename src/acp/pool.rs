@@ -26,7 +26,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU16, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -153,7 +153,7 @@ pub struct LiveSessionStatus {
 }
 
 struct Worker {
-    generation: u64,
+    generation: Arc<AtomicU64>,
     signature: [u8; 32],
     jobs: mpsc::Sender<Job>,
     steer: mpsc::Sender<SteerRequest>,
@@ -192,6 +192,13 @@ pub enum BackgroundSessionEvent {
         foreground: ForegroundState,
         stop_reason: Option<String>,
         background: super::protocol::BackgroundStatus,
+    },
+    ConfigChanged {
+        session_key: String,
+        options: Vec<SessionConfigOption>,
+        generation: Arc<AtomicU64>,
+        observed_generation: u64,
+        active: Arc<AtomicBool>,
     },
     AutonomousTurnStarted {
         session_key: String,
@@ -357,7 +364,7 @@ impl SessionPool {
                 worker.active.load(Ordering::Acquire),
                 "session is not currently running a foreground turn; use Queue instead"
             );
-            (worker.steer.clone(), worker.generation)
+            (worker.steer.clone(), worker.generation.load(Ordering::Acquire))
         };
         let (reply_tx, reply_rx) = oneshot::channel();
         steer_tx
@@ -461,6 +468,7 @@ impl SessionPool {
             let (steer_tx, steer_rx) = mpsc::channel(16);
             let stop = CancellationToken::new();
             let active = Arc::new(AtomicBool::new(false));
+            let generation = Arc::new(AtomicU64::new(0));
             let protocol_version = Arc::new(AtomicU16::new(0));
             let background_busy = Arc::new(AtomicBool::new(false));
             let last_used = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
@@ -473,6 +481,7 @@ impl SessionPool {
                 steer_rx,
                 stop.clone(),
                 active.clone(),
+                generation.clone(),
                 protocol_version.clone(),
                 background_busy.clone(),
                 last_used.clone(),
@@ -484,7 +493,7 @@ impl SessionPool {
             workers.insert(
                 session_key.to_owned(),
                 Worker {
-                    generation: 0,
+                    generation,
                     signature,
                     jobs,
                     steer: steer_tx,
@@ -498,12 +507,11 @@ impl SessionPool {
                 },
             );
         }
-        let entry = workers.get_mut(session_key).unwrap();
-        entry.generation = entry.generation.wrapping_add(1);
-        let generation = entry.generation;
+        let entry = workers.get(session_key).unwrap();
         let active = entry.active.clone();
         let (response, receiver) = oneshot::channel();
         entry.active.store(true, Ordering::Release);
+        let generation = entry.generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let send = entry
             .jobs
             .send(Job {
@@ -579,12 +587,59 @@ struct WorkerState {
     lease: LeaseFile,
 }
 
+#[derive(Clone)]
+struct LiveOptions {
+    session: SessionId,
+    options: Arc<std::sync::Mutex<Vec<SessionConfigOption>>>,
+}
+
+impl From<&LiveSession> for LiveOptions {
+    fn from(session: &LiveSession) -> Self {
+        Self {
+            session: session.id.clone(),
+            options: session.options.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct IdleConfigObserver {
+    session_key: String,
+    generation: Arc<AtomicU64>,
+    active: Arc<AtomicBool>,
+    events: Option<mpsc::UnboundedSender<BackgroundSessionEvent>>,
+    live: Arc<std::sync::Mutex<Option<LiveOptions>>>,
+}
+
+impl IdleConfigObserver {
+    fn record(&self, session: &SessionId, options: Vec<SessionConfigOption>) {
+        let live = self.live.lock().unwrap().clone();
+        if let Some(live) = live.filter(|live| &live.session == session) {
+            *live.options.lock().unwrap() = options.clone();
+            let observed_generation = self.generation.load(Ordering::Acquire);
+            if !self.active.load(Ordering::Acquire)
+                && self.generation.load(Ordering::Acquire) == observed_generation
+                && let Some(events) = &self.events
+            {
+                let _ = events.send(BackgroundSessionEvent::ConfigChanged {
+                    session_key: self.session_key.clone(),
+                    options,
+                    generation: self.generation.clone(),
+                    observed_generation,
+                    active: self.active.clone(),
+                });
+            }
+        }
+    }
+}
+
 struct V2WorkerClient {
     session_key: String,
     launch: Launch,
     state: Arc<Mutex<Option<WorkerState>>>,
     shutdown: CancellationToken,
     active: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
     proto: Arc<AtomicU16>,
     bg_busy: Arc<AtomicBool>,
     last_used: Arc<std::sync::Mutex<std::time::Instant>>,
@@ -605,6 +660,7 @@ impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
             state,
             shutdown,
             active,
+            generation,
             proto,
             bg_busy,
             last_used,
@@ -614,6 +670,14 @@ impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
             ttl,
         } = self;
 
+        let idle_config = IdleConfigObserver {
+            session_key: session_key.clone(),
+            generation,
+            active: active.clone(),
+            events: observer.clone(),
+            live: Default::default(),
+        };
+        let notif_idle_config = idle_config.clone();
         let shared = V2SessionShared::default();
         let notif_shared = shared.clone();
         let notif_bg = bg_busy.clone();
@@ -766,6 +830,8 @@ impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
                         {
                             client::emit(&turn.events, Event::Update(mapped)).await?;
                         }
+                    } else if let v2s::SessionUpdate::ConfigOptionUpdate(cfg) = &notification.update {
+                        notif_idle_config.record(&SessionId::new(sid_str), v2_configs_to_v1(&cfg.config_options));
                     }
                     Ok(())
                 },
@@ -913,6 +979,7 @@ impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
                                 .await?;
                             client::emit(&job.events, Event::Recovery(opened.recovery.clone()))
                                 .await?;
+                            *idle_config.live.lock().unwrap() = Some(LiveOptions::from(&opened));
                             session = Some(opened);
                         }
                         let session = session.as_mut().unwrap();
@@ -1025,10 +1092,13 @@ impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
 }
 
 struct V1WorkerClient {
+    session_key: String,
     launch: Launch,
     state: Arc<Mutex<Option<WorkerState>>>,
     shutdown: CancellationToken,
     active: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
+    observer: Option<mpsc::UnboundedSender<BackgroundSessionEvent>>,
     proto: Arc<AtomicU16>,
     last_used: Arc<std::sync::Mutex<std::time::Instant>>,
     forced: Arc<AtomicBool>,
@@ -1041,16 +1111,27 @@ impl agent_client_protocol::ConnectTo<Agent> for V1WorkerClient {
         agent: impl agent_client_protocol::ConnectTo<Client>,
     ) -> agent_client_protocol::Result<()> {
         let Self {
+            session_key,
             launch,
             state,
             shutdown,
             active,
+            generation,
+            observer,
             proto,
             last_used,
             forced,
             ttl,
         } = self;
 
+        let idle_config = IdleConfigObserver {
+            session_key,
+            generation,
+            active: active.clone(),
+            events: observer,
+            live: Default::default(),
+        };
+        let notif_idle_config = idle_config.clone();
         let current = CurrentTurn::default();
         let updates = current.clone();
         let permissions = current.clone();
@@ -1081,6 +1162,8 @@ impl agent_client_protocol::ConnectTo<Agent> for V1WorkerClient {
                             _ => {}
                         }
                         client::emit(&turn.events, Event::Update(notification)).await?;
+                    } else if let SessionUpdate::ConfigOptionUpdate(update) = &notification.update {
+                        notif_idle_config.record(&notification.session_id, update.config_options.clone());
                     }
                     Ok(())
                 },
@@ -1211,6 +1294,7 @@ impl agent_client_protocol::ConnectTo<Agent> for V1WorkerClient {
                                 .await?;
                             client::emit(&job.events, Event::Recovery(opened.recovery.clone()))
                                 .await?;
+                            *idle_config.live.lock().unwrap() = Some(LiveOptions::from(&opened));
                             session = Some(opened);
                         }
                         let session = session.as_mut().unwrap();
@@ -1284,6 +1368,7 @@ async fn worker(
     steer_rx: mpsc::Receiver<SteerRequest>,
     shutdown: CancellationToken,
     active: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
     protocol_version: Arc<AtomicU16>,
     background_busy: Arc<AtomicBool>,
     last_used: Arc<std::sync::Mutex<std::time::Instant>>,
@@ -1310,6 +1395,9 @@ async fn worker(
     let v2_state = shared_state.clone();
     let v2_shutdown = shutdown.clone();
     let v2_active = active.clone();
+    let v2_generation = generation.clone();
+    let generation_on_close = generation.clone();
+    let v2_observer = observer.clone();
     let v2_proto = protocol_version.clone();
     let v2_bg_busy = background_busy.clone();
     let v2_last_used = last_used.clone();
@@ -1319,6 +1407,8 @@ async fn worker(
     let v1_state = shared_state.clone();
     let v1_shutdown = shutdown.clone();
     let v1_active = active.clone();
+    let v1_observer = observer.clone();
+    let v1_session_key = session_key.clone();
     let v1_proto = protocol_version.clone();
     let v1_last_used = last_used.clone();
     let v1_forced = forced.clone();
@@ -1336,19 +1426,23 @@ async fn worker(
                 state: v2_state.clone(),
                 shutdown: v2_shutdown.clone(),
                 active: v2_active.clone(),
+                generation: v2_generation.clone(),
                 proto: v2_proto.clone(),
                 bg_busy: v2_bg_busy.clone(),
                 last_used: v2_last_used.clone(),
                 forced: v2_forced.clone(),
-                observer: observer.clone(),
+                observer: v2_observer.clone(),
                 execution: v2_execution.clone(),
                 ttl,
             })
             .with_v1(move || V1WorkerClient {
+                session_key: v1_session_key.clone(),
                 launch: v1_launch.clone(),
                 state: v1_state.clone(),
                 shutdown: v1_shutdown.clone(),
                 active: v1_active.clone(),
+                generation: generation.clone(),
+                observer: v1_observer.clone(),
                 proto: v1_proto.clone(),
                 last_used: v1_last_used.clone(),
                 forced: v1_forced.clone(),
@@ -1368,6 +1462,7 @@ async fn worker(
             }
         }
     };
+    generation_on_close.fetch_add(1, Ordering::AcqRel);
     active.store(false, Ordering::Release);
     background_busy.store(false, Ordering::Release);
     if let Some(path) = lease_path {

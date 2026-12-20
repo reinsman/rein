@@ -851,13 +851,27 @@ pub async fn run_v2() -> Result<()> {
 
                     turn_running.store(false, Ordering::Release);
                     connection.send_notification(UpdateSessionNotification::new(
-                        sid,
+                        sid.clone(),
                         SessionUpdate::StateUpdate(StateUpdate::Idle(
                             IdleStateUpdate::new()
                                 .stop_reason(StopReason::EndTurn)
                                 .usage(Usage::new(20, 12, 8)),
                         )),
                     ))?;
+                    if prompt == "idle-config-change" {
+                        let idle_connection = connection.clone();
+                        connection.clone().spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                            let options = {
+                                let mut s = changed.lock().unwrap();
+                                s.model = "small".into();
+                                s.thought = "low".into();
+                                s.options()
+                            };
+                            idle_connection.send_notification(UpdateSessionNotification::new(sid, SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(options))))?;
+                            Ok(())
+                        })?;
+                    }
                     Ok(())
                 })?;
                 Ok(())

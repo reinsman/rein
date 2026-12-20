@@ -224,6 +224,29 @@ impl LocalRuntime {
                         .await;
                         obs_notify.send_modify(|v| *v += 1);
                     }
+                    crate::acp::pool::BackgroundSessionEvent::ConfigChanged {
+                        session_key,
+                        options,
+                        generation,
+                        observed_generation,
+                        active,
+                    } => {
+                        let Some((_, sid)) = session_key.split_once(':') else {
+                            continue;
+                        };
+                        // Check the worker generation after obtaining the SQLite writer lock.
+                        // A notification from an ended turn must never overwrite a newer run.
+                        if let Ok(mut tx) = obs_pool.begin_with("BEGIN IMMEDIATE").await
+                            && generation.load(Ordering::Acquire) == observed_generation
+                            && !active.load(Ordering::Acquire)
+                            && let Ok(options) = serde_json::to_string(&options)
+                            && sqlx::query("UPDATE acp_session_config SET effective=?,revision=revision+1 WHERE session_id=?")
+                                .bind(options).bind(sid).execute(&mut *tx).await.is_ok()
+                            && tx.commit().await.is_ok()
+                        {
+                            obs_notify.send_modify(|v| *v += 1);
+                        }
+                    }
                     crate::acp::pool::BackgroundSessionEvent::AutonomousTurnStarted {
                         session_key,
                         turn_id,
@@ -240,10 +263,11 @@ impl LocalRuntime {
                         .ok()
                         .flatten();
                         let _ = sqlx::query(
-                            "INSERT INTO acp_turns(id,attempt_id,session_id,prompt,requested_config,state,origin,protocol_version,started_at) VALUES(?,?,?,'','{}','running','autonomous',2,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+                            "INSERT INTO acp_turns(id,attempt_id,session_id,prompt,requested_config,effective_config,state,origin,protocol_version,started_at) VALUES(?,?,?,'','{}',COALESCE((SELECT effective FROM acp_session_config WHERE session_id=?),'[]'),'running','autonomous',2,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
                         )
                         .bind(&turn_id)
                         .bind(attempt_id.as_deref().unwrap_or(""))
+                        .bind(sid)
                         .bind(sid)
                         .execute(&obs_pool)
                         .await;
@@ -265,10 +289,11 @@ impl LocalRuntime {
                         let Some((_, sid)) = session_key.split_once(':') else {
                             continue;
                         };
-                        let state = if stop_reason.as_deref() == Some("cancelled") {
-                            "cancelled"
-                        } else {
-                            "completed"
+                        let state = match stop_reason.as_deref() {
+                            Some("cancelled") => "cancelled",
+                            Some(reason) if reason.starts_with("error") => "failed",
+                            Some(_) => "completed",
+                            None => "unknown",
                         };
                         let _ = sqlx::query(
                             "UPDATE acp_turns SET state=?,stop_reason=COALESCE(?,stop_reason),finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
@@ -278,6 +303,8 @@ impl LocalRuntime {
                         .bind(&turn_id)
                         .execute(&obs_pool)
                         .await;
+                        let model: Option<String> = sqlx::query_scalar("SELECT json_extract(option.value,'$.currentValue') FROM acp_turns t, json_each(t.effective_config) option WHERE t.id=? AND json_extract(option.value,'$.category')='model'")
+                            .bind(&turn_id).fetch_optional(&obs_pool).await.ok().flatten();
                         let _ = crate::acp::usage::record_turn_usage(
                             &obs_pool,
                             &turn_id,
@@ -285,7 +312,7 @@ impl LocalRuntime {
                             None,
                             None,
                             None,
-                            None,
+                            model.as_deref(),
                             Some(2),
                             if usage.is_some() {
                                 "v2_state_update"
@@ -2475,7 +2502,7 @@ impl LocalRuntime {
             .bind(&run.attempt_id)
             .execute(&mut *tx)
             .await?;
-            sqlx::query("UPDATE acp_agent_capabilities SET session_options=? WHERE agent_id=(SELECT agent_id FROM local_runs WHERE id=?)").bind(config).bind(&run.run_id).execute(&mut *tx).await?;
+
         }
         sqlx::query("UPDATE acp_attempts SET state=? WHERE id=?")
             .bind(&run.state)

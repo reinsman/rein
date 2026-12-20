@@ -851,7 +851,23 @@ async fn main() -> Result<()> {
                     {
                         resp = resp.usage(Usage::new(150, 100, 50).thought_tokens(20).cached_read_tokens(30));
                     }
-                    responder.respond(resp)
+                    responder.respond(resp)?;
+                    if prompt == "idle-config-change" {
+                        let idle_connection = connection.clone();
+                        let sid = request.session_id.clone();
+                        connection.clone().spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                            let options = {
+                                let mut s = changed.lock().unwrap();
+                                s.model = "small".into();
+                                s.thought = "low".into();
+                                s.options()
+                            };
+                            idle_connection.send_notification(SessionNotification::new(sid, SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(options))))?;
+                            Ok(())
+                        })?;
+                    }
+                    Ok(())
                 })?;
                 Ok(())
             },
