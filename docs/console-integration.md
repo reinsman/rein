@@ -4,11 +4,11 @@
 
 - CLI 通过本机 HTTP 管理 daemon、Agent 和业务对象。
 - Console 经同源 HTTP 发起执行、审批、取消及项目保存。SSE 提供事件更新。
-- Agent 配置每次从 `.reind/agents/*.json` 读取，项目保存在 `.reind/projects/`。
+- Agent 配置从 `<REIND_HOME>/agents/*.json` 读取，项目保存在 `<REIND_HOME>/projects/`（默认根目录 `~/.reind-acp`）。
 - SQLite 保存对话、事件、执行恢复数据和工作流状态。
-- 原生 Pi/Codex 由 reind 内嵌的 a2alinker 库启动。
+- 通用 ACP Agent 由 reind 的 SessionPool 启动为独立子进程，通过官方 ACP SDK 协商 v2/v1。Console 的模型选择、运行状态和消息操作均使用服务端归一化的能力、Session 状态及 Inbox 接口。
 
-`cargo test` 验证完整 daemon 和原生执行闭环；`console` 中的 Playwright 测试验证真实 reind 页面及桌面/移动端布局。原 Hub 集成留在 main 分支。
+`cargo test` 验证 daemon 和 ACP 执行链路；`console` 中的 Playwright 测试验证真实 reind 页面及桌面/移动端布局。原 Hub 集成留在 main 分支。
 
 ## 需求 API
 

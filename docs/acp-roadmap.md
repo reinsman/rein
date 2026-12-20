@@ -12,6 +12,8 @@
 
 ## 架构
 
+Phase 8 收尾后的实际模块分层、核心对象、执行与持久化脉络见 [当前架构总览](architecture.md)。本节保留 ACP 重构的架构原则及协议约束。
+
 ```mermaid
 flowchart TD
     UI[Console / Rein CLI] --> API[Rein API / Platform]
