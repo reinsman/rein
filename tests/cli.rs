@@ -4501,6 +4501,45 @@ fn acp_agent_registration_runs_streams_and_persists_configuration() {
 }
 
 #[test]
+fn acp_probe_cache_expires_after_binary_upgrade_or_catalog_age() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let old = h.0.path().join("old-agent");
+    let new = h.0.path().join("new-agent");
+    let executable = env!("CARGO_BIN_EXE_fake-acp-agent");
+    for path in [&old, &new] {
+        std::fs::write(path, format!("#!/bin/sh\nexec '{executable}' \"$@\"\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let launcher = h.0.path().join("launcher");
+    let binary_override = h.0.path().join("binary-override");
+    std::os::unix::fs::symlink(&old, &launcher).unwrap();
+    std::os::unix::fs::symlink(&old, &binary_override).unwrap();
+    h.api("POST", "/api/agents", json!({
+        "name": "upgrade-cache", "command": launcher,
+        "env": {"CODEX_PATH": binary_override}
+    }));
+    let probe = || h.api("POST", "/api/agents/upgrade-cache/probe", Value::Null);
+    let capabilities = || h.api("GET", "/api/agents/upgrade-cache/capabilities", Value::Null);
+    assert_eq!(probe()["stale"], false);
+
+    // A versioned symlink can change without modifying any Agent JSON fields.
+    std::fs::remove_file(&binary_override).unwrap();
+    std::os::unix::fs::symlink(&new, &binary_override).unwrap();
+    assert_eq!(capabilities()["stale"], true);
+    assert_eq!(probe()["stale"], false);
+
+    std::fs::remove_file(&launcher).unwrap();
+    std::os::unix::fs::symlink(&new, &launcher).unwrap();
+    assert_eq!(capabilities()["stale"], true);
+    assert_eq!(probe()["stale"], false);
+
+    h.sql("UPDATE acp_agent_capabilities SET probed_at='2000-01-01T00:00:00Z' WHERE agent_id='upgrade-cache'");
+    assert_eq!(capabilities()["stale"], true);
+    assert_eq!(probe()["stale"], false);
+}
+
+#[test]
 fn acp_probe_and_session_config_share_console_and_cli_state() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);

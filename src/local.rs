@@ -29,7 +29,13 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use std::{collections::HashMap, fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tokio::{
     sync::{Mutex, mpsc},
     task::JoinHandle,
@@ -518,7 +524,39 @@ impl LocalRuntime {
     }
 
     fn agent_probe_fingerprint(&self, config: &AgentConfig) -> Result<String> {
-        let bytes = serde_json::to_vec(&(config, self.agent_auth_scope(config)))?;
+        let environment = config.environment().unwrap_or_default();
+        let working_directory = config.directory.clone().unwrap_or_else(|| {
+            self.directory.join("workspaces").join(&config.name)
+        });
+        let command = if config.command.is_absolute() {
+            Some(config.command.clone())
+        } else {
+            environment.get(std::ffi::OsStr::new("PATH")).and_then(|path| {
+                std::env::split_paths(path)
+                    .map(|directory| working_directory.join(directory).join(&config.command))
+                    .find(|path| fs::metadata(path).is_ok_and(|meta| {
+                        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+                    }))
+            })
+        };
+        // Launchers may be replaced in place or point at a versioned executable
+        // through an environment variable (for example an adapter's binary override).
+        // Fingerprint metadata only, never the contents of those files.
+        let paths = command.iter().map(PathBuf::as_path)
+            .chain(config.args.iter().map(Path::new).filter(|path| path.is_absolute()))
+            .chain(environment.values().map(Path::new).filter(|path| path.is_absolute()));
+        let files: Vec<_> = paths.filter_map(|path| {
+            let metadata = fs::metadata(path).ok()?;
+            if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+                return None;
+            }
+            Some((
+                fs::canonicalize(path).ok()?,
+                metadata.dev(), metadata.ino(), metadata.len(),
+                metadata.mtime(), metadata.mtime_nsec(),
+            ))
+        }).collect();
+        let bytes = serde_json::to_vec(&(config, self.agent_auth_scope(config), files))?;
         Ok(format!("{:x}", Sha256::digest(bytes)))
     }
 
@@ -586,7 +624,7 @@ impl LocalRuntime {
     pub async fn agent_capabilities(&self, name: &str) -> Result<Value> {
         let config = self.agents.get(name)?;
         let fingerprint = self.agent_probe_fingerprint(&config)?;
-        let row = sqlx::query("SELECT * FROM acp_agent_capabilities WHERE agent_id=?")
+        let row = sqlx::query("SELECT *, COALESCE(julianday(probed_at) <= julianday('now', '-5 minutes'), 1) AS expired FROM acp_agent_capabilities WHERE agent_id=?")
             .bind(name)
             .fetch_optional(&self.store.pool)
             .await?;
@@ -597,7 +635,7 @@ impl LocalRuntime {
             json!({"agent":name,"initialized":serde_json::from_str::<Value>(&initialized)?,
                 "config_options":options.as_deref().map(serde_json::from_str::<Value>).transpose()?.unwrap_or(json!([])),
                 "probed_at":row.get::<String,_>("probed_at"),"working_directory":row.get::<Option<String>,_>("working_directory"),
-                "last_error":row.get::<Option<String>,_>("last_error"),"stale":saved.as_deref()!=Some(fingerprint.as_str())})
+                "last_error":row.get::<Option<String>,_>("last_error"),"stale":saved.as_deref()!=Some(fingerprint.as_str()) || row.get::<bool,_>("expired")})
         } else {
             json!({"agent":name,"initialized":null,"config_options":[],"stale":true})
         })
