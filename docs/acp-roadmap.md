@@ -221,7 +221,7 @@ Rein Session 是逻辑会话与业务历史的权威记录。ACP Session 标识�
 
 ### Phase 8 Review 角色调整与发布验收
 
-状态：8.1–8.6.1 已有阶段验收记录，8.5.2 尚缺 Gemini CLI 真实执行，8.7 双版本切换已通过，双 Agent 闭环待复跑，8.8 未完成。接手请从[收尾执行计划](#收尾执行计划)开始。
+状态：8.1–8.6.1 的可执行部分、8.7-C 双 Agent 闭环、8.7-B 双版本模型切换和 8.8 本地发布复核均已验证。8.5.2 与 8.7-A 仍因 Gemini CLI 缺少认证保持未完成。详见文末最终候选验收。发布条件尚未全部满足。
 
 - [x] **8.1 复现基线**：在独立 checkout 验证新增模块、迁移与测试夹具完整，记录 Rust、ACP 实验、CLI/API、Console 和 Playwright 回归结果。
   - [x] 预检四个真实入口的版本、认证、候选模型与额度可见性，填写下方能力矩阵。提前准备 v1、v2 各两个可用模型。未上报额度不代表额度不足，预检不能替代 8.7。
@@ -274,7 +274,7 @@ Rein Session 是逻辑会话与业务历史的权威记录。ACP Session 标识�
   - [x] ACP v1：优先使用 Pi 或其他可用两个不同模型的真实 Agent，确认生产 `reind` 连接实际协商为 v1，完成 8.6 的同会话 A → B 验收。
   - [x] ACP v2：优先使用 Codex ACP，确认生产 `reind` 连接实际协商为 v2，完成相同验收。按 `state_update` 的 `idle` 和停止原因确认两轮正常结束，不能用 `messageId` 代替执行完成。
   - [x] 两版分别留存脱敏证据，包括 Agent 名称与版本、协商版本、会话与两轮执行标识、请求和实际模型 ID、配置联动、上下文连续性及恢复结果。若协商降级、无第二个可用模型或额度不足，记录对应版本未通过的原因并待复验。独立 SDK 实验和 Fake Agent 测试不能替代真实验收。
-- [ ] **8.8 发布复核**：复跑全量回归，将独立 ACP 实验测试纳入 CI，核对文档与实测证据，记录剩余限制。
+- [x] **8.8 发布复核**：最终候选独立全量回归通过，独立 ACP 实验测试已纳入 CI，文档和实测证据已同步。外部 Gemini 验收仍受阻，发布条件未完全满足。
 
 ### 收尾执行计划
 
@@ -295,11 +295,11 @@ Rein Session 是逻辑会话与业务历史的权威记录。ACP Session 标识�
 
 #### 3. 执行 8.8 全量回归和独立审查
 
-- [ ] 将独立 ACP 实验测试加入 CI。对照 CI 默认并发方式与本地串行结果，定位并修复失败，不删除、跳过或放宽原有断言。
-- [ ] 审查进程容量与目录锁获取顺序、降级重建、子进程回收、后台超时、审批取消、凭证与任务令牌隔离。
-- [ ] 审查 Inbox 在 Stop、Steer、队列领取、收据提交和重启间的竞争，验证未知投递不重发、历史回放无副作用、返修与复审结算幂等。
-- [ ] 审查配置快照、实际模型与历史一致性、额度授权隔离、用量去重及费用归属。每个确认的缺陷先记录复现与影响，再补回归测试、修复并复验。
-- [ ] 同步 `docs/` 下的 architecture、agents、cli、development、cli-testing 和 acp-test-migration 文档。将修复分批提交至本地 acp，在最终候选提交的独立 checkout 中重新执行下列命令。Console 构建后重建内嵌静态资源的 reind，确认 E2E 使用该版本。
+- [x] 将独立 ACP 实验测试加入 CI。对照 CI 默认并发方式与本地串行结果，定位并修复失败，不删除、跳过或放宽原有断言。
+- [x] 审查进程容量与目录锁获取顺序、降级重建、子进程回收、后台超时、审批取消、凭证与任务令牌隔离。
+- [x] 审查 Inbox 在 Stop、Steer、队列领取、收据提交和重启间的竞争，验证未知投递不重发、历史回放无副作用、返修与复审结算幂等。
+- [x] 审查配置快照、实际模型与历史一致性、额度授权隔离、用量去重及费用归属。每个确认的缺陷先记录复现与影响，再补回归测试、修复并复验。
+- [x] 同步 `docs/` 下的 architecture、agents、cli、development、cli-testing 和 acp-test-migration 文档。将修复分批提交至本地 acp，在最终候选提交的独立 checkout 中重新执行下列命令。Console 构建后重建内嵌静态资源的 reind，确认 E2E 使用该版本。
 
 ```bash
 set -e
@@ -316,8 +316,8 @@ cargo +1.89.0 test --locked --manifest-path experiments/acp/Cargo.toml
 
 #### 4. 出具验收结论
 
-- [ ] 每项验收后更新本页，记录候选提交、命令、通过/失败/跳过数、真实运行标识、缺陷修复与阻塞原因。串行复跑不重复计入用例总数。影响真实执行路径的修复须重跑对应真实场景。
-- [ ] 分开报告本地回归、远端 CI、真实 Agent 验收和未解决风险。核对发布条件后给出能否合并的结论。未验证项保留 `[ ]`，不合并 main、不推送、不发布。
+- [x] 每项验收后更新本页，记录候选提交、命令、通过/失败/跳过数、真实运行标识、缺陷修复与阻塞原因。串行复跑不重复计入用例总数。影响真实执行路径的修复须重跑对应真实场景。
+- [x] 分开报告本地回归、远端 CI、真实 Agent 验收和未解决风险。核对发布条件后给出能否合并的结论。未验证项保留 `[ ]`，不合并 main、不推送、不发布。
 
 ## 验收与记录
 
@@ -698,3 +698,48 @@ cargo +1.89.0 test --locked --test cli workflow_roles_sequence_handoffs_and_resp
 - `8afb82d` 独立 checkout 全量实际通过：Rust 1.89.0 check/clippy/build（0 warning）；lib 23/23、ACP Client 7/7、并发 CLI 72/72、串行 CLI 72/72、独立 ACP 实验 10/10；隔离 Chromium 安装及 Playwright 59/59。容量回归再连续执行 3 次均通过。所有测试 0 failed / 0 ignored / 0 skipped。
 - 独立审查继续核对前台周期之间的 `ConfigOptionUpdate`：v1/v2 原回调只处理当前 Turn，空闲配置通知被直接丢弃，可能造成后续配置实际值与显示不一致。修复将通知限定在实际会话，同步更新 live options；持久化仅更新 Session effective/revision，用当前连接轮次校验防止迟到通知覆盖新 Run，Agent Probe 缓存保持独立。自主 Turn 保存当时有效配置，实际用量按模型归属，并正确识别 error/cancelled/未知停止原因。新增 v1/v2 空闲配置通知 CLI 及自主轮次模型用量断言，Rust 1.89.0 Clippy 和 2 项专项测试均通过。此生产路径修改需要再执行最终候选全量及真实验收。
 - 真实 C 复验曾产生独立临时校验文件，已核对内容与运行时间后定向清理。脚本显式配置隔离 `TMPDIR`，并在验证设计中要求临时校验文件限于本次测试目录。
+
+
+#### 2026-12-20 · Phase 8.8 最终候选质量报告
+
+**本地生产候选 `fd260f92b05e3e551c01e46a1892cadcfa2f1e88`。** 从该提交建立独立 detached checkout，使用 Rust 1.89.0（`29483883e`）、隔离 npm 缓存及独立 Chromium 下载目录。先 Console 构建、再 Rust 嵌入资源构建，Playwright 使用该 checkout 的生产 `reind` 和仓库内夹具。`ea791b8` 只修正真实验收脚本，生产 Rust/Console 与自动化测试源文件相对候选无变动，真实 C 重跑使用同一候选二进制。下述结果来自这轮完整验收，未混用前轮通过计数。
+
+| 最终命令 | 通过 | 失败 | 跳过 / ignored | 说明 |
+| --- | ---: | ---: | ---: | --- |
+| `npm ci --no-audit --no-fund`（console） | 1 | 0 | 0 | 独立安装 266 个包 |
+| `npm run lint && npm run typecheck && npm run build`（console） | 3 | 0 | 0 | lint 0 error / 0 warning，TypeScript 0 error，Vite 有原有 bundle 大小提示 |
+| `cargo +1.89.0 check --all-targets --locked` | 1 | 0 | 0 | 通过 |
+| `cargo +1.89.0 clippy --all-targets --locked -- -D warnings` | 1 | 0 | 0 | 0 warning |
+| `cargo +1.89.0 build --locked --bins` | 1 | 0 | 0 | Console 之后重建 |
+| `cargo +1.89.0 test --locked` · lib | 23 | 0 | 0 | 单元测试 |
+| 同上 · `acp_client` | 7 | 0 | 0 | 双版本 SDK 契约 |
+| 同上 · `cli` | 73 | 0 | 0 | 默认并发 CLI/API |
+| `cargo +1.89.0 test --locked --test cli -- --test-threads=1` | 73 | 0 | 0 | 串行复验，69.53s，不重复计入总数 |
+| `cargo +1.89.0 test --locked --manifest-path experiments/acp/Cargo.toml` | 10 | 0 | 0 | 独立协议实验 |
+| `npx playwright install chromium`（console） | 1 | 0 | 0 | Chromium Headless Shell 156.0.8078.4 / Playwright v1248 |
+| `npm run test:e2e`（console） | 59 | 0 | 0 | 2.4m，全量浏览器测试 |
+
+共 **172 项不同自动化测试**（Rust 103 + 独立 ACP 实验 10 + Playwright 59），全部通过。串行 CLI 73 项单独复验通过。构建、静态检查和浏览器安装单独列出，不计为测试用例。远端 GitHub Actions 未触发（用户约束禁止推送）；本地已运行同 CI 命令，`.github/workflows/ci.yml` 已加入独立协议实验。
+
+**最终真实生产验收。** 8.7-C 首次运行 `32f4bf8b-383f-4110-9447-9cae88e24585` 到达 Coding，Agent 将故意失败的首稿提交为 `outcome=failed`，Rein 正确暂停，未进入 Review。确认 SQLite/业务结果显示首稿已生成且测试故意失败后，结束隔离 daemon，修正脚本首稿 fixture 的收据语义（`ea791b8`）。首稿应完成故意失败的任务夹具并如实报告测试失败，实际验收由 Review 判定。未修改 Rein 的结算逻辑或文件断言。重跑退出 0，Spec `28255f1b-c3d0-44cd-9211-3bdee34bf762`，首稿退出 1（`expected 5 got -1`），返修后退出 0（`CALC_OK`）。编码实际模型 `gpt-6-luna` / low，Review 实际模型 `yicloud/DeepSeek-V4.1-Flash` / high，Pi 无 mode。如下所有有效 Review `superseded=false`，第一轮 AC-01 唯一任务失败并指向原 Coding，第二轮 AC-01/AC-02 各一项通过。六份 Handoff 的清单、文件、内容及 CLI 读取一致，最终 `rein spec complete` 后 `phase=complete, round=2`。
+
+| 任务/轮次 | Task ID | Attempt ID | Run ID | 收据 |
+| --- | --- | --- | --- | --- |
+| Coding attempt 1 | `d74eb376-77d3-4ac9-827b-a7f00e02fb21` | `b1cbaf33-f2e1-45a1-831c-2f7a3a9c6130` | `local-9706ccd2-f2d8-4846-b3d4-b81014f339d2` | passed（夹具首稿本身完成，测试故意不通过） |
+| Review round 1 AC-01 | `b0d2acd4-a9c4-4d50-9ae4-a82232750287` | `02bcbfbb-049a-4e3b-8f3b-f0208293dcc8` | `local-33c683a9-c2ee-49a1-9be5-4c9378918418` | failed，退出 1，责任任务为原 Coding |
+| Coding attempt 2 | `d74eb376-77d3-4ac9-827b-a7f00e02fb21` | `25590b33-16b7-4b6d-8ff0-c46f49f999f2` | `local-164a1835-e6dd-48e4-a4f3-8f11b96144ea` | passed，CALC_OK |
+| Review round 2 AC-01 | `6c31b82a-48b1-4ef6-8ba8-30f5e9c15935` | `60b6f8e9-91f5-40c9-b280-d9579d41c6d6` | `local-82e9c0ec-1493-4a12-81bd-ae1956a661cd` | passed，源码、编译、多个输入与 CALC_OK |
+| Review round 2 AC-02 | `ad5c8bc8-6a07-40fe-85a3-ad25281fbf62` | `b9460639-40e6-4461-873a-8480b42887a5` | `local-c026a92c-91b8-41ce-a258-5330aca6b56b` | passed，新解释器退出 0，CALC_OK |
+
+8.7-A/B 生产脚本退出 2，三个已认证入口和模型切换全部断言通过，退出 2 专门表示 Gemini 认证缺失。每次新随机标记，模型实际生效与历史 A/B/B 一致，首两轮进程复用，重启仍能引用首轮标记。Codex 主池 available（5h 24%、P7D 4%）、credits exhausted，整体 status=ok；Pi/OpenCode 额度 unsupported，OpenCode 会话累计 USD 0.0、缺轮次费用基线故该执行费用未知。
+
+| 真实入口 | Session ID | Run ID 前缀 A/B/恢复 | 实际配置与用量 |
+| --- | --- | --- | --- |
+| Pi ACP 0.0.36 / v1 | `c304daa0-9015-4b0d-a2c9-dbf8ea5ca23c` | `local-1bbdcc0e` / `local-44c1d37b` / `local-60af474c` | DeepSeek-V4.1-Flash/high → Kimi-K3/medium，三轮 completed，2283/250000，上游未上报 Turn Token |
+| Codex ACP 2.16.1 / v2 | `1a8ff816-49a3-42d5-942c-8a10d478fec9` | `local-cfde79b5` / `local-3c49f4fe` / `local-038aea89` | gpt-6.3-astra → gpt-6-luna，配置联动、三轮 idle/end_turn，Token 14899 / 24333 / 24398 |
+| OpenCode 1.19.6 / v1 | `f1055b88-c803-414d-b396-3a2a18767a74` | `local-665088a0` | OPENCODE_PROD_OK，total 8352，context 8345/200000，USD 0.0 |
+| Gemini CLI 0.74.1 | — | — | probe HTTP 400，quota query_failed，缺 `GEMINI_API_KEY`，真实 Run 未执行 |
+
+8.5.2 真实 Inbox 生产回归退出 0。v2 Codex Session `59ac8ee1-d5d2-46ff-970b-7e2b17c9b1a0`，首轮 `local-cbfb254d`，Steer Rein `a400a79e` / 协议 `e5683739` 独立 ID，当前 Run 确认接收并实际输出随机标记；Queue `5093c921` 独立 Run `local-99487ffe`，一份 acked 投递且协议 ID 关联。v1 Pi Session `86186b3e-e6da-4fc3-8dd4-6b2960d920ba`，Steer 明确拒绝，Notify `430484a6` unread、无投递；Stop `local-ba1f5ca1` cancelled，保留 Queue `60ca5781`，resume 后 `local-cae339f1` completed。实际 v2 Steer 与 Queue 不互抢，v1 不伪造协议插入回执，Notify 不唤醒。
+
+**发布复核结论。** 已实现、回归通过的本地检查项全部收口。Phase 8 历史执行记录中 Phase 5–7 的试跑未完成勾选保留历史语义，对应业务及 Console 回归已由后续执行记录覆盖。当前实际未完成项为 8.5.2/8.7-A 的 Gemini CLI 生产执行，缺少认证，不能以 initialize 握手或 Fake Agent 替代。真实 Codex quota 推送能力已声明，短真实请求未触发通知；自动化覆盖整份快照推送、授权隔离与额度/用量边界。远程 CI 未执行，因本地提交约束未推送。本地 `acp` 分支工作已固化；候选完整自动化及上述可用真实场景均通过。**暂不建议合并 main**，发布条件要求第四个真实入口生产执行完成后方可确认。未合并、未推送、未发布版本。不修改 main，保留 Gemini 待验收标记。
