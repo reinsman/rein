@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button, FormControl, InputBase, Popover, Select, Stack, Tooltip, Typography } from '@mui/material'
+import { Button, Stack, Tooltip } from '@mui/material'
+import { ChevronDown, Cpu, Shield, Sparkles } from 'lucide-react'
 import {
   acpConfig,
   type ConfigOption,
@@ -12,11 +13,30 @@ const semantic = (option: ConfigOption) =>
 const isSemantic = (option: ConfigOption) =>
   option.category === 'model' || option.category === 'thought_level' || option.category === 'mode'
 
+const categoryOrder: Record<string, number> = {
+  model: 0,
+  thought_level: 1,
+  mode: 2,
+}
+
 function optionLabel(option: ConfigOption): string {
   if (option.category === 'model') return '模型'
   if (option.category === 'thought_level') return '思考强度'
   if (option.category === 'mode') return option.name || '模式'
   return option.name
+}
+
+function CategoryIcon({ category }: { category?: string }) {
+  if (category === 'model') return <Cpu size={13} aria-hidden="true" />
+  if (category === 'thought_level') return <Sparkles size={13} aria-hidden="true" />
+  return <Shield size={13} aria-hidden="true" />
+}
+
+function cleanChoiceName(option: ConfigOption, name: string): string {
+  if (option.category === 'thought_level') {
+    return name.replace(/^Thinking:\s*/i, '')
+  }
+  return name
 }
 
 function explicitDesired(option: ConfigOption, value: ConfigOverrides): string | boolean | undefined {
@@ -76,8 +96,6 @@ export function ComposerConfig({
   const [loaded, setLoaded] = useState<LoadState>(() => emptyState(true))
   const [reloadNonce, setReloadNonce] = useState(0)
   const [busy, setBusy] = useState(false)
-  const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null)
-  const [moreSearch, setMoreSearch] = useState('')
   const probedScopes = useRef(new Set<string>())
 
   const current = loaded.scope === scope ? loaded : emptyState(true)
@@ -86,7 +104,9 @@ export function ComposerConfig({
   const setError = useCallback(
     (message: string) =>
       setLoaded((previous) => ({
-        ...(previous.scope === scope ? previous : { scope, options: [], loading: false, error: '', uncreated: false }),
+        ...(previous.scope === scope
+          ? previous
+          : { scope, options: [], loading: false, error: '', uncreated: false }),
         loading: false,
         error: message,
       })),
@@ -208,13 +228,15 @@ export function ComposerConfig({
     }
   }, [agent, session, active, scope, reloadNonce])
 
-  async function update(value: ConfigOverrides, reset = false) {
+  async function update(value: ConfigOverrides) {
     setError('')
     if (!session || uncreated) {
-      const next: ConfigOverrides = reset
-        ? {}
-        : { ...draft, ...value, options: { ...draft.options, ...value.options } }
-      if (!reset && value.model && value.model !== draft.model && !value.thought_level) {
+      const next: ConfigOverrides = {
+        ...draft,
+        ...value,
+        options: { ...draft.options, ...value.options },
+      }
+      if (value.model && value.model !== draft.model && !value.thought_level) {
         delete next.thought_level
       }
       onDraft(next)
@@ -223,7 +245,7 @@ export function ComposerConfig({
     if (!state) return
     setBusy(true)
     try {
-      const result = await acpConfig.update(session, value, state.revision, reset)
+      const result = await acpConfig.update(session, value, state.revision, false)
       setLoaded({
         scope,
         state: result,
@@ -240,7 +262,11 @@ export function ComposerConfig({
   }
 
   const desired = session && !uncreated ? (state?.desired ?? {}) : draft
-  const invalidSelections = options
+  const toolbarOptions = options
+    .filter((option) => isSemantic(option))
+    .sort((a, b) => (categoryOrder[a.category ?? ''] ?? 9) - (categoryOrder[b.category ?? ''] ?? 9))
+
+  const invalidSelections = toolbarOptions
     .filter((option) => {
       if (option.type !== 'select') return false
       const explicit = explicitDesired(option, desired)
@@ -249,39 +275,41 @@ export function ComposerConfig({
     })
     .map((option) => `${optionLabel(option)}=${String(explicitDesired(option, desired))}`)
 
-  const waiting = options.some((option) => selected(option, desired) !== option.currentValue)
-  const toolbarOptions = options.filter((option) => isSemantic(option))
-  const extraOptions = options.filter((option) => !isSemantic(option))
-  const query = moreSearch.trim().toLowerCase()
-  const filteredExtra = extraOptions.filter((option) => {
-    if (!query) return true
-    const haystack = [
-      option.id,
-      option.name,
-      option.description ?? '',
-      ...flatChoices(option).map((c) => `${c.value} ${c.name} ${c.description ?? ''}`),
-    ]
-      .join(' ')
-      .toLowerCase()
-    return haystack.includes(query)
-  })
+  const waiting = toolbarOptions.some((option) => selected(option, desired) !== option.currentValue)
 
   function renderSelect(option: ConfigOption) {
     const label = optionLabel(option)
     const currentValue = String(selected(option, desired))
     const choices = flatChoices(option)
     const invalid = option.type === 'select' && !choices.some((item) => item.value === currentValue)
+    const disabled = busy || (!!session && !state && !uncreated)
+    const currentChoice = choices.find((item) => item.value === currentValue)
+    const tooltipText = currentChoice?.description
+      ? `${label}：${currentChoice.name} — ${currentChoice.description}`
+      : `${label}：${currentChoice?.name ?? currentValue}`
+
+    const displayText =
+      option.type === 'boolean'
+        ? `${label} · ${currentValue === 'true' ? '开' : '关'}`
+        : invalid
+          ? `${currentValue}（已失效）`
+          : cleanChoiceName(option, currentChoice?.name ?? currentValue)
+
     return (
-      <Tooltip
-        key={option.id}
-        title={option.description ?? `当前生效：${String(option.currentValue)}`}
-      >
-        <FormControl size="small">
-          <Select
-            native
+      <Tooltip key={option.id} title={tooltipText} enterDelay={350}>
+        <label
+          className={`composer-pill composer-pill-${option.category ?? 'other'}${disabled ? ' is-disabled' : ''}${invalid ? ' is-invalid' : ''}`}
+        >
+          <span className="composer-pill-icon">
+            <CategoryIcon category={option.category} />
+          </span>
+          <span className="composer-pill-label">{displayText}</span>
+          <ChevronDown size={12} className="composer-pill-chevron" aria-hidden="true" />
+          <select
+            className="composer-pill-select"
+            aria-label={label}
             value={currentValue}
-            disabled={busy || (!!session && !state && !uncreated)}
-            inputProps={{ 'aria-label': label }}
+            disabled={disabled}
             onChange={(event) =>
               void update(
                 patch(
@@ -298,122 +326,56 @@ export function ComposerConfig({
               </>
             ) : (
               <>
-                {invalid && (
-                  <option value={currentValue}>
-                    {label} · {currentValue}（已失效）
-                  </option>
-                )}
+                {invalid && <option value={currentValue}>{currentValue}（已失效）</option>}
                 {option.options.map((item) =>
                   'options' in item ? (
                     <optgroup label={item.name} key={item.group}>
                       {item.options.map((choice) => (
                         <option key={choice.value} value={choice.value}>
-                          {label} · {choice.name}
+                          {cleanChoiceName(option, choice.name)}
                         </option>
                       ))}
                     </optgroup>
                   ) : (
                     <option key={item.value} value={item.value}>
-                      {label} · {item.name}
+                      {cleanChoiceName(option, item.name)}
                     </option>
                   ),
                 )}
               </>
             )}
-          </Select>
-        </FormControl>
+          </select>
+        </label>
       </Tooltip>
     )
   }
 
   return (
     <div className="composer-config" aria-label="ACP 会话配置">
-      {loading && options.length === 0 && (
-        <small role="status">正在加载配置能力…</small>
+      {loading && toolbarOptions.length === 0 && (
+        <small className="composer-config-note" role="status">
+          加载配置…
+        </small>
       )}
       {toolbarOptions.map(renderSelect)}
-      {extraOptions.length > 0 && (
-        <>
-          <Button
-            size="small"
-            onClick={(event) => setMoreAnchor(event.currentTarget)}
-          >
-            更多配置
-          </Button>
-          <Popover
-            open={Boolean(moreAnchor)}
-            anchorEl={moreAnchor}
-            onClose={() => {
-              setMoreAnchor(null)
-              setMoreSearch('')
-            }}
-            anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
-            transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-          >
-            <Stack spacing={1} sx={{ p: 1.5, minWidth: 260, maxWidth: 340 }}>
-              <InputBase
-                size="small"
-                fullWidth
-                placeholder="搜索配置项…"
-                value={moreSearch}
-                inputProps={{ 'aria-label': '搜索更多配置' }}
-                onChange={(event) => setMoreSearch(event.target.value)}
-                sx={{ border: 1, borderColor: 'divider', borderRadius: 1, px: 1, py: 0.25 }}
-              />
-              {filteredExtra.length === 0 ? (
-                <Typography variant="caption" color="text.secondary">
-                  无匹配配置项
-                </Typography>
-              ) : (
-                filteredExtra.map((option) => (
-                  <Stack key={option.id} spacing={0.25}>
-                    {renderSelect(option)}
-                    {option.description && (
-                      <Typography variant="caption" color="text.secondary">
-                        {option.description}
-                      </Typography>
-                    )}
-                  </Stack>
-                ))
-              )}
-              <Button
-                size="small"
-                disabled={busy}
-                onClick={() => {
-                  void update({}, true)
-                  setMoreAnchor(null)
-                  setMoreSearch('')
-                }}
-              >
-                恢复默认
-              </Button>
-            </Stack>
-          </Popover>
-        </>
-      )}
-      {options.length > 0 && (
-        <Button size="small" disabled={busy} onClick={() => void update({}, true)}>
-          恢复默认
-        </Button>
-      )}
       {waiting && (
-        <small role="status">
-          当前生效：
-          {toolbarOptions.map((option) => String(option.currentValue)).join(' · ')} · 下一轮生效
+        <small className="composer-config-note" role="status">
+          下一轮生效
         </small>
       )}
       {invalidSelections.length > 0 && (
-        <small role="alert">
-          所选配置已失效（{invalidSelections.join('，')}），请重新选择
-        </small>
+        <small role="alert">配置已失效（{invalidSelections.join('，')}），请重新选择</small>
       )}
       {error && (
         <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-          <small role="alert">{error}</small>
+          <small role="alert" className="composer-config-error" title={error}>
+            配置加载失败
+          </small>
           <Button
             size="small"
             disabled={busy || loading}
             onClick={() => setReloadNonce((n) => n + 1)}
+            sx={{ minWidth: 0, px: 0.75, py: 0, fontSize: '11px', lineHeight: 1.5 }}
           >
             重试
           </Button>

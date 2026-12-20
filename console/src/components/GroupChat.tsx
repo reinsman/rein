@@ -14,6 +14,7 @@ import type { Agent } from '../types'
 import { RunInteraction, RunMessages } from './AgentChat'
 import { HandoffLinks } from './HandoffLinks'
 import { ChatText } from './ChatContent'
+import { formatChatTime } from './chatTime'
 import { taskMentionKey } from './chatMentions'
 import { GroupComposer } from './GroupComposer'
 import { Action, AgentAvatar, Icon } from './shared'
@@ -235,10 +236,7 @@ export function GroupChat({
                         : (agent?.name ?? message.agent_id ?? '系统')}
                     </strong>
                     <time dateTime={new Date(message.created_at).toISOString()}>
-                      {new Date(message.created_at).toLocaleTimeString('zh-CN', {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
+                      {formatChatTime(message.created_at)}
                     </time>
                   </div>
                   <Paper elevation={0} className="message-bubble">

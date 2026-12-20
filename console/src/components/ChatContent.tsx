@@ -17,15 +17,31 @@ import { ChatMentionContext, mentionsIn, mentionsUser } from './chatMentions'
 
 type FileReference = { path: string; line?: number }
 const fileToken =
-  /(?<![\p{L}\p{N}@/.:\\])(?:file:\/\/|\/(?!\/)|\.{1,2}\/|[\p{L}\p{N}_.-]+\/)[^\s<>()[\]"'“”‘’，。；！？、]+/gu
+  /(?<![\p{L}\p{N}@/.:\\])(?:file:\/\/|\/(?!\/)|\.{1,2}\/|[A-Za-z0-9_.-]+\/)[^\s<>()[\]"'“”‘’，。；！？、]+/gu
+const commonFileExtension =
+  /\.(?:c|cjs|conf|cpp|css|csv|env|go|h|hpp|htm|html|ini|java|jpeg|jpg|js|json|jsx|kt|less|lock|log|lua|md|mjs|pdf|php|png|py|rb|rs|sass|scss|sh|sql|svelte|svg|swift|toml|ts|tsx|txt|vue|webp|xml|yaml|yml|zsh)$/i
 
-function fileReference(input: string, workspace?: string): FileReference | null | undefined {
+function isLikelyFilePath(target: string, hasLine: boolean, fromLink: boolean) {
+  if (fromLink) return true
+  if (/^(?:file:|\/|\.{1,2}\/)/i.test(target)) return true
+  if (target.includes('/')) {
+    return /^[A-Za-z0-9_.~/-]+$/.test(target) && (hasLine || /\.[A-Za-z0-9]{1,10}$/.test(target))
+  }
+  return hasLine || commonFileExtension.test(target)
+}
+
+function fileReference(
+  input: string,
+  workspace?: string,
+  fromLink = false,
+): FileReference | null | undefined {
   const target = input.replace(/(?::(\d+)(?::\d+)?|#L(\d+))$/, '')
   const suffix = input.slice(target.length).match(/\d+/)
   if (!target || /^(?:#|\?|\/\/)/.test(target)) return undefined
   const fileUrl = /^file:/i.test(target)
   if (!fileUrl && /^[a-z][a-z\d+.-]*:/i.test(target)) return undefined
   if (!fileUrl && !target.includes('/') && !/\.[\p{L}\p{N}]+$/u.test(target)) return undefined
+  if (!isLikelyFilePath(target, !!suffix, fromLink)) return undefined
   if (!workspace) return null
   let path: string
   try {
@@ -201,7 +217,7 @@ export function ChatMarkdown({
                   ? child.children[0].value
                   : undefined
             if (typeof target !== 'string') continue
-            const file = fileReference(target, workspace)
+            const file = fileReference(target, workspace, child.tagName === 'a')
             if (file) {
               parent.children.splice(
                 index,
@@ -274,7 +290,12 @@ export function ChatMarkdown({
   )
   return (
     <>
-      <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[transform]} components={components}>
+      <Markdown
+        remarkPlugins={[remarkGfm]}
+        rehypePlugins={[transform]}
+        skipHtml
+        components={components}
+      >
         {text}
       </Markdown>
       <Dialog open={!!selected} onClose={close} fullWidth maxWidth="md">

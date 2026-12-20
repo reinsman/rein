@@ -179,25 +179,28 @@ export function SessionUsageBadge({
 
   const effective = sessionId && usage?.session_id === sessionId ? usage : null
   const effectiveTask = taskId && taskSummary?.task_id === taskId ? taskSummary : null
-  if (!effective || (!effective.context && effective.turn_count === 0)) return null
+  const ctx = effective?.context
+  if (!effective || !ctx || ctx.used === null || ctx.size === null || ctx.size <= 0) return null
 
-  const contextLabel =
-    effective.context && effective.context.used !== null && effective.context.size !== null
-      ? `上下文 ${formatCompact(effective.context.used)} / ${formatCompact(effective.context.size)}`
-      : '用量详情'
+  const ratio = Math.min(1, Math.max(0, ctx.used / ctx.size))
+  const percent = Math.round(ratio * 100)
+  const tone = percent >= 90 ? 'danger' : percent >= 75 ? 'warn' : 'normal'
+  const contextLabel = `${formatCompact(ctx.used)} / ${formatCompact(ctx.size)}`
 
   return (
     <>
-      <Button
-        size="small"
-        variant="text"
-        className="session-usage-trigger"
+      <button
+        type="button"
+        className={`session-usage-trigger tone-${tone}`}
         aria-label="会话上下文与用量"
+        title={`当前上下文占用 ${contextLabel}（${percent}%），点击查看用量详情`}
         onClick={(e) => setAnchor(e.currentTarget)}
-        sx={{ minWidth: 0, px: 0.75, textTransform: 'none', fontSize: '0.75rem' }}
       >
-        {contextLabel}
-      </Button>
+        <span className="session-usage-bar" aria-hidden="true">
+          <span className="session-usage-fill" style={{ width: `${Math.max(4, percent)}%` }} />
+        </span>
+        <span className="session-usage-text">{contextLabel}</span>
+      </button>
       <Popover
         open={Boolean(anchor)}
         anchorEl={anchor}

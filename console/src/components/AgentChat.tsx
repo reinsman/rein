@@ -50,6 +50,7 @@ import {
 } from '../services/localService'
 import { Action, AgentAvatar, ChatSendButton, Icon } from './shared'
 import { ChatMarkdown, ChatText } from './ChatContent'
+import { formatChatTime } from './chatTime'
 import { runMentionKey, taskMentionKey } from './chatMentions'
 import {
   taskMessagePreview,
@@ -960,10 +961,7 @@ export function AgentChat({
                         item.message.agent_id}
                     </strong>
                     <time dateTime={new Date(item.message.created_at).toISOString()}>
-                      {new Date(item.message.created_at).toLocaleTimeString('zh-CN', {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
+                      {formatChatTime(item.message.created_at)}
                     </time>
                   </div>
                   <Paper elevation={0} className="message-bubble">
@@ -1118,53 +1116,60 @@ export function AgentChat({
                 if (action) void send(action === 'steer')
               }}
             />
-            <ComposerConfig agent={agent.id} session={persistedSession} active={!!active} draft={draftConfig} onDraft={setDraftConfig} />
+            {active && (
+              <div className="composer-active-hint">
+                {canGuide
+                  ? `Enter 排队 · ${steerShortcut} 立即指导`
+                  : useBackendInbox && inbox.protocolVersion === 1
+                    ? 'ACP v1 不支持运行中指导，请使用排队发送'
+                    : 'Enter 排队，结束后发送'}
+              </div>
+            )}
             <div className="composer-actions">
-              <span className="hub-connection-note">
-                {active
-                  ? canGuide
-                    ? `Enter 排队 · ${steerShortcut} 立即指导`
-                    : useBackendInbox && inbox.protocolVersion === 1
-                      ? 'ACP v1 不支持运行中指导，请使用排队发送'
-                      : 'Enter 排队，结束后发送'
-                  : 'ACP Agent'}
-              </span>
-              <span className="spacer" />
-              <SessionUsageBadge
-                sessionId={
-                  active?.run.sessionId || persistedSession || undefined
-                }
-                tick={`${visible.length}:${visible[visible.length - 1]?.run.state || ''}:${visible[visible.length - 1]?.events.length || 0}`}
-              />
-              {active && !readOnly && (canGuide || useBackendInbox) && (
-                <Button
-                  size="small"
-                  title={
-                    canGuide
-                      ? `${steerShortcut} 立即指导（Steer）`
-                      : '当前连接不支持运行中 Steer（需要已验证的 ACP v2），请使用排队发送（Queue）'
-                  }
-                  disabled={!canGuide || loading || sending || !agent.online || !draft.trim()}
-                  onClick={() => void send(true)}
-                >
-                  发送指导
-                </Button>
-              )}
-              <ChatSendButton
-                label={active ? '排队发送' : '发送消息按钮'}
-                sendMode={sendMode}
+              <ComposerConfig
+                agent={agent.id}
+                session={persistedSession}
                 active={!!active}
-                canGuide={canGuide}
-                disabled={
-                  loading ||
-                  switching ||
-                  sending ||
-                  (!useBackendInbox && !!queued) ||
-                  !agent.online ||
-                  !draft.trim()
-                }
-                className="send-button"
+                draft={draftConfig}
+                onDraft={setDraftConfig}
               />
+              <div className="composer-actions-right">
+                <SessionUsageBadge
+                  sessionId={
+                    active?.run.sessionId || persistedSession || undefined
+                  }
+                  tick={`${visible.length}:${visible[visible.length - 1]?.run.state || ''}:${visible[visible.length - 1]?.events.length || 0}`}
+                />
+                {active && !readOnly && (canGuide || useBackendInbox) && (
+                  <Button
+                    size="small"
+                    title={
+                      canGuide
+                        ? `${steerShortcut} 立即指导（Steer）`
+                        : '当前连接不支持运行中 Steer（需要已验证的 ACP v2），请使用排队发送（Queue）'
+                    }
+                    disabled={!canGuide || loading || sending || !agent.online || !draft.trim()}
+                    onClick={() => void send(true)}
+                  >
+                    发送指导
+                  </Button>
+                )}
+                <ChatSendButton
+                  label={active ? '排队发送' : '发送消息按钮'}
+                  sendMode={sendMode}
+                  active={!!active}
+                  canGuide={canGuide}
+                  disabled={
+                    loading ||
+                    switching ||
+                    sending ||
+                    (!useBackendInbox && !!queued) ||
+                    !agent.online ||
+                    !draft.trim()
+                  }
+                  className="send-button"
+                />
+              </div>
             </div>
           </Paper>
         )}
@@ -1683,10 +1688,7 @@ export function RunMessages({
   const waiting = ['RUN_STATE_WAITING_APPROVAL', 'RUN_STATE_WAITING_INPUT'].includes(
     record.run.state,
   )
-  const when = new Date(record.created_at).toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-  })
+  const when = formatChatTime(record.created_at)
   const lastItem = Array.from(items.values()).at(-1)
   const answer = done && lastItem?.kind === 'text' && !lastItem.reasoning ? lastItem.text : ''
   const elapsed = record.run.finishedAt
@@ -1836,10 +1838,7 @@ export function RunMessages({
                 dateTime={new Date(record.run.finishedAt).toISOString()}
                 title="本轮回答结束时间"
               >
-                {new Date(record.run.finishedAt).toLocaleTimeString('zh-CN', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}
+                {formatChatTime(record.run.finishedAt)}
               </time>
             ) : done ? (
               <span className="hub-state-label">结束时间未记录</span>
