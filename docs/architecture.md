@@ -192,6 +192,7 @@ Console 通过全局 SSE 接收侧栏资源摘要。打开 Spec 或需求群聊�
 - 优先复用 Live Session，v2 支持 `session/resume` 和回放边界 `ReplayComplete`，v1 按能力 `session/resume` / `session/load`。缺失会话或恢复能力时通过本地历史、Checkpoint、Handoff 和 Spec Revision 重建上下文。工作区检查由 Agent 执行，Rein 不调用 Git 或扫描工作区生成快照。
 - 仅显式 `Permissions::ReadOnly` 使用共享目录锁，其余执行角色使用独占锁。Review 允许按 Agent 策略进行验证、生成报告，Coding 负责修复；服务端按任务范围、角色和有效令牌校验业务提交。
 - SQLite 使用 WAL（`synchronous=NORMAL`、4 连接池）。流式 Text/Reasoning 增量在 120ms（上限 32 KiB）窗口内合并落库。任务通过 `rein todo result submit` / `rein todo review submit` 持久化收据；协议结束和消息确认不单独决定业务结算。
+- 流式文本保留 ACP 提供的消息 ID（包括 v2 到统一事件的转换）。没有消息 ID 的 v1 流按连续文本、思考和工具操作的边界分段。Console 将结束前的最终回复与执行过程分别展示，并可从旧记录的流式增量恢复被合并的回复。
 
 ## 消息与用量
 

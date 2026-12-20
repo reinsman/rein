@@ -1596,25 +1596,61 @@ export function RunMessages({
   }, [done])
   const items = new Map<
     string,
-    | { kind: 'text'; text: string; reasoning: boolean }
+    | { kind: 'text'; text: string; reasoning: boolean; itemId: string }
     | { kind: 'tool'; tool: NonNullable<AgentEvent['tool']> }
   >()
   const errors: string[] = []
   let interaction: Interaction | undefined
+  const legacySegments = new Map<string, string[]>()
+  let activeLegacyText: string | undefined
   for (const event of record.events) {
     if (event.text) {
       const item = event.text
-      const key = `${item.reasoning ? 'reasoning' : 'text'}:${item.itemId}`
+      const baseKey = `${item.reasoning ? 'reasoning' : 'text'}:${item.itemId}`
+      let key = baseKey
+      let text = item.text
+      // Older runtimes aggregated anonymous ACP chunks by kind for the entire
+      // turn. Recover their original ordering from the saved streaming deltas.
+      if (/^[0-9a-f-]{36}:(answer|thought)$/.test(item.itemId)) {
+        const segments = legacySegments.get(baseKey) ?? []
+        if (item.complete && segments.length > 0) {
+          key = segments[segments.length - 1]
+          const prefix = segments.slice(0, -1).map((id) => {
+            const segment = items.get(id)
+            return segment?.kind === 'text' ? segment.text : ''
+          }).join('')
+          if (text.startsWith(prefix)) {
+            text = text.slice(prefix.length)
+          } else {
+            // Keep the authoritative snapshot when some historical deltas are missing.
+            for (const id of segments.slice(0, -1)) items.delete(id)
+          }
+          if (activeLegacyText === baseKey) activeLegacyText = undefined
+        } else if (!item.complete) {
+          if (activeLegacyText !== baseKey) {
+            key = segments.length ? `${baseKey}:${event.sequence}` : baseKey
+            segments.push(key)
+            legacySegments.set(baseKey, segments)
+          } else {
+            key = segments[segments.length - 1]
+          }
+          activeLegacyText = baseKey
+        }
+      } else if (!item.complete) {
+        activeLegacyText = undefined
+      }
       const previous = items.get(key)
       items.set(key, {
         kind: 'text',
         text: item.complete
-          ? item.text
-          : (previous?.kind === 'text' ? previous.text : '') + item.text,
+          ? text
+          : (previous?.kind === 'text' ? previous.text : '') + text,
         reasoning: item.reasoning,
+        itemId: item.itemId,
       })
     }
     if (event.tool) {
+      activeLegacyText = undefined
       const key = `tool:${event.tool.callId}`
       const previous = items.get(key)
       const tool = previous?.kind === 'tool' ? previous.tool : undefined
@@ -1628,7 +1664,10 @@ export function RunMessages({
         },
       })
     }
-    if (event.interaction) interaction = event.interaction
+    if (event.interaction) {
+      activeLegacyText = undefined
+      interaction = event.interaction
+    }
     if (event.error) {
       const message = chatErrorMessage(event.error.message)
       if (!errors.includes(message)) errors.push(message)
@@ -1708,7 +1747,7 @@ export function RunMessages({
         <ChatMarkdown
           text={item.text}
           run={record.run}
-          receipt={runMentionKey(record.run.id, id.slice('text:'.length))}
+          receipt={runMentionKey(record.run.id, item.itemId)}
         />
       </div>
     )

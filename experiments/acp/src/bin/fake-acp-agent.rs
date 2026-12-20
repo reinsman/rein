@@ -423,7 +423,15 @@ async fn main() -> Result<()> {
                         }
                         std::process::exit(17);
                     }
-                    if prompt == "execution" || prompt == "execution-pause" || prompt == "arguments-large" {
+                    if prompt == "execution-banner" {
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(),
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+                                TextContent::new("Agent startup announcement"),
+                            ))),
+                        ))?;
+                    }
+                    if prompt == "execution" || prompt == "execution-banner" || prompt == "execution-pause" || prompt == "arguments-large" {
                         connection.send_notification(SessionNotification::new(
                             request.session_id.clone(),
                             SessionUpdate::AgentThoughtChunk(ContentChunk::new(
@@ -439,7 +447,7 @@ async fn main() -> Result<()> {
                                     .status(ToolCallStatus::Completed),
                             ),
                         ))?;
-                        if prompt == "execution" {
+                        if prompt == "execution" || prompt == "execution-banner" {
                             connection.send_notification(SessionNotification::new(request.session_id.clone(),
                                 SessionUpdate::ToolCall(ToolCall::new("read-tool", "read").raw_input(serde_json::json!({"path":"missing.txt"})).status(ToolCallStatus::Failed))))?;
                         }

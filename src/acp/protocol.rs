@@ -501,11 +501,11 @@ pub fn v2_update_to_v1(
     let mapped = match update {
         v2::schema::SessionUpdate::AgentMessageChunk(chunk) => {
             let block = v2_content_to_v1(&chunk.content)?;
-            v1::schema::SessionUpdate::AgentMessageChunk(v1::schema::ContentChunk::new(block))
+            v1::schema::SessionUpdate::AgentMessageChunk(v1::schema::ContentChunk::new(block).message_id(v1::schema::MessageId::new(chunk.message_id.to_string())))
         }
         v2::schema::SessionUpdate::AgentThoughtChunk(chunk) => {
             let block = v2_content_to_v1(&chunk.content)?;
-            v1::schema::SessionUpdate::AgentThoughtChunk(v1::schema::ContentChunk::new(block))
+            v1::schema::SessionUpdate::AgentThoughtChunk(v1::schema::ContentChunk::new(block).message_id(v1::schema::MessageId::new(chunk.message_id.to_string())))
         }
         v2::schema::SessionUpdate::ToolCallUpdate(tc) => {
             let v = serde_json::to_value(tc).ok()?;
@@ -631,6 +631,25 @@ impl ConnectTo<Client> for ManagedTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v2_text_updates_preserve_protocol_message_ids() {
+        use v2::schema::{ContentBlock, ContentChunk, MessageId, SessionUpdate, TextContent};
+        let session = v2::schema::SessionId::new("session");
+        let content = || ContentBlock::Text(TextContent::new("text"));
+        let answer = SessionUpdate::AgentMessageChunk(ContentChunk::new(content(), MessageId::new("answer-id")));
+        let thought = SessionUpdate::AgentThoughtChunk(ContentChunk::new(content(), MessageId::new("thought-id")));
+        for (update, expected) in [(answer, "answer-id"), (thought, "thought-id")] {
+            let mapped = v2_update_to_v1(&session, &update).unwrap();
+            match mapped.update {
+                v1::schema::SessionUpdate::AgentMessageChunk(chunk)
+                | v1::schema::SessionUpdate::AgentThoughtChunk(chunk) => {
+                    assert_eq!(chunk.message_id.unwrap().to_string(), expected);
+                }
+                _ => panic!("expected mapped text chunk"),
+            }
+        }
+    }
 
     #[test]
     fn background_status_state_machine_handles_unreported_empty_active_and_omitted() {

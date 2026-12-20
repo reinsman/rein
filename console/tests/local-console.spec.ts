@@ -799,7 +799,7 @@ test('Agent process is collapsed as a group with timing and hover actions', asyn
   await page.getByRole('button', { name: '与pi对话', exact: true }).click()
   await expect(page.getByRole('log')).toHaveAttribute('aria-busy', 'false')
   await page.getByRole('button', { name: '新对话', exact: true }).click()
-  await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('execution')
+  await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('execution-banner')
   await page.getByRole('button', { name: '发送消息按钮' }).click()
   const response = page.locator('.agent-message').last()
   await expect(response.locator('.hub-final-answer')).toHaveText('Hello 1')
@@ -808,6 +808,7 @@ test('Agent process is collapsed as a group with timing and hover actions', asyn
   const tool = response.locator('.hub-tool').filter({ hasText: '已运行 bash' })
   const actions = response.locator('div.hub-message-actions')
   await expect(progress).not.toHaveAttribute('open')
+  await expect(progress.getByText('Agent startup announcement', { exact: true })).toBeHidden()
   await expect(progress.locator(':scope > summary')).toContainText('用时')
   await expect(response.locator('.message-author time')).toHaveAttribute('datetime', /T.*Z$/)
   await expect(response.locator('.message-author')).not.toContainText('已完成')
@@ -829,6 +830,7 @@ test('Agent process is collapsed as a group with timing and hover actions', asyn
   await progress.locator(':scope > summary').focus()
   await page.keyboard.press('Enter')
   await expect(reasoning).toBeVisible()
+  await expect(progress.getByText('Agent startup announcement', { exact: true })).toBeVisible()
   await expect(response.locator('.hub-tool')).toHaveCount(2)
   await expect(tool.locator('summary')).toContainText('ls -la')
   await expect(tool).toHaveCSS('border-top-width', '0px')
@@ -870,6 +872,40 @@ test('Agent process is collapsed as a group with timing and hover actions', asyn
   await expect(mobileResponse.locator('div.hub-message-actions')).toHaveCSS('opacity', '1')
   await mobilePage.screenshot({ path: 'test-results/chat-collapsed-mobile.png', fullPage: true })
   await mobile.close()
+})
+
+test('legacy anonymous ACP chunks recover a reply after startup and tools', async ({ page }) => {
+  const turn = '11111111-1111-4111-8111-111111111111'
+  const text = (kind: 'answer' | 'thought', text: string, complete = false) => ({
+    type: 'text', item_id: `${turn}:${kind}`, text, complete, reasoning: kind === 'thought',
+  })
+  const events = [
+    text('answer', 'Legacy startup announcement'),
+    text('thought', 'First thought'),
+    { type: 'tool', call_id: 'legacy-tool', name: 'bash', input: {}, output: {}, complete: true },
+    text('thought', 'Second thought'),
+    text('answer', 'Hello from '),
+    text('answer', 'Peter.'),
+    text('answer', 'Legacy startup announcementHello from Peter.', true),
+    text('thought', 'First thoughtSecond thought', true),
+  ].map((event, index) => ({ sequence: index + 1, event }))
+  const record = {
+    run: { run_id: 'legacy-acp-run', attempt_id: 'legacy-attempt', session_id: 'legacy-acp-session', state: 'completed', cancel_requested: false, last_sequence: events.length },
+    agent_id: 'pi', prompt: 'hello', created_at: '2026-11-11T15:12:00Z', version: '1', events, command_acks: [],
+  }
+  await page.route('**/api/agents/pi/history?**', (route) => route.fulfill({ json: {
+    runs: [record], sessions: [{ id: 'legacy-acp-session', prompt: 'hello' }], session_id: 'legacy-acp-session', next_cursor: '', stream_cursor: '0',
+  } }))
+  await page.goto('/')
+  await page.getByRole('button', { name: '与pi对话', exact: true }).click()
+  const response = page.locator('.agent-message').last()
+  await expect(response.locator('.hub-final-answer')).toHaveText('Hello from Peter.')
+  const progress = response.locator('.hub-progress')
+  await expect(progress.getByText('Legacy startup announcement', { exact: true })).toBeHidden()
+  await progress.locator(':scope > summary').click()
+  await expect(progress.getByText('Legacy startup announcement', { exact: true })).toBeVisible()
+  await expect(progress.locator('.hub-reasoning')).toHaveCount(2)
+  await expect(progress.getByText('Hello from Peter.', { exact: true })).toHaveCount(0)
 })
 
 test('intermediate replies stay inside the process and old records do not invent timing', async ({

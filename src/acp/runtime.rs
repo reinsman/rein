@@ -302,6 +302,7 @@ struct EventStream {
     sequence: u64,
     text: BTreeMap<(String, bool), String>,
     text_order: Vec<(String, bool)>,
+    anonymous_text: Option<(bool, String)>,
     tool_names: HashMap<String, String>,
     tool_inputs: HashMap<String, Value>,
     turn_id: String,
@@ -330,8 +331,19 @@ impl EventStream {
             .await
     }
 
-    async fn text(&mut self, id: String, text: String, reasoning: bool) -> Result<()> {
-        let id = format!("{}:{id}", self.turn_id);
+    async fn text(&mut self, message_id: Option<MessageId>, text: String, reasoning: bool) -> Result<()> {
+        let id = if let Some(message_id) = message_id {
+            self.anonymous_text = None;
+            format!("{}:message:{message_id}", self.turn_id)
+        } else if let Some((kind, id)) = &self.anonymous_text {
+            if *kind == reasoning {
+                id.clone()
+            } else {
+                self.start_anonymous_text(reasoning)
+            }
+        } else {
+            self.start_anonymous_text(reasoning)
+        };
         let key = (id.clone(), reasoning);
         if !self.text.contains_key(&key) {
             self.text_order.push(key.clone());
@@ -346,7 +358,14 @@ impl EventStream {
         .await
     }
 
+    fn start_anonymous_text(&mut self, reasoning: bool) -> String {
+        let id = format!("{}:chunk:{}", self.turn_id, self.sequence + 1);
+        self.anonymous_text = Some((reasoning, id.clone()));
+        id
+    }
+
     async fn finish_text(&mut self) -> Result<()> {
+        self.anonymous_text = None;
         for (id, reasoning) in std::mem::take(&mut self.text_order) {
             let text = self
                 .text
@@ -368,26 +387,17 @@ impl EventStream {
         // fields used by chat and workflow.
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
-                let id = serde_json::to_value(&chunk)?
-                    .get("messageId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("answer")
-                    .to_owned();
                 if let ContentBlock::Text(text) = chunk.content {
-                    self.text(id, text.text, false).await?;
+                    self.text(chunk.message_id, text.text, false).await?;
                 }
             }
             SessionUpdate::AgentThoughtChunk(chunk) => {
-                let id = serde_json::to_value(&chunk)?
-                    .get("messageId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("thought")
-                    .to_owned();
                 if let ContentBlock::Text(text) = chunk.content {
-                    self.text(id, text.text, true).await?;
+                    self.text(chunk.message_id, text.text, true).await?;
                 }
             }
             SessionUpdate::ToolCall(call) => {
+                self.anonymous_text = None;
                 let id = call.tool_call_id.to_string();
                 self.tool_names.insert(id.clone(), call.title.clone());
                 if let Some(input) = &call.raw_input {
@@ -411,6 +421,7 @@ impl EventStream {
                 .await?;
             }
             SessionUpdate::ToolCallUpdate(call) => {
+                self.anonymous_text = None;
                 let id = call.tool_call_id.to_string();
                 if let Some(input) = &call.fields.raw_input {
                     self.tool_inputs.insert(id.clone(), input.clone());
@@ -483,6 +494,7 @@ impl AcpRuntime {
             sequence: 0,
             text: Default::default(),
             text_order: vec![],
+            anonymous_text: None,
             tool_names: Default::default(),
             tool_inputs: Default::default(),
             turn_id: String::new(),
@@ -633,6 +645,7 @@ impl AcpRuntime {
                         stream.notification(notification.update).await?
                     }
                     Event::Permission { request, reply } => {
+                        stream.anonymous_text = None;
                         let automatic = match self.permissions {
                             Permissions::ReadOnly
                                 if scoped_review_cli(
