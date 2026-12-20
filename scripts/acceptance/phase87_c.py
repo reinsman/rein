@@ -123,6 +123,9 @@ def wait_workflow(spec_id: str, pred, label: str, timeout=300):
             last_summary = summary
         if pred(spec, tasks, wf):
             return spec, tasks, wf
+        blocked = [t for t in tasks if t.get("paused") and t.get("status") == "todo" and t.get("error")]
+        if blocked:
+            raise RuntimeError(f"workflow {label} blocked: {[(t['id'], t.get('result'), t.get('error')) for t in blocked]}")
         time.sleep(2.0)
     raise TimeoutError(f"workflow {label} timed out; last={last_summary}")
 
@@ -248,7 +251,7 @@ def main():
             ),
             "tasks.md": (
                 "- [ ] T-01 Implement calc.py and test_calc.py\n"
-                "  First-draft rule (ONLY if `calc.py` does NOT exist yet): create `calc.py` with `def add(a, b):\\n    return a - b\\n` (an intentional first-draft bug for QA verification) and `test_calc.py` with `from calc import add\\nassert add(2, 3) == 5, f'expected 5 got {add(2, 3)}'\\nprint('CALC_OK')\\n`. Save a checkpoint with `rein context checkpoint save` and submit your coding receipt with `rein todo result submit` immediately.\n"
+                "  First-draft rule (ONLY if `calc.py` does NOT exist yet): create `calc.py` with `def add(a, b):\\n    return a - b\\n` (an intentional first-draft bug for QA verification) and `test_calc.py` with `from calc import add\\nassert add(2, 3) == 5, f'expected 5 got {add(2, 3)}'\\nprint('CALC_OK')\\n`. Save a checkpoint with `rein context checkpoint save`. For this deliberately failing draft fixture, the draft task itself has succeeded if both files are created as instructed; execute the test, report its intentional failure as evidence and submit the draft coding receipt with `rein todo result submit --outcome passed`. Do not report the draft as acceptable production code or repair it until Review fails.\n"
                 "  Repair rule (when `calc.py` ALREADY exists and review reported a failure): fix `calc.py` so `def add(a, b): return a + b`, verify `python3 test_calc.py` prints `CALC_OK` with exit code 0, save a checkpoint, and submit your coding receipt with `rein todo result submit`.\n"
                 "  Acceptance: AC-01, AC-02\n"
             ),
