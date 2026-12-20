@@ -203,6 +203,9 @@ export function AgentChat({
   const [switching, setSwitching] = useState(false)
   const [archived, setArchived] = useState(false)
   const selectedSummary = sessions.find(({ id }) => id === session)
+  const persistedSession = selectedSummary || records.some(({ run }) => run.sessionId === session)
+    ? session
+    : ''
   const scopeReadOnly =
     archived || (spec?.session_id === session && !!spec?.agent_id && spec.agent_id !== agent.id)
   const readOnly = scopeReadOnly || (!contextId && !!selectedSummary?.context)
@@ -266,17 +269,17 @@ export function AgentChat({
     return () => onForkVisibilityChange?.(false)
   }, [hasSideChat, onForkVisibilityChange])
   useEffect(() => {
-    if (!onForkVisibilityChange || !session) return
+    if (!onForkVisibilityChange || !persistedSession) return
     const controller = new AbortController()
     forkRequest.current = controller
-    void localService.chatForks(session, controller.signal).then(
+    void localService.chatForks(persistedSession, controller.signal).then(
       (value) => {
         if (!controller.signal.aborted) setForks(value)
       },
       () => {},
     )
     return () => controller.abort()
-  }, [onForkVisibilityChange, session, forkActivity])
+  }, [onForkVisibilityChange, persistedSession, forkActivity])
   function openFork(record: LoadedRun, source: HTMLElement) {
     forkOpener.current = source
     setMainPaneWidth(undefined)
@@ -539,7 +542,7 @@ export function AgentChat({
   ].sort((a, b) => a.time - b.time)
   const active = visible.find((record) => !terminalRun(record.run))
   const useBackendInbox = !contextPath
-  const inboxSessionId = useBackendInbox ? (active?.run.sessionId || session || undefined) : undefined
+  const inboxSessionId = useBackendInbox ? (active?.run.sessionId || persistedSession || undefined) : undefined
   const inbox = useSessionInbox(inboxSessionId, Boolean(active), visible.length)
   const canGuide =
     !readOnly &&
@@ -1115,7 +1118,7 @@ export function AgentChat({
                 if (action) void send(action === 'steer')
               }}
             />
-            <ComposerConfig agent={agent.id} session={session} active={!!active} draft={draftConfig} onDraft={setDraftConfig} />
+            <ComposerConfig agent={agent.id} session={persistedSession} active={!!active} draft={draftConfig} onDraft={setDraftConfig} />
             <div className="composer-actions">
               <span className="hub-connection-note">
                 {active
@@ -1129,7 +1132,7 @@ export function AgentChat({
               <span className="spacer" />
               <SessionUsageBadge
                 sessionId={
-                  active?.run.sessionId || session || visible[visible.length - 1]?.run.sessionId || undefined
+                  active?.run.sessionId || persistedSession || undefined
                 }
                 tick={`${visible.length}:${visible[visible.length - 1]?.run.state || ''}:${visible[visible.length - 1]?.events.length || 0}`}
               />

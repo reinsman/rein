@@ -2747,8 +2747,22 @@ impl LocalRuntime {
         .bind(context.and_then(|context| context.spec_id.as_deref()))
         .fetch_all(&self.store.pool)
         .await?;
+        let missing_private_session = if context.is_none() && !session.is_empty() {
+            !sessions
+                .iter()
+                .any(|row| row.get::<String, _>("session_id") == session)
+                && !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM local_sessions WHERE id=? AND agent_id=?)",
+                )
+                .bind(session)
+                .bind(agent)
+                .fetch_one(&self.store.pool)
+                .await?
+        } else {
+            false
+        };
         let session = if context.is_none()
-            && (session.is_empty() || self.session_was_deleted(session).await?)
+            && (session.is_empty() || missing_private_session || self.session_was_deleted(session).await?)
         {
             sessions
                 .first()

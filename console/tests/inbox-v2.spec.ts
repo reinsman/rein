@@ -1,6 +1,37 @@
 import { expect, test } from '@playwright/test'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+
+test('an obsolete private session selection does not poll nonexistent Inbox or configuration', async ({ page, request }) => {
+  const { agents } = await (await request.get('/api/agents')).json()
+  const { skills: _skills, ...base } = agents.find((agent: { name: string }) => agent.name === 'codex')
+  const name = 'stale-inbox-session'
+  expect((await request.post('/api/agents', { data: { ...base, name } })).ok()).toBeTruthy()
+  expect((await request.post(`/api/agents/${name}/availability`, { data: { enabled: true } })).ok()).toBeTruthy()
+  const stale = randomUUID()
+  const history = await request.get(`/api/agents/${name}/history?session_id=${stale}`)
+  expect(history.ok()).toBeTruthy()
+  expect((await history.json()).session_id).toBe('')
+
+  const obsoleteRequests: string[] = []
+  page.on('request', (entry) => {
+    if (new URL(entry.url()).pathname.startsWith(`/api/sessions/${stale}/`)) {
+      obsoleteRequests.push(entry.url())
+    }
+  })
+  await page.addInitScript(({ name, stale }) => localStorage.setItem(`rein.session.${name}`, stale), { name, stale })
+  await page.goto('/')
+  await page.getByRole('button', { name: `与${name}对话`, exact: true }).click()
+  const config = page.getByLabel('ACP 会话配置', { exact: true })
+  await expect(config.getByRole('combobox', { name: '模型', exact: true })).toBeVisible()
+  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), `rein.session.${name}`)).toBe('')
+  const inbox = page.waitForResponse((response) => response.url().endsWith('/inbox') && response.request().method() === 'GET')
+  await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('new session')
+  await page.getByRole('button', { name: '发送消息按钮' }).click()
+  expect((await inbox).ok()).toBeTruthy()
+  expect(obsoleteRequests).toEqual([])
+})
 
 test('ACP v2 Steer works live without session/cancel and preserves Inbox Queue across edit/reload/stop/resume', async ({
   page,
