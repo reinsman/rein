@@ -1861,7 +1861,15 @@ impl LocalRuntime {
         if !instructions_text.is_empty() {
             system_instructions.push(instructions_text.clone());
         }
-        system_instructions.push(format!("Rein execution role: {role:?}. Use the scoped rein CLI and run rein context --json to inspect your authorized business operations."));
+        if matches!(role, RunRole::Chat | RunRole::System) {
+            system_instructions.push(format!(
+                "Rein execution role: {role:?}. Respond directly to ordinary conversation. Only when the user's request needs a Rein operation or saved memory, run rein context --json to inspect the authorized actions before using the scoped rein CLI."
+            ));
+        } else {
+            system_instructions.push(format!(
+                "Rein execution role: {role:?}. Use the scoped rein CLI and run rein context --json to inspect your authorized business operations."
+            ));
+        }
         if matches!(role, RunRole::System | RunRole::GroupCoordinator) {
             let skill = crate::agents::skills::platform_skill(&self.directory);
             system_instructions.push(format!(

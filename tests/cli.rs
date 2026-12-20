@@ -485,6 +485,40 @@ fn acp_chat_fork_survives_restart_and_deletes_independently() {
 }
 
 #[test]
+fn private_chat_instructions_make_rein_context_conditional() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("pi", "chat-agent");
+    h.add_acp("pi", "main-agent");
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"main-agent","automatic":false}),
+    );
+    for name in ["chat-agent", "main-agent"] {
+        let run = h.start(name, "hello", None);
+        assert_eq!(h.wait(&run, &["completed", "failed"])["run"]["state"], "completed");
+    }
+    let traces = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
+    let prompts: Vec<Value> = traces
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| entry["method"] == "session/prompt")
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    for (prompt, role) in prompts.iter().zip(["Chat", "System"]) {
+        let blocks = prompt["details"]["prompt"].as_array().unwrap();
+        assert_eq!(blocks.last().unwrap()["text"], "hello");
+        let instructions = blocks[0]["text"].as_str().unwrap();
+        assert!(instructions.contains(&format!("Rein execution role: {role}")));
+        assert!(instructions.contains("Respond directly to ordinary conversation."));
+        assert!(instructions.contains("Only when the user's request needs a Rein operation or saved memory, run rein context --json"));
+        assert!(!instructions.contains("Use the scoped rein CLI and run rein context --json"));
+        assert_eq!(instructions.contains("rein-platform skill"), role == "System");
+    }
+}
+
+#[test]
 fn project_and_agent_instructions_are_frozen_for_acp_session_rebuild() {
     for provider in ["pi", "codex"] {
         let h = Harness::new();
