@@ -149,6 +149,7 @@ def main():
     os.makedirs(APP_DIR, exist_ok=True)
     os.makedirs(f"{WORK_DIR}/codex-dir", exist_ok=True)
     os.makedirs(f"{WORK_DIR}/pi-dir", exist_ok=True)
+    os.makedirs(f"{WORK_DIR}/agent-tmp", exist_ok=True)
 
     try:
         start_daemon()
@@ -161,7 +162,7 @@ def main():
                 "directory": f"{WORK_DIR}/codex-dir",
                 "command": CODEX_BIN,
                 "args": [],
-                "env": {"PATH": agent_path},
+                "env": {"PATH": agent_path, "TMPDIR": f"{WORK_DIR}/agent-tmp"},
                 "env_passthrough": PROXY_VARS,
                 "model": CODEX_MODEL,
                 "reasoning_effort": "low",
@@ -172,7 +173,7 @@ def main():
                 "directory": f"{WORK_DIR}/pi-dir",
                 "command": PI_BIN,
                 "args": [],
-                "env": {"PATH": agent_path},
+                "env": {"PATH": agent_path, "TMPDIR": f"{WORK_DIR}/agent-tmp"},
                 "env_passthrough": ["YICLOUD_API_KEY", *PROXY_VARS],
                 "model": PI_MODEL,
             },
@@ -243,7 +244,7 @@ def main():
             "design.md": (
                 "# Design\n\n"
                 "- Create `calc.py` and `test_calc.py` in the project root directory.\n"
-                "- Review agent MUST execute `python3 test_calc.py` to verify AC-01 and AC-02, MUST NOT edit `calc.py` or `test_calc.py`, and MUST submit `rein todo review submit` with the actual command output as evidence.\n"
+                "- Review agent MUST execute `python3 test_calc.py` to verify AC-01 and AC-02, MUST NOT edit `calc.py` or `test_calc.py`, and MUST submit `rein todo review submit` with the actual command output as evidence. Any temporary verification files must stay inside the isolated project or its configured TMPDIR; remove them when finished.\n"
             ),
             "tasks.md": (
                 "- [ ] T-01 Implement calc.py and test_calc.py\n"
