@@ -5970,6 +5970,9 @@ fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_neve
     assert_eq!(probe_v2["initialized"]["protocolVersion"], 2, "{probe_v2}");
     let probe_v1 = h.api("POST", "/api/agents/agent-v1/probe", json!({}));
     assert_eq!(probe_v1["initialized"]["protocolVersion"], 1, "{probe_v1}");
+    assert_eq!(probe_v1["capabilities"]["steer"], false);
+    assert_eq!(probe_v2["capabilities"]["steer"], true);
+    assert_eq!(probe_v2["capabilities"]["known"], true);
 
     // 2. Run v2 and v1 concurrently side-by-side
     let run_v2 = h.start("agent-v2", "hello", None);
@@ -5990,6 +5993,28 @@ fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_neve
     assert_eq!(st_v2["stop_reason"], "end_turn", "{st_v2}");
     assert_eq!(st_v1["protocol_version"], 1, "{st_v1}");
     assert_eq!(st_v1["foreground_state"], "idle", "{st_v1}");
+    assert_eq!(st_v1["available_actions"]["steer"]["reason"], "unsupported");
+    assert_eq!(st_v2["available_actions"]["steer"]["enabled"], false);
+    // Historic split tool updates are normalized at the API boundary without a storage migration.
+    let run_id = run_v1["run_id"].as_str().unwrap();
+    let attempt_id = run_v1["attempt_id"].as_str().unwrap();
+    for (sequence, event) in [
+        (10001, json!({"type":"tool","name":"edit","call_id":"legacy-edit","complete":false,"input":{"path":"example.rs"}})),
+        (10002, json!({"type":"tool","name":"edit","call_id":"legacy-edit","complete":true,"output":{"details":{"diff":"- 2 old\n+ 2 new"}}})),
+        (10003, json!({"type":"error","code":"execution","message":"Codex rejected thread/resume: no rollout found for thread id"})),
+    ] {
+        let payload = json!({"sequence":sequence,"run_id":run_id,"attempt_id":attempt_id,"event":event});
+        h.sql(&format!("INSERT INTO local_events(run_id,sequence,payload) VALUES('{run_id}',{sequence},'{}')", payload.to_string().replace("\u{27}", "''")));
+    }
+    let history = h.get(&run_v1);
+    let events = history["events"].as_array().unwrap();
+    let change = events.iter().find(|e| e["sequence"] == 10002).unwrap();
+    assert_eq!(change["event"]["file_changes"][0]["path"], "example.rs");
+    assert_eq!(change["event"]["file_changes"][0]["lines"][1]["next"], 2);
+    let error = events.iter().find(|e| e["sequence"] == 10003).unwrap();
+    assert_eq!(error["event"]["code"], "session_history_missing");
+    assert!(!error["event"]["message"].as_str().unwrap().contains("Codex"));
+
     let cli_cfg_v2: Value =
         serde_json::from_str(&h.ok(&["session", "config", "get", sid_v2, "--json"])).unwrap();
     assert_eq!(cli_cfg_v2["session_state"]["protocol_version"], 2);

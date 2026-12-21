@@ -123,7 +123,11 @@ impl IntoResponse for ApiError {
             Some("CONFLICT") => StatusCode::CONFLICT,
             _ => StatusCode::BAD_REQUEST,
         };
-        (status, Json(json!({"error":format!("{:#}", self.0)}))).into_response()
+        let message = format!("{:#}", self.0);
+        (status, Json(json!({
+            "error": crate::acp::presentation::error_message(&message),
+            "code": crate::acp::presentation::error_code(&message).or_else(|| self.0.downcast_ref::<crate::CommandError>().map(|err| err.code.as_str())).unwrap_or("request_failed")
+        }))).into_response()
     }
 }
 pub fn listen_address() -> Result<SocketAddr> {

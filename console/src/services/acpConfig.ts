@@ -21,6 +21,7 @@ export type ConfigOption = {
 export type Capabilities = {
   config_options: ConfigOption[]
   initialized: unknown
+  capabilities: { known: boolean; steer: boolean | null; resume: boolean | null; quota: boolean | null; model: boolean; thought_level: boolean; mode: boolean; queue: boolean; notify: boolean }
   stale: boolean
   last_error?: string
 }

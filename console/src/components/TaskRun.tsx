@@ -2,7 +2,6 @@ import { ComposerConfig } from './ComposerConfig'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Alert, Button, InputBase, Paper } from '@mui/material'
 import {
-  chatErrorMessage,
   localService,
   request,
   toUpdate,
@@ -235,7 +234,7 @@ export function TaskRun({
     } catch (failure) {
       setSendError(
         failure instanceof Error
-          ? chatErrorMessage(failure.message, current)
+          ? failure.message
           : '发送失败，消息已保留。',
       )
     } finally {

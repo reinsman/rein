@@ -51,6 +51,8 @@ export type SessionRuntimeState = {
   pause_reason: string | null
   active_turn_id: string | null
   updated_at: string | null
+  capabilities: { steer: boolean | null; queue: boolean; notify: boolean }
+  available_actions: { steer: { enabled: boolean; reason: string }; stop_background: { enabled: boolean }; resume_dispatch: { enabled: boolean } }
   live_worker: {
     protocol_version: number | null
     active: boolean
@@ -191,6 +193,7 @@ export type AgentRun = {
   usage?: RunUsage
   effectiveConfig?: ConfigOption[]
 }
+export type FileChange = { path: string; kind: string; format: string; destination?: string | null; text: string; lines: { text: string; old?: number; next?: number; kind?: "add" | "delete" | "hunk" }[] }
 export type AgentEvent = {
   attempt: { runId: string; attemptId: string }
   sequence: string
@@ -201,6 +204,7 @@ export type AgentEvent = {
     name: string
     inputJson: string
     outputJson: string
+    fileChanges?: FileChange[]
     complete: boolean
     isError: boolean
   }
@@ -282,6 +286,7 @@ interface LocalRecord {
   version: string
   events: { sequence: number; event: Record<string, unknown> }[]
   command_acks: RunRecord['command_acks']
+  error_code?: string | null
 }
 const stateName = (state: string) => `RUN_STATE_${state.toUpperCase()}`
 function toRun(run: LocalRun, agentId: string): AgentRun {
@@ -332,6 +337,7 @@ export function toUpdate(record: LocalRecord): RunUpdate {
           name: String(item.name),
           inputJson: encode(item.input),
           outputJson: encode(item.output),
+          fileChanges: item.file_changes as FileChange[] | undefined,
           complete: !!item.complete,
           isError: !!item.is_error,
         }
@@ -354,7 +360,7 @@ export function toUpdate(record: LocalRecord): RunUpdate {
     events.push({
       attempt: { runId: run.id, attemptId: run.attemptId },
       sequence: '0',
-      error: { code: 'execution', message: record.run.error },
+      error: { code: record.error_code ?? 'execution', message: record.run.error },
     })
   return { ...record, run, events }
 }
@@ -668,18 +674,6 @@ export function instructionError(ack: NonNullable<RunRecord['command_acks']>[num
   return ack.state === 'COMMAND_ACK_STATE_REJECTED'
     ? `Agent 未接收指导：${ack.errorCode}`
     : '暂时无法确认 Agent 是否接收，请查看指导记录后再决定是否重试。'
-}
-export function chatErrorMessage(message: string, previous?: RunUpdate) {
-  const missingCodexHistory = (error: string) =>
-    error.startsWith('Codex rejected thread/resume:') &&
-    error.includes('no rollout found for thread id')
-  if (
-    missingCodexHistory(message) ||
-    (message === 'previous execution could not confirm shutdown; start a new conversation' &&
-      previous?.events.some((event) => event.error && missingCodexHistory(event.error.message)))
-  )
-    return '当前 Codex 配置目录找不到这条会话的历史记录，无法继续原会话。'
-  return message
 }
 export function decodeJson<T = Record<string, unknown>>(value: string): T {
   if (!value) return {} as T

@@ -78,9 +78,8 @@ export function useSessionInbox(sessionId: string | undefined, active: boolean, 
   )
   const steerMessages = messages.filter((m) => m.delivery_mode === 'steer')
   const notifications = messages.filter((m) => m.delivery_mode === 'notify' && m.state === 'unread')
-  const protocolVersion = sessionState?.protocol_version ?? null
-  const canSteer = Boolean(active && protocolVersion === 2 && sessionState?.live_worker?.active &&
-    (sessionState.foreground_state === 'running' || sessionState.foreground_state === 'requires_action'))
+  const canSteer = Boolean(active && sessionState?.available_actions?.steer.enabled)
+  const steerUnsupported = sessionState?.available_actions?.steer.reason === 'unsupported'
   const paused = Boolean(sessionState?.auto_dispatch_paused)
   const pauseReason = sessionState?.pause_reason ?? null
 
@@ -176,7 +175,7 @@ export function useSessionInbox(sessionId: string | undefined, active: boolean, 
     pendingMessages,
     notifications,
     steerMessages,
-    protocolVersion,
+    steerUnsupported,
     canSteer,
     paused,
     pauseReason,

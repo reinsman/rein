@@ -39,7 +39,6 @@ import type {
   RunUpdate,
 } from '../services/localService'
 import {
-  chatErrorMessage,
   decodeJson,
   instructionError,
   localService,
@@ -678,7 +677,7 @@ export function AgentChat({
     } catch (failure) {
       setError(
         failure instanceof Error
-          ? chatErrorMessage(failure.message, visible.at(-1))
+          ? failure.message
           : '发送失败，消息已保留，请重试。',
       )
     } finally {
@@ -1119,8 +1118,8 @@ export function AgentChat({
               <div className="composer-active-hint">
                 {canGuide
                   ? `Enter 排队 · ${steerShortcut} 立即指导`
-                  : useBackendInbox && inbox.protocolVersion === 1
-                    ? 'ACP v1 不支持运行中指导，请使用排队发送'
+                  : useBackendInbox && inbox.steerUnsupported
+                    ? '当前 Agent 不支持运行中指导，请使用排队发送'
                     : 'Enter 排队，结束后发送'}
               </div>
             )}
@@ -1601,7 +1600,7 @@ export function RunMessages({
   const items = new Map<
     string,
     | { kind: 'text'; text: string; reasoning: boolean; itemId: string }
-    | { kind: 'tool'; tool: NonNullable<AgentEvent['tool']>; legacyCommand?: string }
+    | { kind: 'tool'; tool: NonNullable<AgentEvent['tool']> }
   >()
   const errors: string[] = []
   let interaction: Interaction | undefined
@@ -1658,19 +1657,13 @@ export function RunMessages({
       const key = `tool:${event.tool.callId}`
       const previous = items.get(key)
       const tool = previous?.kind === 'tool' ? previous.tool : undefined
-      let legacyCommand = previous?.kind === 'tool' ? previous.legacyCommand : undefined
-      const inputJson = event.tool.inputJson || tool?.inputJson || ''
-      if (!inputJson && (tool?.name === 'bash' || legacyCommand) && event.tool.name && event.tool.name !== 'bash') {
-        legacyCommand = event.tool.name
-      }
       items.set(key, {
         kind: 'tool',
-        legacyCommand,
         tool: {
           ...tool,
           ...event.tool,
-          name: legacyCommand && !inputJson ? 'bash' : event.tool.name || tool?.name || '',
-          inputJson,
+          name: event.tool.name || tool?.name || '',
+          inputJson: event.tool.inputJson || tool?.inputJson || '',
           outputJson: event.tool.outputJson || tool?.outputJson || '',
         },
       })
@@ -1680,7 +1673,7 @@ export function RunMessages({
       interaction = event.interaction
     }
     if (event.error) {
-      const message = chatErrorMessage(event.error.message)
+      const message = event.error.message
       if (!errors.includes(message)) errors.push(message)
     }
   }
@@ -1709,13 +1702,58 @@ export function RunMessages({
   const renderedItems = Array.from(items, ([id, item]) => {
     if (item.kind === 'tool') {
       const tool = item.tool
-      const parameters = tool.inputJson ? decodeJson(tool.inputJson) : item.legacyCommand ? { command: item.legacyCommand } : null
-      const preview = parameters && Object.values(parameters).find((value) => typeof value === 'string')
+      const parameters = tool.inputJson
+        ? decodeJson<Record<string, unknown>>(tool.inputJson)
+        : null
+      const command = parameters && typeof parameters.command === 'string' ? parameters.command : undefined
+      const cwd = parameters && typeof parameters.cwd === 'string' ? parameters.cwd : undefined
+      const preview =
+        command ??
+        (parameters && Object.values(parameters).find((value) => typeof value === 'string'))
       const output = tool.outputJson ? decodeJson<Record<string, unknown>>(tool.outputJson) : null
-      const terminalOutput = output && typeof output.terminal_output === 'string' ? output.terminal_output : undefined
-      const outputText = terminalOutput === undefined
-        ? output === null ? 'Agent 未上报结果' : JSON.stringify(output, null, 2)
-        : `${terminalOutput}${output?.exit_code == null ? '' : `\n退出码：${output.exit_code}`}${output?.signal == null ? '' : `\n信号：${output.signal}`}`
+      const terminalOutput =
+        output && typeof output.terminal_output === 'string' ? output.terminal_output : undefined
+      const exitCode =
+        output && typeof output.exit_code === 'number' ? output.exit_code : undefined
+      const signal =
+        output && output.signal != null && String(output.signal) !== ''
+          ? String(output.signal)
+          : undefined
+      const isShell = command !== undefined || terminalOutput !== undefined || exitCode !== undefined
+      const formatPrettyText = (raw: string) => {
+        const trimmed = raw.trim()
+        if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+          try {
+            return JSON.stringify(JSON.parse(trimmed), null, 2)
+          } catch {
+            return raw
+          }
+        }
+        return raw
+      }
+      const trimmedTerminal = terminalOutput !== undefined ? terminalOutput.replace(/\n+$/, '') : undefined
+      const isTerminalStub =
+        Array.isArray(output) &&
+        output.length > 0 &&
+        output.every((item) => item && typeof item === 'object' && (item as { type?: unknown }).type === 'terminal')
+      const displayOutput =
+        trimmedTerminal !== undefined
+          ? trimmedTerminal
+            ? formatPrettyText(trimmedTerminal)
+            : ''
+          : output === null
+            ? 'Agent 未上报结果'
+            : isTerminalStub || Object.keys(output).every((k) => k === 'exit_code' || k === 'signal')
+              ? ''
+              : JSON.stringify(output, null, 2)
+      const extraParams =
+        parameters && command !== undefined
+          ? Object.fromEntries(
+              Object.entries(parameters).filter(([k]) => k !== 'command' && k !== 'cwd'),
+            )
+          : parameters
+      const hasExtraParams = extraParams !== null && Object.keys(extraParams).length > 0
+
       return (
         <details className={`hub-tool${tool.isError ? ' hub-tool-error' : ''}`} key={id}>
           <summary className="hub-activity-summary">
@@ -1723,16 +1761,57 @@ export function RunMessages({
             <span className="hub-activity-label">
               {tool.complete ? (tool.isError ? '执行失败' : '已运行') : '正在运行'} {tool.name}
             </span>
-            <span className="hub-activity-preview">{preview}</span>
+            {preview && <span className="hub-activity-preview">{preview}</span>}
+            {exitCode !== undefined && exitCode !== 0 && (
+              <span className="hub-tool-exit is-err">exit {exitCode}</span>
+            )}
             <span className="hub-activity-chevron">
               <Icon name="down" size={12} />
             </span>
           </summary>
           <div className="hub-activity-content">
-            <strong>参数</strong>
-            <pre>{parameters === null ? 'Agent 未上报参数' : JSON.stringify(parameters, null, 2)}</pre>
-            <strong>结果</strong>
-            <pre>{outputText}</pre>
+            {isShell ? (
+              <div className="hub-terminal">
+                {command !== undefined && (
+                  <div className="hub-terminal-cmd">
+                    <span className="hub-terminal-prompt" aria-hidden="true">$</span>
+                    <code>{command}</code>
+                    {cwd && (
+                      <span className="hub-terminal-cwd" title={cwd}>
+                        {cwd.split('/').filter(Boolean).slice(-2).join('/')}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {hasExtraParams && (
+                  <pre className="hub-terminal-params">{JSON.stringify(extraParams, null, 2)}</pre>
+                )}
+                {displayOutput && <pre className="hub-terminal-out">{displayOutput}</pre>}
+                {(exitCode !== undefined || signal !== undefined) && (
+                  <div className="hub-terminal-meta">
+                    {exitCode !== undefined && (
+                      <span className={exitCode === 0 ? 'is-ok' : 'is-err'}>
+                        退出码：{exitCode}
+                      </span>
+                    )}
+                    {signal !== undefined && <span>信号：{signal}</span>}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="hub-tool-card">
+                {hasExtraParams && (
+                  <div className="hub-tool-section">
+                    <span className="hub-tool-section-label">参数</span>
+                    <pre>{JSON.stringify(extraParams, null, 2)}</pre>
+                  </div>
+                )}
+                <div className="hub-tool-section">
+                  <span className="hub-tool-section-label">结果</span>
+                  <pre>{displayOutput || '无输出'}</pre>
+                </div>
+              </div>
+            )}
           </div>
         </details>
       )
@@ -1864,7 +1943,7 @@ export function RunMessages({
             </span>
           )}
           {errors.map((error, index) => (
-            <Alert severity="error" key={index}>
+            <Alert severity="error" key={index} className="hub-run-error">
               {error}
             </Alert>
           ))}

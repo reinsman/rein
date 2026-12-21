@@ -101,9 +101,35 @@ test('completed runs expose file diffs outside the collapsed process, including 
     },
     { call_id: 'read', name: 'read', input: { path: 'read-only.ts' }, complete: true },
   ]
+  const change = (path: string, kind: string, lines: Record<string, unknown>[], destination?: string) => ({
+    path, kind, format: kind === 'write' ? 'write' : 'unified', lines, destination,
+  })
+  // The API supplies normalized rows for both adapters, including split updates.
+  const normalized: Record<string, ReturnType<typeof change>[]> = {
+    codex: [change(`${workspace}/${path}`, 'modify', [
+      { text: '--- a/config.ts' }, { text: '+++ b/config.ts' },
+      { text: '@@ -9,2 +19,3 @@', kind: 'hunk' }, { text: ' keep', old: 9, next: 19 },
+      { text: '-old', old: 10, kind: 'delete' }, { text: '+new', next: 20, kind: 'add' },
+      { text: '+extra', next: 21, kind: 'add' },
+      { text: '@@ -41 +52 @@', kind: 'hunk' }, { text: '-old2', old: 41, kind: 'delete' },
+      { text: '+change2', next: 52, kind: 'add' },
+    ])],
+    edit: [change(path, 'modify', [
+      { text: '-new', old: 7, kind: 'delete' }, { text: '+newer', next: 7, kind: 'add' },
+      { text: '+next', next: 8, kind: 'add' }, { text: ' same', old: 8, next: 9 },
+    ])],
+    write: [change('notes.md', 'write', [
+      { text: '<script>alert("plain text")</script>', next: 1 }, { text: 'long line '.repeat(100), next: 2 },
+    ])],
+    add: [change('added.JSON', 'add', [{ text: '+hello', next: 1, kind: 'add' }, { text: '+--- data', next: 2, kind: 'add' }])],
+    delete: [change('removed.png', 'delete', [{ text: '-goodbye', old: 1, kind: 'delete' }])],
+    rename: [change('before.ts', 'modify', [], `${workspace}/after.ts`)],
+    extra: [change(`${workspace}/src/extra.tar.gz`, 'add', [{ text: '+extra', next: 1, kind: 'add' }]),
+      change(`${workspace}-other/outside`, 'delete', [{ text: '-outside', old: 1, kind: 'delete' }])],
+  }
   const events = tools.map((tool, index) => ({
     sequence: index + 1,
-    event: { type: 'tool', ...tool },
+    event: { type: 'tool', ...tool, file_changes: tool.complete ? normalized[tool.call_id] ?? [] : [] },
   }))
   await page.route('**/api/agents/codex/history?**', (route) =>
     route.fulfill({

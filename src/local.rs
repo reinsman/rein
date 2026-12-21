@@ -78,6 +78,7 @@ pub struct RunRecord {
     pub version: String,
     pub events: Vec<LocalEvent>,
     pub command_acks: Vec<Value>,
+    pub error_code: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -486,6 +487,7 @@ impl LocalRuntime {
                 } else if auth_scope != "default" {
                     return Ok(json!({
                         "agent": name,
+                        "capabilities": crate::acp::presentation::capabilities(&outcome.initialized.raw, &serde_json::to_value(&outcome.options)?),
                         "initialized": outcome.initialized.raw,
                         "config_options": serde_json::to_value(&outcome.options)?,
                         "working_directory": cwd.to_string_lossy(),
@@ -627,7 +629,7 @@ impl LocalRuntime {
             .bind(name)
             .fetch_optional(&self.store.pool)
             .await?;
-        Ok(if let Some(row) = row {
+        let mut result = if let Some(row) = row {
             let initialized: String = row.get("initialized");
             let options: Option<String> = row.get("session_options");
             let saved: Option<String> = row.get("config_fingerprint");
@@ -637,7 +639,9 @@ impl LocalRuntime {
                 "last_error":row.get::<Option<String>,_>("last_error"),"stale":saved.as_deref()!=Some(fingerprint.as_str()) || row.get::<bool,_>("expired")})
         } else {
             json!({"agent":name,"initialized":null,"config_options":[],"stale":true})
-        })
+        };
+        result["capabilities"] = crate::acp::presentation::capabilities(&result["initialized"], &result["config_options"]);
+        Ok(result)
     }
 
     pub async fn session_state(&self, id: &str) -> Result<Value> {
@@ -655,12 +659,12 @@ impl LocalRuntime {
         .await?;
         let session_key = format!("{agent_id}:{id}");
         let live = self.acp_pool.session_status(&session_key).await;
-        if let Some(row) = row {
+        let mut result = if let Some(row) = row {
             let snap: Option<String> = row.get("background_snapshot");
             let snapshot_val = snap
                 .as_deref()
                 .and_then(|s| serde_json::from_str::<Value>(s).ok());
-            Ok(json!({
+            json!({
                 "session_id": id,
                 "agent_id": agent_id,
                 "protocol_version": row.get::<Option<i64>, _>("protocol_version").or_else(|| live.as_ref().and_then(|l| l.protocol_version.map(i64::from))),
@@ -674,9 +678,9 @@ impl LocalRuntime {
                 "active_turn_id": row.get::<Option<String>, _>("active_turn_id"),
                 "updated_at": row.get::<String, _>("updated_at"),
                 "live_worker": live,
-            }))
+            })
         } else {
-            Ok(json!({
+            json!({
                 "session_id": id,
                 "agent_id": agent_id,
                 "protocol_version": live.as_ref().and_then(|l| l.protocol_version),
@@ -690,8 +694,23 @@ impl LocalRuntime {
                 "active_turn_id": Value::Null,
                 "updated_at": Value::Null,
                 "live_worker": live,
-            }))
-        }
+            })
+        };
+        let protocol = live.as_ref().and_then(|l| l.protocol_version.map(u64::from)).or_else(|| result["protocol_version"].as_u64());
+        let active = live.as_ref().is_some_and(|l| l.active);
+        let foreground = result["foreground_state"].as_str();
+        let steer = live.as_ref().is_some_and(|l| l.protocol_version == Some(2)) && active &&
+            matches!(foreground, Some("running" | "requires_action")) &&
+            result["replaying"] == false && result["active_turn_id"].is_string() && self.has_active_session(id).await;
+        let uncertain: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM acp_inbox_messages WHERE session_id=? AND state='uncertain')")
+            .bind(id).fetch_one(&self.store.pool).await?;
+        result["available_actions"] = json!({
+            "steer": {"enabled":steer,"reason": if protocol == Some(1) {"unsupported"} else if steer {"available"} else {"session_not_ready"}},
+            "stop_background": {"enabled": !active && matches!(result["background_state"].as_str(), Some("active" | "anomalous"))},
+            "resume_dispatch": {"enabled": result["auto_dispatch_paused"] == true && !uncertain}
+        });
+        result["capabilities"] = json!({"steer":protocol.map(|p| p == 2),"queue":true,"notify":true});
+        Ok(result)
     }
 
     pub async fn inbox_list(&self, session_id: &str) -> Result<Value> {
@@ -750,7 +769,8 @@ impl LocalRuntime {
                 let status = self.acp_pool.session_status(&session_key).await;
                 let proto = status.as_ref().and_then(|s| s.protocol_version);
                 ensure!(
-                    proto == Some(2) && status.as_ref().is_some_and(|s| s.active),
+                    proto == Some(2) && status.as_ref().is_some_and(|s| s.active)
+                        && self.session_state(session_id).await?["available_actions"]["steer"]["enabled"] == true,
                     "Steer requires a verified active ACP v2 connection (current: {}); use Queue instead",
                     proto.map(|v| format!("v{v}")).unwrap_or_else(|| "inactive".into())
                 );
@@ -1687,10 +1707,16 @@ impl LocalRuntime {
             if let Some(owner) = row.get::<Option<String>, _>("task_id") {
                 ensure!(context.task_id.as_ref() == Some(&owner), "task session requires its owning task");
             }
-            ensure!(
-                row.get::<i64, _>("blocked") == 0,
-                "previous execution could not confirm process cleanup"
-            );
+            if row.get::<i64, _>("blocked") != 0 {
+                let prior: Option<String> = sqlx::query_scalar("SELECT json_extract(snapshot,'$.error') FROM local_runs WHERE session_id=? ORDER BY rowid DESC LIMIT 1")
+                    .bind(&session_id).fetch_optional(&self.store.pool).await?.flatten();
+                if let Some(message) = prior.as_deref()
+                    && let Some(code) = crate::acp::presentation::error_code(message)
+                {
+                    return Err(crate::agent_access::error(code, crate::acp::presentation::error_message(message)));
+                }
+                anyhow::bail!("previous execution could not confirm process cleanup");
+            }
             if reset_backend {
                 None
             } else {
@@ -2687,21 +2713,63 @@ impl LocalRuntime {
         .bind(events_after as i64)
         .fetch_all(&self.store.pool)
         .await?;
+        let events: Vec<LocalEvent> = events.iter().map(|payload| serde_json::from_str(payload)).collect::<Result<_, _>>()?;
+        // Only replay earlier updates for calls present in this incremental response.
+        let tool_ids: std::collections::BTreeSet<_> = events.iter()
+            .filter(|event| event.event["type"] == "tool")
+            .filter_map(|event| event.event["call_id"].as_str())
+            .collect();
+        let mut previous_events = Vec::new();
+        if events_after > 0 && !tool_ids.is_empty() {
+            let previous: Vec<String> = sqlx::query_scalar(
+                "SELECT payload FROM local_events WHERE run_id=? AND sequence<=? AND json_extract(payload,'$.event.type')='tool' AND json_extract(payload,'$.event.call_id') IN (SELECT value FROM json_each(?)) ORDER BY sequence",
+            )
+            .bind(id)
+            .bind(events_after as i64)
+            .bind(serde_json::to_string(&tool_ids)?)
+            .fetch_all(&self.store.pool)
+            .await?;
+            previous_events = previous.iter().map(|payload| serde_json::from_str::<LocalEvent>(payload)).collect::<Result<_, _>>()?;
+        }
         let acks: Vec<String> =
             sqlx::query_scalar("SELECT ack FROM local_commands WHERE run_id=? ORDER BY rowid")
                 .bind(id)
                 .fetch_all(&self.store.pool)
                 .await?;
+        let mut run: LocalRun = serde_json::from_str(row.get("snapshot"))?;
+        let mut tools: HashMap<String, Value> = HashMap::new();
+        let mut normalized = Vec::new();
+        for mut event in previous_events.into_iter().chain(events) {
+            if event.event["type"] == "tool" {
+                if let Some(id) = event.event["call_id"].as_str().map(str::to_owned) {
+                    let previous = tools.entry(id).or_insert(json!({}));
+                    crate::acp::presentation::normalize_tool(&mut event.event, previous);
+                    *previous = event.event.clone();
+                    previous.as_object_mut().expect("tool event object").remove("file_changes");
+                }
+            }
+            if event.event["type"] == "error" {
+                if let Some(message) = event.event["message"].as_str().map(str::to_owned) {
+                    if let Some(code) = crate::acp::presentation::error_code(&message) {
+                        event.event["code"] = json!(code);
+                        event.event["message"] = json!(crate::acp::presentation::error_message(&message));
+                    }
+                }
+            }
+            if event.sequence > events_after { normalized.push(event); }
+        }
+        let error_code = run.error.as_deref().and_then(crate::acp::presentation::error_code).map(str::to_owned);
+        if let Some(message) = &run.error {
+            run.error = Some(crate::acp::presentation::error_message(message).to_owned());
+        }
         Ok(RunRecord {
-            run: serde_json::from_str(row.get("snapshot"))?,
+            run,
             agent_id: row.get("agent_id"),
             prompt: row.get("prompt"),
             created_at: row.get("created_at"),
             version: row.get::<i64, _>("version").to_string(),
-            events: events
-                .iter()
-                .map(|e| serde_json::from_str(e))
-                .collect::<Result<_, _>>()?,
+            events: normalized,
+            error_code,
             command_acks: acks
                 .iter()
                 .map(|e| serde_json::from_str(e))

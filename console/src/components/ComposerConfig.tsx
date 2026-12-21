@@ -120,7 +120,7 @@ export function ComposerConfig({
     const loadCapabilities = async (markUncreated: boolean) => {
       const result = await acpConfig.capabilities(agent, controller.signal)
       if (cancelled) return
-      const needsProbe = !result.initialized || result.stale
+      const needsProbe = !result.capabilities?.known || result.stale
       if (needsProbe) {
         setLoaded({
           scope,
@@ -170,7 +170,7 @@ export function ComposerConfig({
             if (result.available.length === 0) {
               const caps = await acpConfig.capabilities(agent, controller.signal)
               if (cancelled) return
-              if (!caps.initialized || caps.stale) {
+              if (!caps.capabilities?.known || caps.stale) {
                 setLoaded({
                   scope,
                   state: result,

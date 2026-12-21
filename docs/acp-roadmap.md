@@ -774,3 +774,18 @@ cargo +1.89.0 test --locked --test cli workflow_roles_sequence_handoffs_and_resp
 - 持久化任务会话归属，拒绝重试后的旧会话投递。按同一任务尝试的 Delivery 修复快照中断导致的 Run 关联丢失。删除会话时一并清理 Inbox。
 
 新增回归 `late_stop_is_idempotent_only_for_the_finished_attempt`、`recovery_distinguishes_capacity_waiters_from_started_deliveries`、`live_autonomous_turn_gates_next_prompt_before_observer_persistence`、`shared_dispatch_gate_recovery_and_transactional_settlement` 与 `acp_inbox_dispatch_recovers_and_slow_steer_does_not_lock_workflow` 覆盖共享准入、事务回滚、过期领取、自主轮次和恢复，以及回执等待期间的业务隔离。`cargo test --locked` 全量 Rust 测试通过 112 项（27 项单元测试、8 项 ACP Client 集成测试、77 项 CLI/daemon 集成测试）。独立 ACP 实验 `cargo test --locked --manifest-path experiments/acp/Cargo.toml` 通过 10 项。
+
+### Phase 10 — 统一 Agent 能力和展示接口
+
+- [x] Agent API 返回统一的 `capabilities`，覆盖 Steer、会话恢复、Quota、配置类别和队列能力。
+- [x] Session API 返回 `available_actions`，由后端判断运行中指导、停止后台工作与恢复自动投递的可用性。
+- [x] 前端移除协议版本与 Worker 生命周期的操作判断，使用能力与操作可用性展示界面。
+- [x] 后端统一会话历史缺失错误码 `session_history_missing`，前端展示 API 的错误消息。
+- [x] 在 API 读取边界合并部分工具更新，统一文件变更数据及旧的 Shell 调用描述，前端仅渲染。
+- 回归覆盖 v1/v2 能力与操作状态、未知能力、历史工具更新、Diff 行号及错误分类，保留已有 ACP 流程回归。
+
+验收记录：
+
+- `cargo test --locked -- --test-threads=4`：31 项单元、8 项 ACP Client、77 项 CLI/daemon 回归。
+- `cargo test --locked --manifest-path experiments/acp/Cargo.toml`：10 项协议回归。
+- Console TypeScript 类型检查和 5 项相关 Playwright 回归（ACP 配置能力、动态模式、历史工具及文件变更）。

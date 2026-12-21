@@ -257,3 +257,24 @@ ACP 重构将原先面向特定 Agent 的执行集成逐步统一为官方 SDK �
 - [Console 与 API、SSE 集成](console-integration.md)
 - [CLI 命令与资源操作](cli.md)
 - [开发与测试](development.md)
+
+### ACP 能力与展示接口
+
+ACP v1/v2 的协议协商仍由后端负责。API 在原始协商数据之外返回统一的 `capabilities`，其中尚未探测的协议能力为 `null`，配置选项能力来自标准 `config_options`。Session 状态通过 `available_actions` 描述当前 Steer、停止后台工作和恢复队列投递的可用性。执行请求仍在后端校验当前状态，避免使用过期的 UI 状态。
+
+```mermaid
+flowchart TB
+    Agent["ACP Adapter (v1 / v2)"] --> Runtime["ACP Runtime / WorkerPool"]
+    Runtime --> Store["Run / Event / Inbox"]
+    Runtime --> Capability["能力发现与操作可用性"]
+    Store --> Normalize["事件、错误与文件变更标准化"]
+    Capability --> API["统一 API"]
+    Normalize --> API
+    API --> Console["Console：展示和交互"]
+    Console --> API
+```
+
+- `src/acp/presentation.rs` 统一能力视图、错误分类及文件变更行信息。历史工具事件按调用 ID 合并部分更新，原始输入输出仍可供详情展示。
+- `src/local.rs` 根据真实连接和持久化会话状态返回操作可用性，Steer 入口复用该判断。恢复请求仍校验未确认的 Delivery。
+- 前端使用 `available_actions` 和标准配置选项渲染操作，文件变更展示直接使用后端返回的行号与变更类型。
+- 历史兼容在 API 读取边界完成，保留原始事件存储，无需迁移旧会话数据库。

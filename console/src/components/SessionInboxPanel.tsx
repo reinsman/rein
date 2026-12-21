@@ -15,14 +15,6 @@ function stateLabel(message: InboxMessageRecord): string {
   }
 }
 
-const foregroundLabel: Record<string, string> = {
-  running: '运行中', requires_action: '等待操作', idle: '空闲', unknown: '未知',
-}
-const backgroundLabel: Record<string, string> = {
-  active: '执行中', anomalous: '状态异常', empty: '无活动', unreported: '未上报',
-  timed_out: '已超时', stopped: '已停止',
-}
-
 export function SessionInboxPanel({
   pendingMessages,
   notifications,
@@ -58,22 +50,22 @@ export function SessionInboxPanel({
 }) {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState('')
-  const hasUncertain = pendingMessages.some((m) => m.state === 'uncertain')
   const showPausedBanner = paused
-  const backgroundRunning = sessionState?.background_state === 'active' || sessionState?.background_state === 'anomalous'
+  const showStopBackground = Boolean(sessionState?.available_actions?.stop_background.enabled)
+  const showReplaying = Boolean(sessionState?.replaying)
 
-  if (!inboxError && !showPausedBanner && pendingMessages.length === 0 && notifications.length === 0 && !sessionState?.protocol_version) return null
+  if (!inboxError && !showPausedBanner && pendingMessages.length === 0 && notifications.length === 0 && !showStopBackground && !showReplaying) return null
 
   return (
     <Stack spacing={0.75} sx={{ mb: 1 }} className="session-inbox-panel">
-      {sessionState?.protocol_version && (
+      {(showReplaying || showStopBackground) && (
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-          <Typography variant="caption" color="text.secondary" role="status" aria-label="ACP 会话状态">
-            ACP v{sessionState.protocol_version} · 前台 {foregroundLabel[sessionState.foreground_state] ?? sessionState.foreground_state}
-            {' · 后台 '}{backgroundLabel[sessionState.background_state] ?? sessionState.background_state}
-            {sessionState.replaying ? ' · 恢复历史中' : ''}
-          </Typography>
-          {backgroundRunning && !sessionState.live_worker?.active && (
+          {showReplaying && (
+            <Typography variant="caption" color="text.secondary" role="status">
+              正在恢复历史…
+            </Typography>
+          )}
+          {showStopBackground && (
             <Button size="small" color="error" disabled={stopping} onClick={() => void onStopBackground()}>
               停止后台工作
             </Button>
@@ -104,7 +96,7 @@ export function SessionInboxPanel({
             <Button
               size="small"
               color="inherit"
-              disabled={resuming || hasUncertain}
+              disabled={resuming || !sessionState?.available_actions?.resume_dispatch.enabled}
               onClick={() => void onResume()}
             >
               恢复投递

@@ -16,15 +16,13 @@ import {
   FileVideoCamera,
   type LucideIcon,
 } from 'lucide-react'
-import { decodeJson, type AgentEvent, type RunUpdate } from '../services/localService'
+import { type AgentEvent, type RunUpdate } from '../services/localService'
 import { Icon } from './shared'
 
 type Tool = NonNullable<AgentEvent['tool']>
-type Format = 'unified' | 'pi' | 'add' | 'delete' | 'write'
+type Format = string
 type Change = { path: string; label: string; text: string; format: Format }
 type DiffLine = { text: string; old?: number; next?: number; kind?: 'add' | 'delete' | 'hunk' }
-
-const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
 
 const fileIcons = new Map<string, LucideIcon>()
 for (const [glyph, extensions] of [
@@ -62,108 +60,14 @@ function relativePath(path: string, directory?: string) {
   return path.replace(/^(\.\/)+/, '')
 }
 
-function toolChanges(tool: Tool, directory?: string): Change[] {
-  // shortcut: only tool-reported changes; workspace snapshots are needed to include shell edits.
-  if (!tool.complete || tool.isError) return []
-  if (!['fileChange', 'edit', 'write'].includes(tool.name)) return []
-  const input = decodeJson(tool.inputJson)
-  if (tool.name === 'fileChange' && Array.isArray(input?.changes)) {
-    return input.changes.flatMap((change: unknown) => {
-      if (!change || typeof change !== 'object') return []
-      const { path, diff, kind } = change as Record<string, unknown>
-      if (typeof path !== 'string' || typeof diff !== 'string') return []
-      const type = typeof kind === 'object' && kind ? (kind as { type?: string }).type : kind
-      const destination =
-        typeof kind === 'object' && kind ? (kind as { move_path?: unknown }).move_path : null
-      return [
-        {
-          path,
-          label:
-            typeof destination === 'string'
-              ? `重命名 → ${relativePath(destination, directory)}`
-              : type === 'add'
-                ? '新增'
-                : type === 'delete'
-                  ? '删除'
-                  : '修改',
-          text: diff,
-          format: type === 'add' || type === 'delete' ? type : 'unified',
-        },
-      ]
-    })
-  }
-  if (typeof input?.path !== 'string') return []
-  if (tool.name === 'edit') {
-    const details = decodeJson<{ details?: { diff?: unknown; patch?: unknown } } | null>(
-      tool.outputJson,
-    )?.details
-    if (typeof details?.patch === 'string' && /^@@ /m.test(details.patch))
-      return [{ path: input.path, label: '修改', text: details.patch, format: 'unified' }]
-    if (typeof details?.diff === 'string')
-      return [
-        {
-          path: input.path,
-          label: '修改',
-          text: details.diff,
-          format: /^@@ /m.test(details.diff) ? 'unified' : 'pi',
-        },
-      ]
-  }
-  if (tool.name === 'write' && typeof input.content === 'string')
-    return [
-      {
-        path: input.path,
-        label: '写入内容（未记录原内容）',
-        text: input.content,
-        format: 'write',
-      },
-    ]
-  return []
-}
-
-function diffLines({ text, format }: Change): DiffLine[] {
-  if (!text) return []
-  let old = 0
-  let next = 0
-  let oldEnd = 0
-  let nextEnd = 0
-  let piOffset = 0
-  return text
-    .replace(/\r?\n$/, '')
-    .split(/\r?\n/)
-    .map((line, index) => {
-      if (format === 'write') return { text: line, next: index + 1 }
-      if (format === 'add') return { text: `+${line}`, next: index + 1, kind: 'add' }
-      if (format === 'delete') return { text: `-${line}`, old: index + 1, kind: 'delete' }
-      if (format === 'pi') {
-        const match = /^([+ -])\s*(\d+) (.*)$/.exec(line)
-        if (!match) return { text: line }
-        const [, sign, number, content] = match
-        const lineNumber = Number(number)
-        if (sign === '+') {
-          piOffset++
-          return { text: `+${content}`, next: lineNumber, kind: 'add' }
-        }
-        if (sign === '-') {
-          piOffset--
-          return { text: `-${content}`, old: lineNumber, kind: 'delete' }
-        }
-        return { text: ` ${content}`, old: lineNumber, next: lineNumber + piOffset }
-      }
-      const hunk = hunkHeader.exec(line)
-      if (hunk) {
-        old = Number(hunk[1])
-        next = Number(hunk[3])
-        oldEnd = old + Number(hunk[2] ?? 1)
-        nextEnd = next + Number(hunk[4] ?? 1)
-        return { text: line, kind: 'hunk' }
-      }
-      if (line.startsWith('+') && next < nextEnd) return { text: line, next: next++, kind: 'add' }
-      if (line.startsWith('-') && old < oldEnd) return { text: line, old: old++, kind: 'delete' }
-      if (line.startsWith(' ') && old < oldEnd && next < nextEnd)
-        return { text: line, old: old++, next: next++ }
-      return { text: line }
-    })
+function toolChanges(tool: Tool, directory?: string): (Change & { lines: DiffLine[] })[] {
+  return (tool.fileChanges ?? []).map((change) => ({
+    ...change,
+    label: change.destination ? `重命名 → ${relativePath(change.destination, directory)}`
+      : change.kind === 'add' ? '新增'
+      : change.kind === 'delete' ? '删除'
+      : change.kind === 'write' ? '写入内容（未记录原内容）' : '修改',
+  }))
 }
 
 function collectChanges(records: RunUpdate[], directory?: string) {
@@ -182,12 +86,7 @@ function collectChanges(records: RunUpdate[], directory?: string) {
     const tools = new Map<string, Tool>()
     for (const { tool } of record.events) {
       if (!tool) continue
-      const previous = tools.get(tool.callId)
-      tools.set(tool.callId, {
-        ...tool,
-        inputJson: tool.inputJson || previous?.inputJson || '',
-        outputJson: tool.outputJson || previous?.outputJson || '',
-      })
+      tools.set(tool.callId, tool)
     }
     for (const tool of tools.values()) {
       for (const change of toolChanges(tool, workspace)) {
@@ -199,7 +98,7 @@ function collectChanges(records: RunUpdate[], directory?: string) {
           known: false,
           changes: [],
         }
-        const lines = diffLines(change)
+        const lines = change.lines
         file.known ||=
           change.format !== 'write' && (!!lines.length || change.label.startsWith('重命名'))
         for (const line of lines) {
