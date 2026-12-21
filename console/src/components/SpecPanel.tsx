@@ -12,6 +12,7 @@ import {
 import { reinService } from '../services/reinService'
 import { preferencesService } from '../services/preferences'
 import { request } from '../services/localService'
+import { sseHub } from '../services/sseHub'
 import { Action, Icon } from './shared'
 import { HandoffLinks } from './HandoffLinks'
 import { MarkdownViewSwitch, MarkdownWorkspace, type MarkdownView } from './MarkdownWorkspace'
@@ -148,13 +149,11 @@ export function SpecPanel({
   const reviews = queue.filter((task) => task.role === 'review' && task.round === spec.round)
   const [resourceVersion, setResourceVersion] = useState<{ id: string }>()
   useEffect(() => {
-    const source = new EventSource(`/api/specs/${encodeURIComponent(spec.id)}/events`)
-    source.addEventListener('revision', () => setResourceVersion({ id: spec.id }))
-    source.addEventListener('resource-error', (event) =>
-      setLoadError(JSON.parse(event.data).error),
-    )
-    source.onerror = () => setLoadError('Spec 实时连接已断开，正在重连…')
-    return () => source.close()
+    return sseHub.subscribeSpec(spec.id, {
+      onRevision: () => setResourceVersion({ id: spec.id }),
+      onError: (error) => setLoadError(error),
+      onConnectionError: () => setLoadError('Spec 实时连接已断开，正在重连…'),
+    })
   }, [spec.id])
   useEffect(() => {
     if (resourceVersion?.id !== spec.id || dirty || saving) return

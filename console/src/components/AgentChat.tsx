@@ -60,6 +60,7 @@ import {
   type WorkflowState,
 } from '../services/workflow'
 import { reinService } from '../services/reinService'
+import { sseHub } from '../services/sseHub'
 import { RunChanges } from './RunChanges'
 import { HandoffLinks } from './HandoffLinks'
 import { chatEnter, steerShortcut, useChatDraft } from './chatDraft'
@@ -396,7 +397,7 @@ export function AgentChat({
   useEffect(() => {
     if (isSideChat && !branchSession) return
     let disposed = false
-    let source: EventSource | undefined
+    let unsubscribeStream: (() => void) | undefined
     let historyController: AbortController | undefined
     let requestNumber = 0
     let fetchingOlder = false
@@ -409,35 +410,34 @@ export function AgentChat({
       setLoadingOlder(false)
     }
     function connect(cursor: string) {
-      source?.close()
+      unsubscribeStream?.()
       streamCursor = cursor
-      const connection = localService.stream(agent.id, cursor)
-      source = connection
-      connection.onopen = () => {
-        if (!disposed && source === connection) setPollError('')
-      }
-      connection.onerror = () => {
-        if (!disposed && source === connection)
-          setPollError('实时连接已断开，正在重连；已有记录仍可查看。')
-      }
-      connection.addEventListener('update', (message) => {
-        if (disposed || source !== connection) return
-        try {
-          const record = toUpdate(JSON.parse(message.data))
-          merge(record)
-          if (!contextId) rememberSession(record)
-          publishRecords()
-        } catch {
-          source?.close()
-          source = undefined
-          setPollError('reind 实时事件无效，请重试加载。')
-        }
-      })
-      connection.addEventListener('stream_error', (message) => {
-        if (!disposed && source === connection) setPollError(message.data)
-      })
-      connection.addEventListener('sessions_deleted', (message) => {
-        if (!disposed && source === connection) forgetSessions(JSON.parse(message.data))
+      unsubscribeStream = sseHub.subscribeAgent(agent.id, {
+        onOpen: () => {
+          if (!disposed) setPollError('')
+        },
+        onError: () => {
+          if (!disposed) setPollError('实时连接已断开，正在重连；已有记录仍可查看。')
+        },
+        onUpdate: (rawRecord) => {
+          if (disposed) return
+          try {
+            const record = toUpdate(rawRecord as Parameters<typeof toUpdate>[0])
+            merge(record)
+            if (!contextId) rememberSession(record)
+            publishRecords()
+          } catch {
+            unsubscribeStream?.()
+            unsubscribeStream = undefined
+            setPollError('reind 实时事件无效，请重试加载。')
+          }
+        },
+        onStreamError: (errorMessage) => {
+          if (!disposed) setPollError(errorMessage)
+        },
+        onSessionsDeleted: (ids) => {
+          if (!disposed) forgetSessions(ids)
+        },
       })
     }
     loadHistory.current = async (requestedSession, older, background = false) => {
@@ -494,8 +494,7 @@ export function AgentChat({
         }
         publishRecords()
         setPollError('')
-        if ((!source || source.readyState === EventSource.CLOSED) && !document.hidden)
-          connect(page.stream_cursor)
+        if (!unsubscribeStream && !document.hidden) connect(page.stream_cursor)
         else if (!streamCursor) streamCursor = page.stream_cursor
       } catch (failure) {
         if (!disposed && !controller.signal.aborted)
@@ -510,8 +509,8 @@ export function AgentChat({
     }
     function visibility() {
       if (document.hidden) {
-        source?.close()
-        source = undefined
+        unsubscribeStream?.()
+        unsubscribeStream = undefined
       } else if (streamCursor) connect(streamCursor)
       else void loadHistory.current(sessionRef.current, false)
     }
@@ -520,7 +519,7 @@ export function AgentChat({
     return () => {
       disposed = true
       historyController?.abort()
-      source?.close()
+      unsubscribeStream?.()
       document.removeEventListener('visibilitychange', visibility)
       loadHistory.current = async () => {}
       cancelHistory.current = () => {}

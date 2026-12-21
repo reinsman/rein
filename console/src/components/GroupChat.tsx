@@ -10,6 +10,7 @@ import {
   type WorkflowState,
 } from '../services/workflow'
 import { localService, terminalRun, type ChatContext } from '../services/localService'
+import { sseHub } from '../services/sseHub'
 import type { Agent } from '../types'
 import { RunInteraction, RunMessages } from './AgentChat'
 import { HandoffLinks } from './HandoffLinks'
@@ -97,16 +98,13 @@ export function GroupChat({
       }
     }
     refresh.current = load
-    const source = new EventSource(
-      `/api/requirements/${encodeURIComponent(requirementId)}/chat/events`,
-    )
-    source.addEventListener('revision', () => void load())
-    source.addEventListener('resource-error', (event) =>
-      setError(JSON.parse(event.data).error),
-    )
-    source.onerror = () => setError('群聊实时连接已断开，正在重连…')
+    const unsubscribe = sseHub.subscribeGroup(requirementId, {
+      onRevision: () => void load(),
+      onError: (message) => setError(message),
+      onConnectionError: () => setError('群聊实时连接已断开，正在重连…'),
+    })
     return () => {
-      source.close()
+      unsubscribe()
       controller.abort()
     }
   }, [requirementId])

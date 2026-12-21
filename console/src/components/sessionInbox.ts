@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { localService, type SessionInboxSnapshot } from '../services/localService'
+import { sseHub } from '../services/sseHub'
 
-export function useSessionInbox(sessionId: string | undefined, active: boolean, tick: number) {
+export function useSessionInbox(sessionId: string | undefined, active: boolean, _tick?: number) {
   const [snapshot, setSnapshot] = useState<SessionInboxSnapshot | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [resuming, setResuming] = useState(false)
   const [stopping, setStopping] = useState(false)
   const requestVersion = useRef(0)
+  const activeRef = useRef(active)
+  useEffect(() => {
+    activeRef.current = active
+  }, [active])
   const [inboxError, setInboxError] = useState('')
 
   const reload = useCallback(
@@ -30,32 +35,38 @@ export function useSessionInbox(sessionId: string | undefined, active: boolean, 
     if (!sessionId) return
     const controller = new AbortController()
     let cancelled = false
-    const fetchInbox = () => {
-      const version = ++requestVersion.current
-      void localService
-        .sessionInbox(sessionId, controller.signal)
-        .then((next) => {
-          if (!cancelled && requestVersion.current === version) {
-            setSnapshot(next)
-            setInboxError('')
-          }
-        })
-        .catch((err: unknown) => {
-          if (!cancelled && requestVersion.current === version && active) {
-            setInboxError(err instanceof Error ? err.message : '读取 Session Inbox 失败')
-          }
-        })
-    }
-    fetchInbox()
-    const timer = window.setInterval(() => {
-      if (!document.hidden) fetchInbox()
-    }, active ? 900 : 2000)
+    const version = ++requestVersion.current
+    void localService
+      .sessionInbox(sessionId, controller.signal)
+      .then((next) => {
+        if (!cancelled && requestVersion.current === version) {
+          setSnapshot(next)
+          setInboxError('')
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled && requestVersion.current === version && activeRef.current) {
+          setInboxError(err instanceof Error ? err.message : '读取 Session Inbox 失败')
+        }
+      })
+
+    const unsubscribe = sseHub.subscribeSessionInbox(sessionId, {
+      onSnapshot: (next) => {
+        if (cancelled) return
+        setSnapshot(next)
+        setInboxError('')
+      },
+      onError: (error) => {
+        if (cancelled || !activeRef.current) return
+        if (error) setInboxError(error)
+      },
+    })
     return () => {
       cancelled = true
+      unsubscribe()
       controller.abort()
-      window.clearInterval(timer)
     }
-  }, [sessionId, active, tick])
+  }, [sessionId])
 
   const effectiveSnapshot = sessionId && snapshot?.session_id === sessionId ? snapshot : null
   const sessionState = effectiveSnapshot?.session_state ?? null

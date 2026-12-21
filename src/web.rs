@@ -27,12 +27,83 @@ use tokio_util::sync::CancellationToken;
 
 include!(concat!(env!("OUT_DIR"), "/console_assets.rs"));
 
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+struct SseSubscription {
+    #[serde(default)]
+    agents: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    sessions: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    specs: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    groups: std::collections::BTreeSet<String>,
+}
+
+#[derive(Default, Clone)]
+struct SseHub {
+    clients:
+        std::sync::Arc<std::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<SseSubscription>>>>,
+}
+
+impl SseHub {
+    fn subscribe_client(&self, client_id: &str) -> tokio::sync::watch::Receiver<SseSubscription> {
+        let mut clients = self.clients.lock().unwrap();
+        if let Some(tx) = clients.get(client_id) {
+            return tx.subscribe();
+        }
+        let (tx, rx) = tokio::sync::watch::channel(SseSubscription::default());
+        clients.insert(client_id.to_owned(), tx);
+        rx
+    }
+
+    fn update_client(&self, client_id: &str, next: SseSubscription) {
+        let mut clients = self.clients.lock().unwrap();
+        if let Some(tx) = clients.get(client_id) {
+            tx.send_if_modified(|current| {
+                if *current == next {
+                    false
+                } else {
+                    *current = next;
+                    true
+                }
+            });
+        } else {
+            let (tx, _) = tokio::sync::watch::channel(next);
+            clients.insert(client_id.to_owned(), tx);
+        }
+    }
+
+    fn remove_client(&self, client_id: &str) {
+        let mut clients = self.clients.lock().unwrap();
+        clients.remove(client_id);
+    }
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    client_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct UpdateSubscriptionsRequest {
+    client_id: String,
+    #[serde(default)]
+    agents: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    sessions: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    specs: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    groups: std::collections::BTreeSet<String>,
+}
+
 #[derive(Clone)]
 struct WebState {
     local: LocalRuntime,
     workflow: crate::workflow::Workflow,
     origin: String,
     stop: CancellationToken,
+    sse_hub: SseHub,
 }
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
 struct ApiError(anyhow::Error);
@@ -77,6 +148,7 @@ pub fn router(
         workflow,
         origin,
         stop,
+        sse_hub: SseHub::default(),
     };
     Router::new()
         .route("/api/agents", get(agents).post(add_agent))
@@ -121,6 +193,7 @@ pub fn router(
         .route("/api/agents/{name}/quota", get(agent_quota))
         .route("/api/agents/{name}/quota/refresh", post(refresh_agent_quota))
         .route("/api/events", get(state_events))
+        .route("/api/events/subscriptions", post(update_event_subscriptions))
         .route("/api/runs", post(create_run))
         .route("/api/runs/{id}", get(run))
         .route("/api/runs/{id}/fork", post(create_chat_fork))
@@ -136,6 +209,7 @@ pub fn router(
             "/api/sessions/{id}/inbox",
             get(session_inbox).post(send_session_inbox),
         )
+        .route("/api/sessions/{id}/inbox/events", get(session_inbox_events))
         .route(
             "/api/sessions/{id}/inbox/resume",
             post(resume_session_inbox),
@@ -1449,6 +1523,21 @@ async fn stop_session(State(s): State<WebState>, Path(id): Path<String>) -> ApiR
 async fn session_inbox(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
     Ok(Json(s.local.inbox_list(&id).await?))
 }
+async fn session_inbox_events(
+    State(s): State<WebState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    resource_events(
+        s.stop.clone(),
+        s.local.subscribe(),
+        s.workflow.subscribe(),
+        Duration::from_secs(5),
+        move || {
+            let (s, id) = (s.clone(), id.clone());
+            async move { s.local.inbox_list(&id).await }
+        },
+    )
+}
 async fn send_session_inbox(
     State(s): State<WebState>,
     Path(id): Path<String>,
@@ -1971,56 +2060,377 @@ async fn group_events(
     ))
 }
 
-async fn state_events(State(s): State<WebState>) -> impl IntoResponse {
-    let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<Event, Infallible>>(8);
-    let mut local_rx = s.local.subscribe();
-    let mut workflow_rx = s.workflow.subscribe();
-    tokio::spawn(async move {
-        let mut previous = HashMap::new();
-        let mut interval = tokio::time::interval(Duration::from_secs(1));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                _ = s.stop.cancelled() => break,
-                _ = tx.closed() => break,
-                _ = interval.tick() => {}
-                Ok(()) = local_rx.changed() => {}
-                Ok(()) = workflow_rx.changed() => {}
-            }
-            // Include file edits made outside the API, just like the JSON agent list.
-            let agents = match agent_views(&s.local) {
-                Ok(agents) => json!({"agents": agents}),
-                Err(error) => json!({"error": format!("{error:#}")}),
-            };
-            let state = s.workflow.snapshot().await;
-            let event_error = |error: anyhow::Error| json!({"error":format!("{error:#}")});
-            let specs = spec_index(&s, &state).await.unwrap_or_else(event_error);
-            let mentions = mention_index(&s, &state).await.unwrap_or_else(event_error);
-            let projects = match s.local.projects() {
-                Ok(projects) => json!({"projects":projects}),
-                Err(error) => json!({"error":format!("{error:#}")}),
-            };
-            for (name, value) in [
-                ("agents", agents),
-                ("roles", json!({"settings":state.settings})),
-                ("projects", projects),
-                ("spec-index", specs),
-                ("task-index", task_index(&state)),
-                ("chat-mentions", mentions),
-            ] {
-                let value = value.to_string();
-                if previous.get(name) == Some(&value) {
-                    continue;
-                }
-                let event = Event::default().event(name).data(value.clone());
+async fn spec_revision_value(s: &WebState, id: &str) -> Result<Value> {
+    use std::os::unix::fs::MetadataExt;
+    let spec = crate::agent_access::visible_spec(&s.workflow, None, id).await?;
+    let directory = s.workflow.spec_dir(&spec);
+    let mut files = Vec::new();
+    for name in [
+        "requirements.md",
+        "design.md",
+        "tasks.md",
+        ".spec-state.json",
+    ] {
+        files.push(match std::fs::metadata(directory.join(name)) {
+            Ok(meta) => Some((
+                meta.ino(),
+                meta.len(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        });
+    }
+    let run: Option<(String, String)> = sqlx::query_as(
+        "SELECT id,json_extract(snapshot,'$.state') FROM local_runs WHERE session_id=? ORDER BY rowid DESC LIMIT 1",
+    )
+    .bind(&spec.session_id)
+    .fetch_optional(&s.local.store.pool)
+    .await?;
+    Ok(json!({"revision": revision((&spec, files, run))}))
+}
+
+async fn group_revision_value(s: &WebState, id: &str) -> Result<Value> {
+    let latest: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(sequence),0) FROM group_messages WHERE requirement_id=?",
+    )
+    .bind(id)
+    .fetch_one(&s.local.store.pool)
+    .await?;
+    type ActiveDispatch = (String, Option<String>, Option<String>, Option<i64>);
+    let active: Vec<ActiveDispatch> = sqlx::query_as(
+        "SELECT d.request_id,r.id,json_extract(r.snapshot,'$.state'),json_extract(r.snapshot,'$.last_sequence')
+         FROM group_dispatches d JOIN group_messages m ON m.id=d.message_id
+         LEFT JOIN local_runs r ON r.request_id=d.request_id WHERE m.requirement_id=? AND d.done=0
+         ORDER BY m.sequence,d.rowid LIMIT 50",
+    )
+    .bind(id)
+    .fetch_all(&s.local.store.pool)
+    .await?;
+    let (project, requirement) = s.workflow.requirement(id)?;
+    Ok(json!({"revision": revision((latest, active, project.name, requirement.title))}))
+}
+
+async fn update_event_subscriptions(
+    State(s): State<WebState>,
+    Json(body): Json<UpdateSubscriptionsRequest>,
+) -> ApiResult {
+    if body.client_id.trim().is_empty() {
+        return Err(anyhow::anyhow!("client_id is required").into());
+    }
+    s.sse_hub.update_client(
+        &body.client_id,
+        SseSubscription {
+            agents: body.agents,
+            sessions: body.sessions,
+            specs: body.specs,
+            groups: body.groups,
+        },
+    );
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn send_sse_event(
+    stop: &CancellationToken,
+    tx: &tokio::sync::mpsc::Sender<std::result::Result<Event, Infallible>>,
+    event: Event,
+) -> bool {
+    tokio::select! {
+        _ = stop.cancelled() => false,
+        result = tx.send(Ok(event)) => result.is_ok(),
+    }
+}
+
+async fn state_events(
+    State(s): State<WebState>,
+    Query(query): Query<EventsQuery>,
+) -> impl IntoResponse {
+    let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<Event, Infallible>>(64);
+
+    // 1. Global state stream (agents, roles, projects, spec-index, task-index, chat-mentions)
+    {
+        let s = s.clone();
+        let tx = tx.clone();
+        let mut local_rx = s.local.subscribe();
+        let mut workflow_rx = s.workflow.subscribe();
+        tokio::spawn(async move {
+            let mut previous = HashMap::new();
+            let mut interval = tokio::time::interval(Duration::from_secs(1));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
                 tokio::select! {
-                    _ = s.stop.cancelled() => return,
-                    result = tx.send(Ok(event)) => { if result.is_err() { return; } }
+                    _ = s.stop.cancelled() => break,
+                    _ = tx.closed() => break,
+                    _ = interval.tick() => {}
+                    Ok(()) = local_rx.changed() => {}
+                    Ok(()) = workflow_rx.changed() => {}
                 }
-                previous.insert(name, value);
+                let agents = match agent_views(&s.local) {
+                    Ok(agents) => json!({"agents": agents}),
+                    Err(error) => json!({"error": format!("{error:#}")}),
+                };
+                let state = s.workflow.snapshot().await;
+                let event_error = |error: anyhow::Error| json!({"error":format!("{error:#}")});
+                let specs = spec_index(&s, &state).await.unwrap_or_else(event_error);
+                let mentions = mention_index(&s, &state).await.unwrap_or_else(event_error);
+                let projects = match s.local.projects() {
+                    Ok(projects) => json!({"projects":projects}),
+                    Err(error) => json!({"error":format!("{error:#}")}),
+                };
+                for (name, value) in [
+                    ("agents", agents),
+                    ("roles", json!({"settings":state.settings})),
+                    ("projects", projects),
+                    ("spec-index", specs),
+                    ("task-index", task_index(&state)),
+                    ("chat-mentions", mentions),
+                ] {
+                    let value = value.to_string();
+                    if previous.get(name) == Some(&value) {
+                        continue;
+                    }
+                    let event = Event::default().event(name).data(value.clone());
+                    if !send_sse_event(&s.stop, &tx, event).await {
+                        return;
+                    }
+                    previous.insert(name, value);
+                }
             }
+        });
+    }
+
+    if let Some(client_id) = query.client_id.filter(|id| !id.trim().is_empty()) {
+        let sub_rx = s.sse_hub.subscribe_client(&client_id);
+
+        // Cleanup client registration when SSE stream closes
+        {
+            let hub = s.sse_hub.clone();
+            let stop = s.stop.clone();
+            let tx_watch = tx.clone();
+            let cid = client_id.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = stop.cancelled() => {}
+                    _ = tx_watch.closed() => {}
+                }
+                hub.remove_client(&cid);
+            });
         }
-    });
+
+        // 2. Subscribed Agents stream (high-frequency run deltas & session deletions)
+        {
+            let s = s.clone();
+            let tx = tx.clone();
+            let mut local_rx = s.local.subscribe();
+            let mut sub = sub_rx.clone();
+            tokio::spawn(async move {
+                let mut versions = HashMap::<String, HashMap<String, (i64, u64)>>::new();
+                let mut deleted_cursors = HashMap::<String, i64>::new();
+                let mut interval = tokio::time::interval(Duration::from_secs(5));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    let agents = sub.borrow().agents.clone();
+                    versions.retain(|agent, _| agents.contains(agent));
+                    deleted_cursors.retain(|agent, _| agents.contains(agent));
+                    for name in &agents {
+                        let deleted_cursor = deleted_cursors.entry(name.clone()).or_insert(0);
+                        let agent_versions = versions.entry(name.clone()).or_default();
+                        let res: Result<()> = async {
+                            let deleted: Vec<(i64, String)> = sqlx::query_as(
+                                "SELECT rowid,session_id FROM local_session_deletions
+                                 WHERE agent_id=? AND rowid>? ORDER BY rowid LIMIT 128",
+                            )
+                            .bind(name)
+                            .bind(*deleted_cursor)
+                            .fetch_all(&s.local.store.pool)
+                            .await?;
+                            if let Some((last, _)) = deleted.last() {
+                                *deleted_cursor = *last;
+                                let ids: Vec<_> = deleted.iter().map(|(_, id)| id).collect();
+                                let event = Event::default()
+                                    .event("agent_sessions_deleted")
+                                    .json_data(json!({ "agent": name, "ids": ids }))?;
+                                if !send_sse_event(&s.stop, &tx, event).await {
+                                    return Ok(());
+                                }
+                            }
+                            let rows = sqlx::query(
+                                "SELECT id,version FROM local_runs WHERE agent_id=? AND NOT EXISTS (SELECT 1 FROM group_agent_sessions g WHERE g.session_id=local_runs.session_id) ORDER BY rowid DESC LIMIT 20",
+                            )
+                            .bind(name)
+                            .fetch_all(&s.local.store.pool)
+                            .await?;
+                            for row in rows.into_iter().rev() {
+                                let id: String = row.get("id");
+                                let version: i64 = row.get("version");
+                                let previous = agent_versions.get(&id).copied();
+                                if previous.is_some_and(|v| v.0 == version) {
+                                    continue;
+                                }
+                                let record = match s.local.get(&id, previous.map_or(0, |v| v.1)).await {
+                                    Ok(record) => record,
+                                    Err(error) if error.to_string() == "run not found" => continue,
+                                    Err(error) => return Err(error),
+                                };
+                                let event = Event::default()
+                                    .event("agent_update")
+                                    .json_data(json!({ "agent": name, "record": record }))?;
+                                if !send_sse_event(&s.stop, &tx, event).await {
+                                    return Ok(());
+                                }
+                                agent_versions.insert(
+                                    id,
+                                    (record.version.parse()?, record.run.last_sequence),
+                                );
+                            }
+                            Ok(())
+                        }
+                        .await;
+                        if let Err(error) = res {
+                            let event = Event::default().event("agent_stream_error").data(
+                                json!({ "agent": name, "error": format!("{error:#}") }).to_string(),
+                            );
+                            if !send_sse_event(&s.stop, &tx, event).await {
+                                return;
+                            }
+                        }
+                    }
+                    tokio::select! {
+                        _ = s.stop.cancelled() => break,
+                        _ = tx.closed() => break,
+                        _ = interval.tick() => {}
+                        Ok(()) = local_rx.changed() => {}
+                        Ok(()) = sub.changed() => {}
+                    }
+                }
+            });
+        }
+
+        // 3. Subscribed Session Inboxes stream
+        {
+            let s = s.clone();
+            let tx = tx.clone();
+            let mut local_rx = s.local.subscribe();
+            let mut workflow_rx = s.workflow.subscribe();
+            let mut sub = sub_rx.clone();
+            tokio::spawn(async move {
+                let mut previous = HashMap::<String, String>::new();
+                let mut interval = tokio::time::interval(Duration::from_secs(5));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    let sessions = sub.borrow().sessions.clone();
+                    previous.retain(|sid, _| sessions.contains(sid));
+                    for sid in &sessions {
+                        let (event_name, payload) = match s.local.inbox_list(sid).await {
+                            Ok(snapshot) => (
+                                "session_inbox",
+                                json!({ "session_id": sid, "snapshot": snapshot }).to_string(),
+                            ),
+                            Err(error) => (
+                                "session_inbox_error",
+                                json!({ "session_id": sid, "error": error.to_string() }).to_string(),
+                            ),
+                        };
+                        let key = format!("{event_name}:{payload}");
+                        if previous.get(sid) == Some(&key) {
+                            continue;
+                        }
+                        let event = Event::default().event(event_name).data(payload);
+                        if !send_sse_event(&s.stop, &tx, event).await {
+                            return;
+                        }
+                        previous.insert(sid.clone(), key);
+                    }
+                    tokio::select! {
+                        _ = s.stop.cancelled() => break,
+                        _ = tx.closed() => break,
+                        _ = interval.tick() => {}
+                        Ok(()) = local_rx.changed() => {}
+                        Ok(()) = workflow_rx.changed() => {}
+                        Ok(()) = sub.changed() => {}
+                    }
+                }
+            });
+        }
+
+        // 4. Subscribed Specs & Group Chats stream
+        {
+            let s = s.clone();
+            let tx = tx.clone();
+            let mut local_rx = s.local.subscribe();
+            let mut workflow_rx = s.workflow.subscribe();
+            let mut sub = sub_rx;
+            tokio::spawn(async move {
+                let mut prev_specs = HashMap::<String, String>::new();
+                let mut prev_groups = HashMap::<String, String>::new();
+                let mut interval = tokio::time::interval(Duration::from_secs(1));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    let (specs, groups) = {
+                        let current = sub.borrow();
+                        (current.specs.clone(), current.groups.clone())
+                    };
+                    prev_specs.retain(|id, _| specs.contains(id));
+                    prev_groups.retain(|id, _| groups.contains(id));
+
+                    for spec_id in &specs {
+                        let (event_name, payload) = match spec_revision_value(&s, spec_id).await {
+                            Ok(value) => (
+                                "spec_revision",
+                                json!({ "spec_id": spec_id, "revision": value["revision"] }).to_string(),
+                            ),
+                            Err(error) => (
+                                "spec_error",
+                                json!({ "spec_id": spec_id, "error": error.to_string() }).to_string(),
+                            ),
+                        };
+                        let key = format!("{event_name}:{payload}");
+                        if prev_specs.get(spec_id) != Some(&key) {
+                            let event = Event::default().event(event_name).data(payload);
+                            if !send_sse_event(&s.stop, &tx, event).await {
+                                return;
+                            }
+                            prev_specs.insert(spec_id.clone(), key);
+                        }
+                    }
+
+                    for req_id in &groups {
+                        let (event_name, payload) = match group_revision_value(&s, req_id).await {
+                            Ok(value) => (
+                                "group_revision",
+                                json!({ "requirement_id": req_id, "revision": value["revision"] }).to_string(),
+                            ),
+                            Err(error) => (
+                                "group_error",
+                                json!({ "requirement_id": req_id, "error": error.to_string() }).to_string(),
+                            ),
+                        };
+                        let key = format!("{event_name}:{payload}");
+                        if prev_groups.get(req_id) != Some(&key) {
+                            let event = Event::default().event(event_name).data(payload);
+                            if !send_sse_event(&s.stop, &tx, event).await {
+                                return;
+                            }
+                            prev_groups.insert(req_id.clone(), key);
+                        }
+                    }
+
+                    tokio::select! {
+                        _ = s.stop.cancelled() => break,
+                        _ = tx.closed() => break,
+                        _ = interval.tick() => {}
+                        Ok(()) = local_rx.changed() => {}
+                        Ok(()) = workflow_rx.changed() => {}
+                        Ok(()) = sub.changed() => {}
+                    }
+                }
+            });
+        }
+    }
+
     Sse::new(ReceiverStream::new(rx)).keep_alive(KeepAlive::new().interval(Duration::from_secs(10)))
 }
 async fn events(State(s): State<WebState>, Path(name): Path<String>) -> impl IntoResponse {

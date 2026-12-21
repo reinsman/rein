@@ -15,6 +15,7 @@ import type {
   Task as StoredTask,
 } from '../localTypes'
 import { localService, request, toAgent } from './localService'
+import { sseHub } from './sseHub'
 import { workflowService, taskExecution, type QueueRole, type WorkflowState } from './workflow'
 
 let data: AppData = {
@@ -29,58 +30,71 @@ let data: AppData = {
 let projects: StoredProject[] = []
 let refresh: Promise<void> | undefined
 let projectRefresh: Promise<void> | undefined
-let source: EventSource | undefined
+let unsubscribeEvents: (() => void) | undefined
 const subscribers = new Set<(data: AppData) => void>()
 const clone = () => structuredClone(data)
 function publish() {
   for (const subscriber of subscribers) subscriber(clone())
 }
 function subscribeEvents() {
-  source = new EventSource('/api/events')
-  source.addEventListener('agents', (event) => {
-    const update = JSON.parse(event.data) as { agents?: AgentConfig[]; error?: string }
-    data.agentError = update.error
-    data.agents = update.agents
-      ? update.agents.map(toAgent)
-      : data.agents.map((agent) => ({ ...agent, online: false }))
-    data.agentLoading = false
-    applyProjects(projects)
-    publish()
-  })
-  source.addEventListener('projects', (event) => {
-    const update = JSON.parse(event.data) as { projects?: StoredProject[]; error?: string }
-    data.projectError = update.error
-    if (update.projects) applyProjects(update.projects)
-    publish()
-  })
-  for (const name of ['roles', 'spec-index', 'task-index', 'chat-mentions']) {
-    source.addEventListener(name, (event) => {
-      const update = JSON.parse(event.data) as Partial<WorkflowState> & { error?: string }
-      if (update.error) {
-        reportError(name, update.error)
-        publish()
-        return
-      }
-      reportError(name)
-      const kind = name === 'spec-index' ? 'specs' : name === 'task-index' ? 'tasks' : undefined
-      const previous = kind && resourceVersion(kind)
-      Object.assign(state, update)
-      data.workflow = state
-      if (kind && query && previous !== resourceVersion(kind)) void loadResource(kind)
-      if (name === 'roles') {
-        reportError('connection')
-        applyProjects(projects)
-      }
+  const cleanups: (() => void)[] = []
+  cleanups.push(
+    sseHub.subscribeGlobal('agents', (raw) => {
+      const update = JSON.parse(raw) as { agents?: AgentConfig[]; error?: string }
+      data.agentError = update.error
+      data.agents = update.agents
+        ? update.agents.map(toAgent)
+        : data.agents.map((agent) => ({ ...agent, online: false }))
+      data.agentLoading = false
+      applyProjects(projects)
       publish()
-    })
+    }),
+  )
+  cleanups.push(
+    sseHub.subscribeGlobal('projects', (raw) => {
+      const update = JSON.parse(raw) as { projects?: StoredProject[]; error?: string }
+      data.projectError = update.error
+      if (update.projects) applyProjects(update.projects)
+      publish()
+    }),
+  )
+  for (const name of ['roles', 'spec-index', 'task-index', 'chat-mentions'] as const) {
+    cleanups.push(
+      sseHub.subscribeGlobal(name, (raw) => {
+        const update = JSON.parse(raw) as Partial<WorkflowState> & { error?: string }
+        if (update.error) {
+          reportError(name, update.error)
+          publish()
+          return
+        }
+        reportError(name)
+        const kind = name === 'spec-index' ? 'specs' : name === 'task-index' ? 'tasks' : undefined
+        const previous = kind && resourceVersion(kind)
+        Object.assign(state, update)
+        data.workflow = state
+        if (kind && query && previous !== resourceVersion(kind)) void loadResource(kind)
+        if (name === 'roles') {
+          reportError('connection')
+          applyProjects(projects)
+        }
+        publish()
+      }),
+    )
   }
-  source.onerror = () => {
-    data.agentError = '实时连接已断开，正在重连…'
-    reportError('connection', data.agentError)
-    data.agentLoading = false
-    data.agents = data.agents.map((agent) => ({ ...agent, online: false }))
-    applyProjects(projects)
-    publish()
+  cleanups.push(
+    sseHub.subscribeConnection({
+      onError: () => {
+        data.agentError = '实时连接已断开，正在重连…'
+        reportError('connection', data.agentError)
+        data.agentLoading = false
+        data.agents = data.agents.map((agent) => ({ ...agent, online: false }))
+        applyProjects(projects)
+        publish()
+      },
+    }),
+  )
+  unsubscribeEvents = () => {
+    for (const cleanup of cleanups) cleanup()
   }
 }
 function applyProjects(values: StoredProject[]) {
@@ -300,12 +314,12 @@ export const reinService = {
   subscribe(fn: (value: AppData) => void) {
     subscribers.add(fn)
     fn(clone())
-    if (!source) subscribeEvents()
+    if (!unsubscribeEvents) subscribeEvents()
     return () => {
       subscribers.delete(fn)
       if (!subscribers.size) {
-        source?.close()
-        source = undefined
+        unsubscribeEvents?.()
+        unsubscribeEvents = undefined
       }
     }
   },
