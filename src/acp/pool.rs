@@ -146,6 +146,8 @@ struct Job {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct LiveSessionStatus {
+    #[serde(skip)]
+    pub generation: u64,
     pub protocol_version: Option<u16>,
     pub active: bool,
     pub background_busy: bool,
@@ -344,12 +346,27 @@ impl SessionPool {
             active: worker.active.load(Ordering::Acquire),
             background_busy: worker.background_busy.load(Ordering::Acquire),
             spawn_count: worker.slot.spawn_count(),
+            generation: worker.generation.load(Ordering::Acquire),
         })
     }
 
     /// Send a mid-turn Steer prompt directly on a verified active ACP v2 session.
     /// Never cancels or simulates Steer on v1 connections.
     pub async fn steer(&self, session_key: &str, prompt: Vec<ContentBlock>) -> Result<String> {
+        let generation = self
+            .session_status(session_key)
+            .await
+            .context("no active ACP session")?
+            .generation;
+        self.steer_generation(session_key, prompt, generation).await
+    }
+
+    pub(crate) async fn steer_generation(
+        &self,
+        session_key: &str,
+        prompt: Vec<ContentBlock>,
+        expected_generation: u64,
+    ) -> Result<String> {
         let (steer_tx, generation) = {
             let workers = self.workers.lock().await;
             let worker = workers
@@ -364,7 +381,11 @@ impl SessionPool {
                 worker.active.load(Ordering::Acquire),
                 "session is not currently running a foreground turn; use Queue instead"
             );
-            (worker.steer.clone(), worker.generation.load(Ordering::Acquire))
+            ensure!(
+                worker.generation.load(Ordering::Acquire) == expected_generation,
+                "ACP turn changed before Steer"
+            );
+            (worker.steer.clone(), expected_generation)
         };
         let (reply_tx, reply_rx) = oneshot::channel();
         steer_tx
@@ -511,7 +532,9 @@ impl SessionPool {
         let active = entry.active.clone();
         let (response, receiver) = oneshot::channel();
         entry.active.store(true, Ordering::Release);
-        let generation = entry.generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+        let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
+        entry.generation.store(generation, Ordering::Release);
         let send = entry
             .jobs
             .send(Job {
@@ -951,6 +974,17 @@ impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
 
                 while let Some(job) = next {
                     let result = async {
+                        // SQLite may still show idle while the observer persists an
+                        // autonomous turn. Keep the next Run's token out of that turn.
+                        let deadline = tokio::time::Instant::now() + bg_timeout;
+                        while *shared.foreground.lock().unwrap() != ForegroundState::Idle {
+                            tokio::select! {
+                                _ = shared.background_changed.notified() => {}
+                                _ = shutdown.cancelled() => bail!("session closed before foreground idle"),
+                                _ = job.cancel.cancelled() => bail!("cancelled before foreground idle"),
+                                _ = tokio::time::sleep_until(deadline) => bail!("timed out waiting for foreground idle"),
+                            }
+                        }
                         st.lease.assign(job.token.as_deref())?;
                         client::emit(&job.events, Event::Initialized(negotiated.clone())).await?;
                         if let Some(current_session) = &session {

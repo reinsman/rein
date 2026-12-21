@@ -1819,7 +1819,7 @@ impl Workflow {
     }
     async fn cancel_run(&self, run: &crate::execution::LocalRun, command_id: String) -> Result<()> {
         if !crate::local::terminal(&run.state) && !run.cancel_requested {
-            self.local
+            let result = self.local
                 .command(
                     &run.run_id,
                     run.attempt_id.clone(),
@@ -1830,7 +1830,14 @@ impl Workflow {
                         },
                     ),
                 )
-                .await?;
+                .await;
+            if let Err(error) = result {
+                // The active handle may have been removed after the snapshot read.
+                let current = self.local.get(&run.run_id, 0).await?.run;
+                if current.attempt_id != run.attempt_id || !crate::local::terminal(&current.state) {
+                    return Err(error);
+                }
+            }
         }
         Ok(())
     }

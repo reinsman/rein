@@ -385,7 +385,6 @@ impl LocalRuntime {
             runtime.finish_project_deletion(&kind, &id).await?;
         }
         sqlx::query("UPDATE acp_queued_prompts SET state='interrupted' WHERE state IN ('queued','dispatched')").execute(&runtime.store.pool).await?;
-        sqlx::query("UPDATE acp_session_state SET replaying=0,active_turn_id=NULL,foreground_state=CASE WHEN foreground_state IN ('running','requires_action') THEN 'unknown' ELSE foreground_state END").execute(&runtime.store.pool).await?;
         crate::acp::inbox::recover_on_startup(&runtime.store.pool).await?;
         let rows = sqlx::query("SELECT id,snapshot FROM local_runs WHERE json_extract(snapshot,'$.state') NOT IN ('completed','failed','cancelled')").fetch_all(&runtime.store.pool).await?;
         for row in rows {
@@ -712,6 +711,15 @@ impl LocalRuntime {
         session_id: &str,
         input: crate::acp::inbox::EnqueueInput,
     ) -> Result<Value> {
+        self.inbox_send_authorized(session_id, input, || {}).await
+    }
+
+    pub(crate) async fn inbox_send_authorized(
+        &self,
+        session_id: &str,
+        input: crate::acp::inbox::EnqueueInput,
+        release_workflow: impl FnOnce() + Send,
+    ) -> Result<Value> {
         use crate::acp::inbox::{self, DeliveryMode};
         if input.delivery_mode == DeliveryMode::Notify {
             let (msg, created) = inbox::insert_message(
@@ -794,8 +802,15 @@ impl LocalRuntime {
                         .iter()
                         .find(|(_, a)| a.session_id == session_id)
                         .map(|(id, _)| id.clone())
+                        .context("active run ended")?
                 };
-                let (msg, created) = inbox::insert_message(
+                let active_turn_id = active_turn_id.context("active turn has not started")?;
+                let run_attempt: String =
+                    sqlx::query_scalar("SELECT attempt_id FROM acp_turns WHERE id=?")
+                        .bind(&active_turn_id)
+                        .fetch_one(&self.store.pool)
+                        .await?;
+                let (msg, created) = inbox::insert_message_with_delivery(
                     &self.store.pool,
                     session_id,
                     &input,
@@ -803,52 +818,53 @@ impl LocalRuntime {
                     "delivering",
                     input.task_id.as_deref(),
                     input.attempt_id.as_deref(),
+                    Some((&active_run_id, &run_attempt, &active_turn_id)),
                 )
                 .await?;
+                release_workflow();
                 if !created {
                     return Ok(json!({ "message": msg, "created": false }));
                 }
-                let _ = inbox::record_delivery(
-                    &self.store.pool,
-                    &msg.id,
-                    session_id,
-                    active_run_id.as_deref(),
-                    input.attempt_id.as_deref(),
-                    active_turn_id.as_deref(),
-                    DeliveryMode::Steer,
-                    2,
-                    "sending",
-                    None,
-                )
-                .await;
-                let blocks = vec![agent_client_protocol::v1::schema::ContentBlock::Text(
-                    agent_client_protocol::v1::schema::TextContent::new(msg.body.clone()),
-                )];
-                match self.acp_pool.steer(&session_key, blocks).await {
-                    Ok(proto_mid) => {
-                        inbox::mark_message_accepted(
-                            &self.store.pool,
-                            &msg.id,
-                            &proto_mid,
-                            active_turn_id.as_deref(),
-                        )
-                        .await?;
-                        self.touch();
-                        let updated = inbox::get_message(&self.store.pool, session_id, &msg.id).await?;
-                        Ok(json!({ "message": updated, "created": true }))
+                let runtime = self.clone();
+                let session_id = session_id.to_owned();
+                // Complete the durable reservation even if the HTTP caller disconnects.
+                return tokio::spawn(async move {
+                    let blocks = vec![agent_client_protocol::v1::schema::ContentBlock::Text(
+                        agent_client_protocol::v1::schema::TextContent::new(msg.body.clone()),
+                    )];
+                    match runtime
+                        .acp_pool
+                        .steer_generation(&session_key, blocks, status.unwrap().generation)
+                        .await
+                    {
+                        Ok(proto_mid) => {
+                            inbox::mark_message_accepted(
+                                &runtime.store.pool,
+                                &msg.id,
+                                &proto_mid,
+                                Some(active_turn_id.as_str()),
+                            )
+                            .await?;
+                            runtime.touch();
+                            let updated =
+                                inbox::get_message(&runtime.store.pool, &session_id, &msg.id)
+                                    .await?;
+                            Ok(json!({ "message": updated, "created": true }))
+                        }
+                        Err(err) => {
+                            inbox::mark_message_failed(
+                                &runtime.store.pool,
+                                &msg.id,
+                                &format!("{err:#}"),
+                                true,
+                            )
+                            .await?;
+                            runtime.touch();
+                            Err(err)
+                        }
                     }
-                    Err(err) => {
-                        let _ = inbox::mark_message_failed(
-                            &self.store.pool,
-                            &msg.id,
-                            &format!("{err:#}"),
-                            true,
-                        )
-                        .await;
-                        self.touch();
-                        Err(err)
-                    }
-                }
+                })
+                .await?;
             }
             DeliveryMode::Queue => {
                 let mut snapshot = ConfigOverrides {
@@ -873,17 +889,6 @@ impl LocalRuntime {
                 )
                 .await?;
                 self.touch();
-                if created && msg.task_id.is_none() {
-                    let has_active = self
-                        .active
-                        .lock()
-                        .await
-                        .values()
-                        .any(|a| a.session_id == session_id);
-                    if !has_active {
-                        self.spawn_inbox_dispatch(session_id.to_owned());
-                    }
-                }
                 Ok(json!({ "message": msg, "created": created }))
             }
         }
@@ -941,17 +946,13 @@ impl LocalRuntime {
     }
 
     pub async fn inbox_resume(&self, session_id: &str) -> Result<Value> {
-        crate::acp::inbox::resume_session(&self.store.pool, session_id).await?;
+        let _guard = self.operations.lock().await;
+        let (agent_id, blocked): (String, bool) = sqlx::query_as("SELECT agent_id,blocked FROM local_sessions WHERE id=?")
+            .bind(session_id).fetch_optional(&self.store.pool).await?.context("session not found")?;
+        let disconnected = !blocked && !self.has_active_session(session_id).await
+            && self.acp_pool.session_status(&format!("{agent_id}:{session_id}")).await.is_none();
+        crate::acp::inbox::resume_session_checked(&self.store.pool, session_id, disconnected).await?;
         self.touch();
-        let has_active = self
-            .active
-            .lock()
-            .await
-            .values()
-            .any(|a| a.session_id == session_id);
-        if !has_active {
-            self.spawn_inbox_dispatch(session_id.to_owned());
-        }
         self.session_state(session_id).await
     }
 
@@ -1023,65 +1024,90 @@ impl LocalRuntime {
         }))
     }
 
-    pub fn spawn_inbox_dispatch(&self, session_id: String) {
+    pub(crate) fn start_inbox_dispatcher(
+        &self,
+        stop: tokio_util::sync::CancellationToken,
+    ) -> JoinHandle<()> {
         let runtime = self.clone();
+        let mut changes = runtime.subscribe();
         tokio::spawn(async move {
-            let _ = runtime.try_dispatch_next_inbox(&session_id).await;
-        });
+            let mut reconcile_at = tokio::time::Instant::now();
+            while !stop.is_cancelled() && !runtime.stopping.load(Ordering::SeqCst) {
+                if tokio::time::Instant::now() >= reconcile_at {
+                    match crate::acp::inbox::reconcile_stale_deliveries(&runtime.store.pool).await {
+                        Ok(true) => runtime.touch(),
+                        Ok(false) => {}
+                        Err(error) => eprintln!("reind: inbox reconciliation: {error:#}"),
+                    }
+                    reconcile_at = tokio::time::Instant::now() + Duration::from_secs(1);
+                }
+                let sessions = sqlx::query_scalar::<_, String>(
+                    "SELECT DISTINCT m.session_id FROM acp_inbox_messages m JOIN local_sessions l ON l.id=m.session_id AND l.task_id IS NULL LEFT JOIN acp_session_state s ON s.session_id=m.session_id WHERE m.state='queued' AND m.delivery_mode='queue' AND m.task_id IS NULL AND COALESCE(s.auto_dispatch_paused,0)=0 AND COALESCE(s.foreground_state,'idle')='idle' AND COALESCE(s.replaying,0)=0"
+                ).fetch_all(&runtime.store.pool).await;
+                match sessions {
+                    Ok(sessions) => {
+                        for session in sessions {
+                            if stop.is_cancelled() { break; }
+                            if let Err(error) = runtime.try_dispatch_next_inbox(&session).await {
+                                eprintln!("reind: inbox dispatch for {session}: {error:#}");
+                            }
+                        }
+                    }
+                    Err(error) => eprintln!("reind: inbox scan: {error:#}"),
+                }
+                tokio::select! {
+                    _ = stop.cancelled() => break,
+                    _ = changes.changed() => {},
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+                }
+            }
+        })
+    }
+
+    pub fn spawn_inbox_dispatch(&self, _session_id: String) {
+        self.touch();
+    }
+
+    pub(crate) async fn has_active_session(&self, session_id: &str) -> bool {
+        self.active
+            .lock()
+            .await
+            .values()
+            .any(|active| active.session_id == session_id)
     }
 
     pub async fn try_dispatch_next_inbox(&self, session_id: &str) -> Result<Option<LocalRun>> {
         if self.stopping.load(Ordering::SeqCst) {
             return Ok(None);
         }
-        {
-            let active = self.active.lock().await;
-            if active.values().any(|a| a.session_id == session_id) {
-                return Ok(None);
-            }
+        let _guard = self.operations.lock().await;
+        if self.has_active_session(session_id).await {
+            return Ok(None);
         }
         let Some(msg) =
             crate::acp::inbox::claim_next_queued(&self.store.pool, session_id, None).await?
         else {
             return Ok(None);
         };
-        let row = sqlx::query("SELECT agent_id FROM local_sessions WHERE id=?")
-            .bind(session_id)
-            .fetch_optional(&self.store.pool)
-            .await?;
-        let Some(row) = row else {
-            let _ = crate::acp::inbox::mark_message_failed(
-                &self.store.pool,
-                &msg.id,
-                "session not found",
-                false,
-            )
-            .await;
-            return Ok(None);
-        };
-        let agent_id: String = row.get("agent_id");
-        let cfg: ConfigOverrides =
-            serde_json::from_value(msg.config_snapshot.clone()).unwrap_or_default();
-        // Validate saved config snapshot against current available configOptions before dispatching.
-        let cfg_view = self.session_config(session_id).await?;
-        let available: Vec<agent_client_protocol::v1::schema::SessionConfigOption> =
-            serde_json::from_value(cfg_view["available"].clone()).unwrap_or_default();
-        if !available.is_empty()
-            && !cfg.is_empty()
-            && let Err(err) = cfg.validate_available(&available)
-        {
-            let _ = crate::acp::inbox::requeue_message(&self.store.pool, &msg.id).await;
-            let _ = crate::acp::inbox::pause_session(
-                &self.store.pool,
-                session_id,
-                &format!("queued message config invalid: {err}"),
-            )
-            .await;
-            self.touch();
-            return Ok(None);
-        }
-        let run_result = self
-            .start_with_context(
+        let run_result: Result<LocalRun> = async {
+            let row = sqlx::query("SELECT agent_id FROM local_sessions WHERE id=?")
+                .bind(session_id)
+                .fetch_optional(&self.store.pool)
+                .await?;
+            let row = row.context("session not found")?;
+            let agent_id: String = row.get("agent_id");
+            let cfg: ConfigOverrides = serde_json::from_value(msg.config_snapshot.clone())?;
+            // Validate saved config snapshot against current available configOptions before dispatching.
+            let cfg_view = self.session_config(session_id).await?;
+            let available: Vec<agent_client_protocol::v1::schema::SessionConfigOption> =
+                serde_json::from_value(cfg_view["available"].clone()).unwrap_or_default();
+            if !available.is_empty()
+                && !cfg.is_empty()
+                && let Err(err) = cfg.validate_available(&available)
+            {
+                return Err(err.context("queued message config invalid"));
+            }
+            self.start_in_directory_locked(
                 agent_id,
                 Some(session_id.to_owned()),
                 msg.body.clone(),
@@ -1093,17 +1119,18 @@ impl LocalRuntime {
                     ..Default::default()
                 },
             )
-            .await;
+            .await
+        }
+        .await;
         match run_result {
             Ok(run) => Ok(Some(run)),
             Err(err) => {
-                let _ = crate::acp::inbox::requeue_message(&self.store.pool, &msg.id).await;
-                let _ = crate::acp::inbox::pause_session(
+                crate::acp::inbox::requeue_message_with_pause(
                     &self.store.pool,
-                    session_id,
-                    &format!("failed to dispatch queued message: {err:#}"),
+                    &msg.id,
+                    Some(&format!("failed to dispatch queued message: {err:#}")),
                 )
-                .await;
+                .await?;
                 self.touch();
                 Err(err)
             }
@@ -1657,6 +1684,9 @@ impl LocalRuntime {
                 row.get::<String, _>("agent_id") == agent_id,
                 "session belongs to a different agent"
             );
+            if let Some(owner) = row.get::<Option<String>, _>("task_id") {
+                ensure!(context.task_id.as_ref() == Some(&owner), "task session requires its owning task");
+            }
             ensure!(
                 row.get::<i64, _>("blocked") == 0,
                 "previous execution could not confirm process cleanup"
@@ -1978,13 +2008,14 @@ impl LocalRuntime {
             .transpose()?;
         if existing.is_none() {
             sqlx::query(
-                "INSERT INTO local_sessions(id,agent_id,config_hash,instructions,chat_context) VALUES(?,?,?,?,?)",
+                "INSERT INTO local_sessions(id,agent_id,config_hash,instructions,chat_context,task_id) VALUES(?,?,?,?,?,?)",
             )
             .bind(&session_id)
             .bind(&agent_id)
             .bind(&configuration)
             .bind(serde_json::to_string(&instructions)?)
             .bind(&chat_context)
+            .bind(&context.task_id)
             .execute(&mut *tx)
             .await?;
         } else if saved_instructions.is_none() {
@@ -2029,7 +2060,7 @@ impl LocalRuntime {
             .await?;
         }
         if let Some(message_id) = context.inbox_message_id.as_deref() {
-            let inserted = sqlx::query("INSERT INTO acp_message_deliveries(id,message_id,session_id,run_id,attempt_id,delivery_mode,protocol_version,state) SELECT ?,m.id,m.session_id,?,?,'queue',COALESCE(s.protocol_version,0),'sending' FROM acp_inbox_messages m LEFT JOIN acp_session_state s ON s.session_id=m.session_id WHERE m.id=? AND m.session_id=? AND m.state='delivering' AND COALESCE(s.auto_dispatch_paused,0)=0")
+            let inserted = sqlx::query("INSERT INTO acp_message_deliveries(id,message_id,session_id,run_id,attempt_id,delivery_mode,protocol_version,state) SELECT ?,m.id,m.session_id,?,?,'queue',COALESCE(s.protocol_version,0),'sending' FROM acp_inbox_messages m LEFT JOIN acp_session_state s ON s.session_id=m.session_id WHERE m.id=? AND m.session_id=? AND m.state='delivering' AND COALESCE(s.auto_dispatch_paused,0)=0 AND COALESCE(s.foreground_state,'idle')='idle' AND COALESCE(s.replaying,0)=0 AND NOT EXISTS(SELECT 1 FROM acp_inbox_messages other WHERE other.session_id=m.session_id AND other.id!=m.id AND other.state IN ('delivering','uncertain'))")
                 .bind(Uuid::new_v4().to_string())
                 .bind(&run.run_id)
                 .bind(&run.attempt_id)
@@ -2064,7 +2095,6 @@ impl LocalRuntime {
             prompt,
         };
         let inbox_message_id = context.inbox_message_id.clone();
-        let is_task_run = context.task_id.is_some();
         let mut active = self.active.lock().await;
         active.insert(
             run.run_id.clone(),
@@ -2095,60 +2125,39 @@ impl LocalRuntime {
                     }
                 }
             };
-            let Some(_permit) = permit else {
+            if permit.is_none() || control.is_cancelled() || runtime.stopping.load(Ordering::SeqCst) {
+                drop(permit);
                 run.state = "cancelled".into();
-                let _ = sqlx::query("UPDATE acp_attempts SET state='cancelled' WHERE id=?")
-                    .bind(&run.attempt_id)
-                    .execute(&runtime.store.pool)
-                    .await;
-                if let Some(mid) = &inbox_message_id {
-                    let _ = crate::acp::inbox::requeue_message(&runtime.store.pool, mid).await;
+                if let Err(error) = runtime.save_run_with_requeue(&mut run, inbox_message_id.as_deref()).await {
+                    eprintln!("reind: save cancelled run {}: {error:#}", run.run_id);
                 }
-                let _ = crate::acp::inbox::pause_session(
-                    &runtime.store.pool,
-                    &run.session_id,
-                    "stopped_by_user",
-                )
-                .await;
-                let _ = runtime.save_run(&mut run).await;
-                runtime.active.lock().await.remove(&run.run_id);
-                runtime.touch();
-                return;
-            };
-            if control.is_cancelled() || runtime.stopping.load(Ordering::SeqCst) {
-                drop(_permit);
-                run.state = "cancelled".into();
-                let _ = sqlx::query("UPDATE acp_attempts SET state='cancelled' WHERE id=?")
-                    .bind(&run.attempt_id)
-                    .execute(&runtime.store.pool)
-                    .await;
-                if let Some(mid) = &inbox_message_id {
-                    let _ = crate::acp::inbox::requeue_message(&runtime.store.pool, mid).await;
-                }
-                let _ = crate::acp::inbox::pause_session(
-                    &runtime.store.pool,
-                    &run.session_id,
-                    "stopped_by_user",
-                )
-                .await;
-                let _ = runtime.save_run(&mut run).await;
                 runtime.active.lock().await.remove(&run.run_id);
                 runtime.touch();
                 return;
             }
+            let _permit = permit.expect("execution permit checked");
             if run.state == "queued" {
                 run.state = "dispatched".into();
-                let _ = sqlx::query("UPDATE acp_attempts SET state='dispatched' WHERE id=?")
-                    .bind(&run.attempt_id)
-                    .execute(&runtime.store.pool)
-                    .await;
-                let _ = runtime.save_run(&mut run).await;
+                // Persist the transition before sending. Recovery can safely requeue
+                // a capacity waiter only while its durable state is still queued.
+                if let Err(error) = runtime.save_run(&mut run).await {
+                    run.state = "failed".into();
+                    run.error = Some(format!("cannot persist dispatch: {error:#}"));
+                    if let Err(error) = runtime.save_run_with_requeue(&mut run, inbox_message_id.as_deref()).await {
+                        eprintln!("reind: save failed dispatch {}: {error:#}", run.run_id);
+                    }
+                    runtime.active.lock().await.remove(&run.run_id);
+                    runtime.touch();
+                    return;
+                }
             }
             if let Err(error) = runtime.execute(&mut run, backend, control, lease).await {
                 eprintln!("reind: persistence/execution failure: {error:#}");
                 run.state = "failed".into();
                 run.error = Some(format!("{error:#}"));
-                let _ = runtime.save_run(&mut run).await;
+                if let Err(error) = runtime.save_run(&mut run).await {
+                    eprintln!("reind: save run {}: {error:#}", run.run_id);
+                }
                 let _ = sqlx::query("UPDATE local_sessions SET blocked=1 WHERE id=?")
                     .bind(&run.session_id)
                     .execute(&runtime.store.pool)
@@ -2158,62 +2167,41 @@ impl LocalRuntime {
             {
                 let _ = turn.send(());
             }
-            if let Some(mid) = &inbox_message_id {
-                if run.state == "completed" {
-                    let _ = crate::acp::inbox::mark_message_delivered(
-                        &runtime.store.pool,
-                        mid,
-                        None,
-                        None,
-                    )
-                    .await;
-                } else {
-                    let err_msg = run
-                        .error
-                        .as_deref()
-                        .unwrap_or("execution did not complete");
-                    let uncertain = sqlx::query_scalar::<_, bool>(
-                        "SELECT EXISTS(SELECT 1 FROM acp_message_deliveries d JOIN local_events e ON e.run_id=d.run_id WHERE d.message_id=? AND d.run_id=? AND d.protocol_version=2 AND json_extract(e.payload,'$.event.type')='configuration')",
-                    ).bind(mid).bind(&run.run_id).fetch_one(&runtime.store.pool).await.unwrap_or(true);
-                    let _ = crate::acp::inbox::mark_message_failed(
-                        &runtime.store.pool,
-                        mid,
-                        err_msg,
-                        uncertain,
-                    )
-                    .await;
-                }
-            }
-            if run.state != "completed" {
-                let reason = if run.state == "cancelled" {
-                    "stopped_by_user"
-                } else {
-                    "execution_failed"
-                };
-                let _ = crate::acp::inbox::pause_session(
-                    &runtime.store.pool,
-                    &run.session_id,
-                    reason,
-                )
-                .await;
-            }
             runtime.active.lock().await.remove(&run.run_id);
             drop(_permit);
             runtime.touch();
-            if run.state == "completed" && !is_task_run {
-                runtime.spawn_inbox_dispatch(run.session_id.clone());
-            }
         });
         active.get_mut(&id).unwrap().task = Some(task);
         Ok(initial)
     }
     async fn save_run(&self, run: &mut LocalRun) -> Result<()> {
+        self.save_run_with_requeue(run, None).await
+    }
+
+    async fn save_run_with_requeue(&self, run: &mut LocalRun, unsent_message: Option<&str>) -> Result<()> {
         stamp_finished(run)?;
+        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if let Some(message_id) = unsent_message {
+            crate::acp::inbox::requeue_in_transaction(&mut tx, message_id).await?;
+        }
+        sqlx::query("UPDATE acp_attempts SET state=? WHERE id=?")
+            .bind(&run.state).bind(&run.attempt_id).execute(&mut *tx).await?;
+        if terminal(&run.state) {
+            crate::acp::inbox::settle_run_delivery(
+                &mut tx,
+                &run.run_id,
+                &run.session_id,
+                &run.state,
+                run.error.as_deref(),
+            )
+            .await?;
+        }
         sqlx::query("UPDATE local_runs SET snapshot=json_set(?, '$.cancel_requested', json(CASE WHEN json_extract(snapshot,'$.cancel_requested') THEN 'true' ELSE 'false' END)),version=version+1 WHERE id=?")
             .bind(serde_json::to_string(run)?)
             .bind(&run.run_id)
-            .execute(&self.store.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         self.touch();
         Ok(())
     }
@@ -2563,6 +2551,16 @@ impl LocalRuntime {
                 .bind(&run.session_id)
                 .execute(&mut *tx)
                 .await?;
+        }
+        if terminal(&run.state) {
+            crate::acp::inbox::settle_run_delivery(
+                &mut tx,
+                &run.run_id,
+                &run.session_id,
+                &run.state,
+                run.error.as_deref(),
+            )
+            .await?;
         }
         // Preserve cancel intent written by a concurrent control request.
         let cancelled: bool = sqlx::query_scalar(

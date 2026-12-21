@@ -6052,6 +6052,84 @@ fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_neve
 }
 
 #[test]
+fn acp_inbox_dispatch_recovers_and_slow_steer_does_not_lock_workflow() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("codex", "recover-v2");
+    let path = h.0.path().join("agents/recover-v2.json");
+    let trace = h.0.path().join("recover-v2.trace");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["env"]["REIN_FAKE_ACP_VERSION"] = json!("2");
+    config["env"]["REIN_FAKE_STEER_DELAY_MS"] = json!("1200");
+    config["env"]["REIN_FAKE_STEER_WINDOW_MS"] = json!("4000");
+    config["env"]["REIN_FAKE_AUTONOMOUS_MS"] = json!("1200");
+    config["env"]["REIN_FAKE_TRACE"] = json!(trace);
+    config["timeouts"]["idle_ttl_seconds"] = json!(30);
+    std::fs::write(&path, config.to_string()).unwrap();
+
+    let run = h.start("recover-v2", "steer-window", None);
+    h.wait(&run, &["running"]);
+    let sid = run["session_id"].as_str().unwrap();
+    let state_path = format!("/api/sessions/{sid}/state");
+    let inbox_path = format!("/api/sessions/{sid}/inbox");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.api("GET", &state_path, Value::Null)["active_turn_id"].is_null() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::scope(|scope| {
+        let pending = scope.spawn(|| h.api("POST", &inbox_path, json!({"delivery_mode":"steer","body":"delayed ack"})));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(&trace).unwrap_or_default().contains("delayed ack") {
+            assert!(Instant::now() < deadline, "Steer did not reach agent");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let start = Instant::now();
+        h.api("GET", "/api/tasks", Value::Null);
+        assert!(start.elapsed() < Duration::from_millis(900), "Workflow blocked by Steer");
+        assert_eq!(pending.join().unwrap()["message"]["state"], "accepted");
+    });
+    assert_eq!(h.wait(&run, &["completed", "failed"])["run"]["state"], "completed");
+
+    let auto_run = h.start("recover-v2", "autonomous-after-idle", Some(sid));
+    assert_eq!(h.wait(&auto_run, &["completed", "failed"])["run"]["state"], "completed");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while h.api("GET", &state_path, Value::Null)["foreground_state"] != "running" {
+        assert!(Instant::now() < deadline, "autonomous turn did not start");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let queued = h.api("POST", &inbox_path, json!({"delivery_mode":"queue","body":"after autonomous"}));
+    let id = queued["message"]["id"].as_str().unwrap();
+    let wait_delivered = |id: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let inbox = h.api("GET", &inbox_path, Value::Null);
+            if inbox["messages"].as_array().unwrap().iter().any(|m| m["id"] == id && m["state"] == "delivered") { break; }
+            assert!(Instant::now() < deadline, "queue stranded: {inbox}");
+            thread::sleep(Duration::from_millis(30));
+        }
+    };
+    wait_delivered(id);
+
+    // Simulate persisted state at a crash boundary after the old process is gone.
+    h.ok(&["daemon", "stop"]);
+    h.sql(&format!("UPDATE local_sessions SET blocked=1 WHERE id='{sid}'"));
+    h.sql(&format!("UPDATE acp_session_state SET foreground_state='unknown',replaying=1 WHERE session_id='{sid}'"));
+    h.sql(&format!("INSERT INTO acp_inbox_messages(id,session_id,seq,sender_kind,delivery_mode,body,state) VALUES('restart-queue','{sid}',100,'user','queue','after restart','queued')"));
+    h.ok(&["daemon", "start"]);
+    let recovered = h.api("GET", &state_path, Value::Null);
+    assert_eq!(recovered["foreground_state"], "idle");
+    assert_eq!(recovered["auto_dispatch_paused"], true);
+    h.api("POST", &format!("{inbox_path}/resume"), Value::Null);
+    wait_delivered("restart-queue");
+
+    h.ok(&["daemon", "stop"]);
+    h.sql(&format!("INSERT INTO acp_inbox_messages(id,session_id,seq,sender_kind,delivery_mode,body,state) VALUES('startup-queue','{sid}',101,'user','queue','startup scan','queued')"));
+    h.ok(&["daemon", "start"]);
+    wait_delivered("startup-queue");
+}
+
+#[test]
 fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
@@ -6651,6 +6729,22 @@ fn acp_taskrun_inbox_settlement_matrix_receipt_queue_notify_stop_and_no_cross_at
         "Queued follow-up submitted receipt"
     );
 
+    // Simulate loss of the workflow snapshot update after the follow-up committed.
+    h.ok(&["daemon", "stop"]);
+    h.sql(&format!(
+        "UPDATE workflow_tasks SET run_id='{rid_a}',
+         data=json_set(data,'$.run_id','{rid_a}','$.last_run_id','{rid_a}',
+                       '$.status','running','$.result',NULL)
+         WHERE id='{tid_a}'"
+    ));
+    h.ok(&["daemon", "start"]);
+    h.wait_workflow(|state| {
+        state["tasks"].as_array().unwrap().iter().any(|task| {
+            task["id"] == tid_a && task["status"] == "done"
+                && task["last_run_id"] == done_a["last_run_id"]
+        })
+    });
+
     // Enqueueing onto already-settled task attempt MUST be rejected!
     let (closed_status, _) = h.http(
         "POST",
@@ -6833,6 +6927,12 @@ fn acp_taskrun_inbox_settlement_matrix_receipt_queue_notify_stop_and_no_cross_at
         task_d2["status"], "done",
         "attempt a2 must NOT auto-forward attempt a1's preserved queued message: {task_d2}"
     );
+    let (status, error) = h.http(
+        "POST",
+        &format!("/api/sessions/{sid_d}/inbox"),
+        json!({"delivery_mode":"queue","body":"late input for attempt one"}),
+    );
+    assert!(status >= 400, "old attempt accepted as ordinary chat: {error}");
     let inbox_d = h.api("GET", &format!("/api/sessions/{sid_d}/inbox"), Value::Null);
     assert_eq!(
         inbox_d["messages"]

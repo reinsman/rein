@@ -228,14 +228,23 @@ impl ControlHandle {
             );
             return Ok(ack.clone());
         }
-        ensure!(!state.finished, "execution already finished");
+        // The worker can finish before its Result is visible in SQLite. A
+        // matching Stop has already achieved its goal during that interval.
+        ensure!(
+            !state.finished || matches!(command.payload, Some(control_command::Payload::Cancel(_))),
+            "execution already finished"
+        );
         ensure!(state.acknowledged.len() < 1024, "too many control commands");
         match command
             .payload
             .as_ref()
             .context("missing control payload")?
         {
-            control_command::Payload::Cancel(_) => state.cancelled.cancel(),
+            control_command::Payload::Cancel(_) => {
+                if !state.finished {
+                    state.cancelled.cancel();
+                }
+            }
             control_command::Payload::InteractionReply(answer) => {
                 ensure!(!state.cancelled.is_cancelled(), "execution cancelling");
                 let pending = state
@@ -976,6 +985,26 @@ impl AcpRuntime {
 #[cfg(test)]
 mod review_cli_tests {
     use super::*;
+    #[test]
+    fn late_stop_is_idempotent_only_for_the_finished_attempt() {
+        let control = ControlHandle::default();
+        let attempt = event::AttemptRef { run_id: "r".into(), attempt_id: "a".into() };
+        control.prepare(attempt.clone(), None);
+        control.0.lock().unwrap().finished = true;
+        let mut stop = event::ControlCommand {
+            command_id: "stop".into(),
+            attempt: Some(attempt),
+            payload: Some(control_command::Payload::Cancel(event::CancelCommand {
+                reason: "task stopped".into(),
+            })),
+        };
+        let ack = control.command(&stop).unwrap();
+        assert_eq!(control.command(&stop).unwrap(), ack);
+        assert!(!control.is_cancelled());
+        stop.attempt.as_mut().unwrap().attempt_id = "other".into();
+        assert!(control.command(&stop).is_err());
+    }
+
     #[test]
     fn review_permission_allows_only_literal_scoped_rein_commands() {
         for command in [

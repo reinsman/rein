@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Project、Requirement、Spec、Todo、Delegation、Coordination、Memory、Audit、CLI、Console | Agent Registry、Session、Inbox、Run、Attempt、Turn、事件、审批、配置界面、账户额度与用量统计、Chat Fork | a2alinker、NativeBackend、NativeControl、execution/proto.rs、原生 fork、Codex/Pi 私有协议、原生会话文件解析、Provider 配置托管、外部测试仓库 |
 
-当前计划见 [Phase 8](#phase-8-review-角色调整与发布验收)。Phase 1–7 保留当时的实现与验收记录，只读 Review、工作区快照和旧版模式回退均为历史方案。现行要求以本页架构和 Phase 8 为准。
+当前可靠性改进见 [Phase 9](#phase-9-可靠性与调度收敛)，发布验收见 [Phase 8](#phase-8-review-角色调整与发布验收)。Phase 1–7 保留当时的实现与验收记录，只读 Review、工作区快照和旧版模式回退均为历史方案。现行要求以本页架构、Phase 8 和 Phase 9 为准。
 
 ## 架构
 
@@ -745,3 +745,32 @@ cargo +1.89.0 test --locked --test cli workflow_roles_sequence_handoffs_and_resp
 8.5.2 真实 Inbox 生产回归退出 0。v2 Codex Session `59ac8ee1-d5d2-46ff-970b-7e2b17c9b1a0`，首轮 `local-cbfb254d`，Steer Rein `a400a79e` / 协议 `e5683739` 独立 ID，当前 Run 确认接收并实际输出随机标记；Queue `5093c921` 独立 Run `local-99487ffe`，一份 acked 投递且协议 ID 关联。v1 Pi Session `86186b3e-e6da-4fc3-8dd4-6b2960d920ba`，Steer 明确拒绝，Notify `430484a6` unread、无投递；Stop `local-ba1f5ca1` cancelled，保留 Queue `60ca5781`，resume 后 `local-cae339f1` completed。实际 v2 Steer 与 Queue 不互抢，v1 不伪造协议插入回执，Notify 不唤醒。
 
 **发布复核结论。** 已实现、回归通过的本地检查项全部收口。Phase 8 历史执行记录中 Phase 5–7 的试跑未完成勾选保留历史语义，对应业务及 Console 回归已由后续执行记录覆盖。当前实际未完成项为 8.5.2/8.7-A 的 Gemini CLI 生产执行，缺少认证，不能以 initialize 握手或 Fake Agent 替代。真实 Codex quota 推送能力已声明，短真实请求未触发通知；自动化覆盖整份快照推送、授权隔离与额度/用量边界。远程 CI 未执行，因本地提交约束未推送。本地 `acp` 分支工作已固化；候选完整自动化及上述可用真实场景均通过。**暂不建议合并 main**，发布条件要求第四个真实入口生产执行完成后方可确认。未合并、未推送、未发布版本。不修改 main，保留 Gemini 待验收标记。
+
+
+## Phase 9 可靠性与调度收敛
+
+延续 Phase 8 的 ACP v1/v2 生命周期与业务 Receipt 规则，收口五项 P1。
+
+| 编号 | 修复 | 回归验收 |
+| --- | --- | --- |
+| P1-01 | Steer 授权与 Message/Delivery 预留在 Workflow 锁内完成，ACP 回执等待移至锁外并由独立任务完成。通过 generation 绑定当前 Worker 执行周期。 | 延迟 Steer ACK 期间其他 Workflow 查询正常返回 |
+| P1-02 | daemon 启动 Inbox Dispatcher，监听状态通知并每秒扫描可投递队列。 | 自主 Turn 进入 Idle 后自动派发，重启时扫描既有 Queue |
+| P1-03 | 进程 Ledger 回收后重置遗留前台与 replay 状态并暂停，未决投递进入 Uncertain。Resolve 与 Resume 后恢复派发。 | 模拟 unknown/replay 崩溃边界，Resume 后队列继续 |
+| P1-04 | Steer 预留、Queue 失败回滚与 Run 终态对应 Delivery 采用事务，定期修复无主领取和遗留终态投递。 | 事务回滚后 Delivery 保持原状态，提交后重启不会将成功消息标记 Uncertain |
+| P1-05 | 普通 Inbox 与 TaskRun 共用事务准入和 FIFO 领取，任务 Receipt 与 Attempt 由 Workflow 裁决。 | running、unknown、requires_action、replay 状态均阻止两条路径派发 |
+
+派发以 SQLite 的 Queue 和 Delivery 为持久化依据。普通 Inbox 由 Dispatcher 驱动，TaskRun 由 Workflow Tick 驱动，二者复用同一准入函数。显式 Run Control 指令保留当前 Run 内有序执行及 Interrupt 行为。故障恢复保持已接受消息的事实及人工确认边界。
+
+架构和生命周期图见 [当前架构](architecture.md#派发并发隔离与恢复)。
+
+自动化验收使用 v1/v2 Fake Agent 与 SQLite 故障边界模拟，真实 Agent 发布验收延续 Phase 8 的独立要求。
+
+复查补充了以下边界。
+
+- Stop 和执行完成并发时，同一 Attempt 的迟到取消可幂等确认，过期 Attempt 仍会被拒绝。测试 Agent 读取工作目录的 hold-task 标记，确保测试在任务运行中发出控制请求。
+
+- HTTP 端点就绪后启动派发器，关闭时等待其退出。v2 Worker 在发放令牌前等待自主轮次结束，发出 Prompt 前再次核对状态。
+- 进程回收后清除遗留清理锁，恢复尚在等容量的 Queue，已开始且缺少确认的投递保持人工确认。
+- 持久化任务会话归属，拒绝重试后的旧会话投递。按同一任务尝试的 Delivery 修复快照中断导致的 Run 关联丢失。删除会话时一并清理 Inbox。
+
+新增回归 `late_stop_is_idempotent_only_for_the_finished_attempt`、`recovery_distinguishes_capacity_waiters_from_started_deliveries`、`live_autonomous_turn_gates_next_prompt_before_observer_persistence`、`shared_dispatch_gate_recovery_and_transactional_settlement` 与 `acp_inbox_dispatch_recovers_and_slow_steer_does_not_lock_workflow` 覆盖共享准入、事务回滚、过期领取、自主轮次和恢复，以及回执等待期间的业务隔离。`cargo test --locked` 全量 Rust 测试通过 112 项（27 项单元测试、8 项 ACP Client 集成测试、77 项 CLI/daemon 集成测试）。独立 ACP 实验 `cargo test --locked --manifest-path experiments/acp/Cargo.toml` 通过 10 项。

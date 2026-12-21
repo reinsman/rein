@@ -247,11 +247,31 @@ impl Workflow {
             let Some(id) = &task.run_id else {
                 continue;
             };
-            let snapshot: String = sqlx::query_scalar("SELECT snapshot FROM local_runs WHERE id=?")
-                .bind(id)
-                .fetch_one(&self.local.store.pool)
-                .await?;
+            // A follow-up Run and Delivery commit before the workflow snapshot.
+            // Recover the newest link for this attempt if that second write was interrupted.
+            let attempt_key = format!("{}:a{}", task.id, task.attempt);
+            let snapshot: String = sqlx::query_scalar(
+                "SELECT r.snapshot FROM local_runs r
+                 WHERE r.session_id=(SELECT session_id FROM local_runs WHERE id=?)
+                   AND (r.id=? OR EXISTS(
+                       SELECT 1 FROM acp_message_deliveries d
+                       JOIN acp_inbox_messages m ON m.id=d.message_id
+                       WHERE d.run_id=r.id AND d.delivery_mode='queue'
+                         AND m.task_id=? AND m.attempt_id=?))
+                 ORDER BY r.rowid DESC LIMIT 1",
+            )
+            .bind(id)
+            .bind(id)
+            .bind(&task.id)
+            .bind(&attempt_key)
+            .fetch_one(&self.local.store.pool)
+            .await?;
             let run: crate::execution::LocalRun = serde_json::from_str(&snapshot)?;
+            if run.run_id != *id {
+                task.run_id = Some(run.run_id.clone());
+                task.last_run_id = Some(run.run_id.clone());
+            }
+            let id = &run.run_id;
             task.execution_state = Some(run.state.clone());
             if task.paused {
                 self.cancel_run(
@@ -293,11 +313,10 @@ impl Workflow {
                     ));
                 }
             }
-            if !terminal(&run.state) {
+            if !terminal(&run.state) || self.local.has_active_session(&run.session_id).await {
                 continue;
             }
             let stopped = task.paused || task.superseded || run.state != "completed";
-            let attempt_key = format!("{}:a{}", task.id, task.attempt);
             let has_receipt = self.task_has_receipt(task).await?;
             let receipt_result = self.read_task_result(task).await;
             if has_receipt && let Err(error) = &receipt_result {
@@ -322,91 +341,67 @@ impl Workflow {
                     continue;
                 }
                 crate::acp::inbox::TaskSettlementAction::DispatchNext(msg) => {
-                    let cfg: crate::acp::config::ConfigOverrides =
-                        serde_json::from_value(msg.config_snapshot.clone()).unwrap_or_default();
-                    let cfg_view = self.local.session_config(&run.session_id).await?;
-                    let available: Vec<agent_client_protocol::v1::schema::SessionConfigOption> =
-                        serde_json::from_value(cfg_view["available"].clone()).unwrap_or_default();
-                    if !available.is_empty()
-                        && !cfg.is_empty()
-                        && let Err(err) = cfg.validate_available(&available)
-                    {
-                        let _ = crate::acp::inbox::requeue_message(&self.local.store.pool, &msg.id)
-                            .await;
-                        let reason = format!("queued message config invalid: {err}");
-                        let _ = crate::acp::inbox::pause_session(
-                            &self.local.store.pool,
-                            &run.session_id,
-                            &reason,
-                        )
-                        .await;
-                        task.status = TaskStatus::Todo;
-                        task.paused = true;
-                        task.manual = false;
-                        task.error = Some(reason);
-                    } else if let Some(agent) = task.agent_id.clone() {
+                    let result: Result<crate::execution::LocalRun> = async {
+                        let cfg: crate::acp::config::ConfigOverrides =
+                            serde_json::from_value(msg.config_snapshot.clone())?;
+                        let cfg_view = self.local.session_config(&run.session_id).await?;
+                        let available: Vec<agent_client_protocol::v1::schema::SessionConfigOption> =
+                            serde_json::from_value(cfg_view["available"].clone())?;
+                        if !available.is_empty() && !cfg.is_empty() {
+                            cfg.validate_available(&available)?;
+                        }
+                        let agent = task.agent_id.clone().context("task has no agent")?;
                         let (project, _) = self.requirement(&task.requirement_id)?;
                         let cwd = project
                             .preferred_directory
                             .clone()
-                            .or(project.directories.first().cloned());
-                        if let Some(cwd) = cwd {
-                            let mut ctx = self.task_run_context(task);
-                            ctx.directory = Some(cwd);
-                            ctx.project = Some(project);
-                            ctx.config = cfg;
-                            ctx.spec_revision = task.spec_id.as_ref().and_then(|id| {
-                                next.specs.iter().find(|spec| &spec.id == id)
-                            }).and_then(|spec| spec.execution_revision.clone().or(spec.document_revision.clone()));
-                            ctx.inbox_message_id = Some(msg.id.clone());
-                            ctx.fail_fast_if_busy = true;
-                            match self
-                                .local
-                                .start_with_context(
-                                    agent,
-                                    Some(run.session_id.clone()),
-                                    msg.body.clone(),
-                                    Uuid::new_v4().to_string(),
-                                    ctx,
-                                )
-                                .await
-                            {
-                                Ok(next_run) => {
-                                    task.run_id = Some(next_run.run_id.clone());
-                                    task.last_run_id = Some(next_run.run_id);
-                                    continue;
-                                }
-                                Err(err) => {
-                                    let _ = crate::acp::inbox::requeue_message(
-                                        &self.local.store.pool,
-                                        &msg.id,
-                                    )
-                                    .await;
-                                    let reason = format!(
-                                        "failed to dispatch queued follow-up: {err:#}"
-                                    );
-                                    let _ = crate::acp::inbox::pause_session(
-                                        &self.local.store.pool,
-                                        &run.session_id,
-                                        &reason,
-                                    )
-                                    .await;
-                                    task.status = TaskStatus::Todo;
-                                    task.paused = true;
-                                    task.manual = false;
-                                    task.error = Some(reason);
-                                }
-                            }
-                        } else {
-                            let _ = crate::acp::inbox::requeue_message(
+                            .or(project.directories.first().cloned())
+                            .context("configure a project working directory first")?;
+                        let mut ctx = self.task_run_context(task);
+                        ctx.directory = Some(cwd);
+                        ctx.project = Some(project);
+                        ctx.config = cfg;
+                        ctx.spec_revision = task
+                            .spec_id
+                            .as_ref()
+                            .and_then(|id| next.specs.iter().find(|spec| &spec.id == id))
+                            .and_then(|spec| {
+                                spec.execution_revision
+                                    .clone()
+                                    .or(spec.document_revision.clone())
+                            });
+                        ctx.inbox_message_id = Some(msg.id.clone());
+                        // A follow-up already belongs to an active attempt. Wait for capacity.
+                        ctx.fail_fast_if_busy = false;
+                        self.local
+                            .start_with_context(
+                                agent,
+                                Some(run.session_id.clone()),
+                                msg.body.clone(),
+                                Uuid::new_v4().to_string(),
+                                ctx,
+                            )
+                            .await
+                    }
+                    .await;
+                    match result {
+                        Ok(next_run) => {
+                            task.run_id = Some(next_run.run_id.clone());
+                            task.last_run_id = Some(next_run.run_id);
+                            continue;
+                        }
+                        Err(err) => {
+                            let reason = format!("failed to dispatch queued follow-up: {err:#}");
+                            crate::acp::inbox::requeue_message_with_pause(
                                 &self.local.store.pool,
                                 &msg.id,
+                                Some(&reason),
                             )
-                            .await;
+                            .await?;
                             task.status = TaskStatus::Todo;
                             task.paused = true;
                             task.manual = false;
-                            task.error = Some("configure a project working directory first".into());
+                            task.error = Some(reason);
                         }
                     }
                 }
@@ -850,7 +845,7 @@ impl Workflow {
         let state = self.state.lock().await;
         // Identify the TaskRun from the target session, independent of caller-supplied IDs.
         let run_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM local_runs WHERE session_id=? ORDER BY rowid DESC LIMIT 20",
+            "SELECT id FROM local_runs WHERE session_id=?",
         )
         .bind(session_id)
         .fetch_all(&self.local.store.pool)
@@ -863,6 +858,22 @@ impl Workflow {
                     .as_deref()
                     .is_some_and(|rid| run_ids.iter().any(|r| r == rid))
         });
+
+        // After retry, last_run_id points to the new session. Never downgrade a
+        // historical task session to ordinary chat, even for legacy databases.
+        let owner: Option<String> = sqlx::query_scalar(
+            "SELECT COALESCE(task_id,
+                (SELECT task_id FROM acp_inbox_messages WHERE session_id=local_sessions.id AND task_id IS NOT NULL LIMIT 1),
+                (SELECT task_id FROM acp_turn_usage WHERE session_id=local_sessions.id AND task_id IS NOT NULL LIMIT 1),
+                (SELECT report.task_id FROM acp_task_reports report JOIN local_runs r ON r.id=report.run_id WHERE r.session_id=local_sessions.id LIMIT 1))
+             FROM local_sessions WHERE id=?",
+        ).bind(session_id).fetch_optional(&self.local.store.pool).await?.flatten();
+        if let Some(owner) = owner {
+            ensure!(
+                bound_task.is_some_and(|task| task.id == owner && task.run_id.as_ref().is_some_and(|id| run_ids.contains(id))),
+                "task attempt is already closed or settled"
+            );
+        }
 
         if let Some(requested) = input.task_id.as_deref() {
             ensure!(bound_task.is_some_and(|task| task.id == requested), "task_id does not belong to target session");
@@ -934,8 +945,8 @@ impl Workflow {
             input.attempt_id = Some(expected_attempt);
         }
 
-        let result = self.local.inbox_send(session_id, input).await;
-        drop(state);
-        result
+        self.local
+            .inbox_send_authorized(session_id, input, move || drop(state))
+            .await
     }
 }

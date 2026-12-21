@@ -788,7 +788,9 @@ pub async fn run_v2() -> Result<()> {
                                 sid2.clone(),
                                 text_chunk("autonomous follow-up", "auto-msg-1"),
                             ))?;
-                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            let delay = std::env::var("REIN_FAKE_AUTONOMOUS_MS").ok()
+                                .and_then(|value| value.parse::<u64>().ok()).unwrap_or(50);
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
                             conn2.send_notification(UpdateSessionNotification::new(
                                 sid2,
                                 SessionUpdate::StateUpdate(StateUpdate::Idle(

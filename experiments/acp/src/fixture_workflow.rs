@@ -487,7 +487,9 @@ pub async fn prepare(prompt: &str, cancel: Arc<AtomicBool>) -> Result<(Option<Pa
         if directory.join("crash-execution").exists() {
             std::process::exit(23);
         }
-        if !wait_marker(&directory, "hold-running", &cancel).await {
+        if !wait_marker(&std::env::current_dir()?, "hold-task", &cancel).await
+            || !wait_marker(&directory, "hold-running", &cancel).await
+        {
             return Ok((None, false));
         }
         return Ok((Some(directory), true));

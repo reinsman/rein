@@ -35,6 +35,7 @@ impl LocalStore {
             .execute(&pool)
             .await?;
         for (table, column, definition) in [
+            ("local_sessions", "task_id", "TEXT"),
             ("acp_turns", "session_id", "TEXT"),
             ("acp_turns", "protocol_version", "INTEGER"),
             ("acp_turns", "origin", "TEXT NOT NULL DEFAULT 'message'"),

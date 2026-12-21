@@ -65,6 +65,7 @@ async fn serve(dir: PathBuf, lock: std::fs::File) -> Result<()> {
             address,
         },
     )?;
+    let inbox = local.start_inbox_dispatcher(http_stop.clone());
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     eprintln!(
@@ -77,6 +78,7 @@ async fn serve(dir: PathBuf, lock: std::fs::File) -> Result<()> {
         _ = interrupt.recv() => {},
     }
     http_stop.cancel();
+    inbox.await?;
     tasks.await?;
     specs.await?;
     groups.await?;

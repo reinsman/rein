@@ -2,7 +2,7 @@
 
 ## 当前架构概览
 
-本页描述 ACP Phase 8 收尾后的实现。Rein 是面向本机项目的多 Agent 协作与工作流系统。`reind` 是唯一的后台服务进程，统一管理会话、执行状态、业务工作流及本机数据。`rein` CLI 与内嵌 Web Console 是它的两个交互入口；外部 Agent 是可独立安装、注册的 ACP 执行进程。
+本页描述 ACP Phase 9 可靠性与调度收敛后的实现。Rein 是面向本机项目的多 Agent 协作与工作流系统。`reind` 是唯一的后台服务进程，统一管理会话、执行状态、业务工作流及本机数据。`rein` CLI 与内嵌 Web Console 是它的两个交互入口；外部 Agent 是可独立安装、注册的 ACP 执行进程。
 
 ```mermaid
 flowchart TD
@@ -15,6 +15,8 @@ flowchart TD
     WF[Workflow · Spec / Todo / 群聊 / 角色]
     Local[LocalRuntime · Session / Run / 恢复 / 审批]
     Inbox[Session Inbox · Queue / Steer / Notify]
+    Dispatcher[Inbox Dispatcher · watch / 定期扫描]
+    Recovery[恢复与投递一致性检查]
     Scheduler[ExecutionManager · 容量 / 目录锁]
     Runtime[AcpRuntime · 生命周期 / 配置 / 事件]
     Pool[SessionPool / ProbePool · 进程与连接]
@@ -26,6 +28,11 @@ flowchart TD
     API --> Local
     WF --> Local
     Local <--> Inbox
+    Inbox --> Dispatcher
+    Dispatcher --> Local
+    Recovery --> Inbox
+    Recovery --> Store
+    Runtime -.状态变化.-> Dispatcher
     Local --> Scheduler
     Local --> Runtime
     Local --> Context
@@ -53,7 +60,7 @@ flowchart TD
 | 交互 | CLI、Console | 参数与界面、用户操作、流式展示、资源查询；两者共享服务端状态 |
 | API 与授权 | `web.rs`、`http_cli.rs`、`agent_access.rs` | 资源路由、CLI 回执映射、同源与 Agent 业务权限检查 |
 | 业务编排 | `Workflow` | Project / Requirement 下的 Spec、Todo、群聊、角色、计划审批、验收、返修与完成 |
-| 会话与消息 | `LocalRuntime`、Session Inbox、Context Builder | 逻辑 Session、Run 及历史，消息投递、配置快照、审批、恢复与跨 Agent 接力 |
+| 会话与消息 | `LocalRuntime`、Session Inbox、Inbox Dispatcher、Context Builder | 逻辑 Session、Run 及历史，消息投递准入、队列扫描、配置快照、审批、恢复与跨 Agent 接力 |
 | 执行协调 | `ExecutionManager`、`AcpRuntime` | 执行准入、目录锁、取消、前台与后台生命周期、协议事件的归一化 |
 | 协议与进程 | `SessionPool`、`ProbePool`、ACP SDK | Agent 子进程、容量、探测合并、v2/v1 协商、连接保活和回收 |
 | 持久化与外部集成 | `LocalStore`、本机文件、OpenViking | 权威记录、文档和配置、可选长期记忆 |
@@ -85,17 +92,21 @@ sequenceDiagram
   participant User as Console / CLI
   participant API as HTTP / LocalRuntime
   participant Inbox as Session Inbox / SQLite
+  participant Dispatcher as Inbox Dispatcher
   participant Runtime as AcpRuntime / 调度
   participant Agent as 外部 ACP Agent
   User->>API: 发送消息和配置
   API->>Inbox: 持久化 Inbox 消息与配置快照
-  Inbox->>API: Queue 可投递
-  API->>Runtime: 建立 Run / 校验执行准入
+  Inbox->>Dispatcher: watch 唤醒 / 定期扫描
+  Dispatcher->>Inbox: 事务准入与 FIFO 领取
+  Dispatcher->>API: 建立 Run / Delivery
+  API->>Runtime: 校验执行准入
   Runtime->>Agent: 复用、恢复或建立 ACP Session
   Runtime->>Agent: Prompt
   Agent-->>Runtime: 消息回执与执行事件（按协议版本）
   Runtime-->>API: 归一化事件、前后台状态和用量
-  API->>Inbox: 保存投递状态并判断后续派发
+  API->>Inbox: Run 与 Queue 投递终态事务提交
+  API->>Dispatcher: 状态变化唤醒
   API-->>User: HTTP / SSE / 历史记录
 ```
 
@@ -105,6 +116,38 @@ sequenceDiagram
 - **Steer** 在已经验证支持 v2 的活跃连接中追加消息，关联当前实际执行周期。
 - **Notify** 作为待主动读取的通知保存，不触发自动执行。
 - **Stop** 取消执行并暂停自动派发，保留待发消息；明确恢复或处理不确定投递后才继续。
+
+### 派发、并发隔离与恢复
+
+Workflow 恢复且 HTTP 端点就绪后，daemon 启动 Inbox Dispatcher，在启动、watch 版本变化及每秒补偿扫描时检查 SQLite。关闭服务时 daemon 等待派发循环退出。TaskRun 由 Workflow 检查 Receipt、Attempt 和任务状态后使用相同的事务准入与 FIFO 领取函数。两条路径均要求前台 Idle、Replay 结束、会话未暂停、无 Delivering 或 Uncertain 消息。TaskRun 还等待上一个 Run 的内存控制记录移除后再结算。
+
+```mermaid
+flowchart TD
+  A[入队 / Run 结束 / 自主 Turn Idle / Resume] --> W[watch 通知]
+  B[daemon 启动 / 每秒扫描] --> D[普通 Inbox Dispatcher]
+  W --> D
+  W --> T[Workflow Task Tick]
+  T --> P{Receipt / Attempt / 任务状态}
+  P -->|允许继续| G
+  D --> G{统一事务准入}
+  G -->|Idle 且无未决投递| C[FIFO 领取]
+  G -->|暂时阻塞| H[等待状态变化]
+  C --> R[创建 Run 与 Delivery 的事务]
+  R --> E[ExecutionManager / AcpRuntime]
+  E --> F[Run 与 Queue 终态同一事务]
+  F --> W
+  R -->|启动失败| Q[事务重新排队并暂停]
+```
+
+Steer 在 Workflow 锁内校验授权与任务范围，确认活动 Turn 后在一个 SQLite 事务内预留 Message 与 Delivery。释放锁后等待 ACP 回执，Worker generation 校验确保请求只进入原执行周期。HTTP 请求断开后后台投递仍完成持久化。明确的协议回执记录 Accepted，无法确认的请求进入 Uncertain 并暂停派发。
+
+Run Control 的指导命令仍绑定当前 Run，保留 `instruction_id`、Interrupt 和命令回执语义。当前 Run 的内部指导先完成，再领取下一条 Session Queue。普通与任务会话的后续 Inbox 派发使用同一准入规则。
+
+任务会话通过 `local_sessions.task_id` 持久化归属。历史会话可从 Inbox、用量或收据追溯归属。重试后旧会话拒绝新投递。若追加 Run 已提交但 Workflow 快照写入中断，下一次 Tick 按同一 Session、任务和 Attempt 的 Delivery 找回最新 Run，再核对收据。删除会话时同步清理消息、投递和会话状态。
+
+v2 Worker 在复用连接时等待自主 Turn 回到 Idle，再分配新 Run 的授权令牌。配置 RPC 结束后、发出 Prompt 前再次核对前台状态与回放边界。
+
+恢复先执行进程 Ledger 回收，再将遗留的非 Idle 前台状态转换为 Idle 并暂停自动派发，等待用户确认。已持久化终态的 Run 可据此修复旧投递记录。Run 和 Attempt 同时处于 queued 的容量等待消息退回队列，原投递记为 cancelled，会话暂停等待 Resume。其余未确认的在途投递进入 Uncertain，用户确认或丢弃后显式 Resume。运行中每秒检查遗留的终态投递，并将超过 60 秒且无有效 Delivery 的领取记录标记为 Uncertain。Queue 的领取、启动失败回滚及 Run 结算均使用事务。
 
 ### Spec 与跨 Agent 协作
 

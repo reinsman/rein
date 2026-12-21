@@ -791,11 +791,19 @@ pub(crate) async fn run_turn_v2(
             usage: None,
         });
     }
-    let _ = shared.idle_tx.send(None);
+    // A resumed session or a state notification during configuration can
+    // invalidate the admission decision made before the RPC.
+    {
+        let mut foreground = shared.foreground.lock().unwrap();
+        if *foreground != ForegroundState::Idle || shared.replaying.load(Ordering::Acquire) {
+            return Err(Error::internal_error().data(serde_json::json!({"reason":"foreground_not_idle"})));
+        }
+        let _ = shared.idle_tx.send(None);
+        shared.turn_active.store(true, Ordering::Release);
+        *foreground = ForegroundState::Running;
+    }
     let mut idle_rx = shared.idle_rx.clone();
     let _ = idle_rx.borrow_and_update();
-    shared.turn_active.store(true, Ordering::Release);
-    *shared.foreground.lock().unwrap() = ForegroundState::Running;
     *shared.turn.lock().unwrap() = Some(TurnCallbacks {
         events: events.clone(),
         cancel: cancel.clone(),

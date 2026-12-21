@@ -688,3 +688,40 @@ async fn v2_background_work_blocks_eviction_handles_anomaly_timeout_stop_and_rep
 
     pool.shutdown().await;
 }
+
+#[tokio::test]
+async fn live_autonomous_turn_gates_next_prompt_before_observer_persistence() {
+    use rein::acp::pool::{BackgroundSessionEvent, SessionPool};
+    let dir = tempfile::tempdir().unwrap();
+    let (observer, mut updates) = mpsc::unbounded_channel();
+    let pool = SessionPool::with_observer(1, observer);
+    let mut agent = launch(dir.path().into());
+    agent.env.insert("REIN_FAKE_ACP_VERSION".into(), "2".into());
+    agent.env.insert("REIN_FAKE_AUTONOMOUS_MS".into(), "800".into());
+    let (tx, mut events) = mpsc::channel(32);
+    let ttl = Duration::from_secs(10);
+    pool.run("auto", "scope", agent.clone(), request("autonomous-after-idle"),
+        tx, CancellationToken::new(), ttl).await.unwrap();
+    let mut next = request("next");
+    while let Some(event) = events.recv().await {
+        if let Event::Session(id) = event {
+            next.session = Some(id);
+            break;
+        }
+    }
+    assert!(next.session.is_some());
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(update) = updates.recv().await {
+            if matches!(update, BackgroundSessionEvent::AutonomousTurnStarted { .. }) {
+                return;
+            }
+        }
+        panic!("observer closed");
+    }).await.unwrap();
+    let (tx, _events) = mpsc::channel(32);
+    let run = pool.run("auto", "scope", agent, next, tx, CancellationToken::new(), ttl);
+    tokio::pin!(run);
+    assert!(tokio::time::timeout(Duration::from_millis(150), &mut run).await.is_err());
+    assert_eq!(run.await.unwrap().stop_reason, StopReason::EndTurn);
+    pool.shutdown().await;
+}

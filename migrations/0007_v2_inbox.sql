@@ -66,3 +66,7 @@ CREATE INDEX IF NOT EXISTS acp_deliveries_turn
     ON acp_message_deliveries(turn_id);
 CREATE INDEX IF NOT EXISTS acp_deliveries_protocol_msg
     ON acp_message_deliveries(session_id, protocol_message_id);
+
+CREATE INDEX IF NOT EXISTS acp_deliveries_run ON acp_message_deliveries(run_id);
+CREATE INDEX IF NOT EXISTS acp_inbox_pending ON acp_inbox_messages(state,session_id)
+    WHERE state IN ('queued','delivering','accepted');
