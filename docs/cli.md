@@ -169,7 +169,7 @@ rein session state SESSION_ID --json
 rein session usage SESSION_ID --json
 rein todo usage TASK_ID --json
 rein todo configure TASK_ID --agent NAME [--model MODEL] [--thought-level LEVEL] [--mode MODE]
-rein context checkpoint save --completed TEXT [--remaining TEXT] [--decisions TEXT] [--validation TEXT] [--risks TEXT] [--next-action TEXT]
+rein context checkpoint save --file PATH   # 支持本地 Markdown 文件，或 --file - 从 stdin 读取（上限 64 KiB）
 rein context checkpoint get ID
 rein context checkpoint list [--session ID] [--task ID]
 rein memory status

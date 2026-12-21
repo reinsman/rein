@@ -1495,10 +1495,26 @@ fn applying_a_spec_revision_preserves_runs_and_reconciles_pending_tasks() {
     let applied = h.workflow();
     let applied_tasks = applied["tasks"].as_array().unwrap();
     assert_ne!(applied["specs"][0]["execution_revision"], revision);
+    let historical_file = h.0.path().join("historical-checkpoint.md");
+    std::fs::write(&historical_file, "# Historical task evidence\n\nSaved via --file.\n").unwrap();
     let historical_checkpoint: Value = serde_json::from_str(&h.ok(&[
-        "context", "checkpoint", "save", "--run", run_id, "--completed", "Historical task evidence", "--json",
-    ])).unwrap();
+        "context",
+        "checkpoint",
+        "save",
+        "--run",
+        run_id,
+        "--file",
+        historical_file.to_str().unwrap(),
+        "--json",
+    ]))
+    .unwrap();
     assert_eq!(historical_checkpoint["checkpoint"]["spec_revision"], revision);
+    assert!(
+        historical_checkpoint["checkpoint"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Historical task evidence")
+    );
     assert_eq!(applied_tasks[0]["id"], first);
     assert_eq!(applied_tasks[0]["status"], "running");
     assert_eq!(applied_tasks[0]["superseded"], true);
@@ -4983,8 +4999,11 @@ fn acp_checkpoint_cli_records_workspace_state_and_scopes_agent_access() {
         serde_json::from_str(&h.ok(&["context", "checkpoint", "list", "--json"])).unwrap();
     let checkpoint = &list["checkpoints"][0];
     assert_eq!(checkpoint["run_id"], finished["run"]["run_id"]);
-    assert_eq!(checkpoint["completed_work"], "fixture completed");
-    assert_eq!(checkpoint["changed_files"], "edited app.rs");
+    assert_eq!(checkpoint["summary"], "fixture completed");
+    assert!(
+        checkpoint.get("content").is_none(),
+        "list should return summary without full markdown body: {checkpoint}"
+    );
     assert!(
         checkpoint.get("workspace_snapshot").is_none(),
         "Rein must not capture workspace snapshots or call git: {checkpoint}"
@@ -4995,16 +5014,39 @@ fn acp_checkpoint_cli_records_workspace_state_and_scopes_agent_access() {
             .unwrap()
             .ends_with("coder")
     );
-    assert_eq!(
-        h.api(
-            "GET",
-            &format!(
-                "/api/context/checkpoints/{}",
-                checkpoint["id"].as_str().unwrap()
-            ),
-            Value::Null
-        )["checkpoint"],
-        *checkpoint
+    let fetched = h.api(
+        "GET",
+        &format!(
+            "/api/context/checkpoints/{}",
+            checkpoint["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )["checkpoint"]
+        .clone();
+    assert_eq!(fetched["id"], checkpoint["id"]);
+    assert_eq!(fetched["summary"], "fixture completed");
+    assert!(
+        fetched["content"]
+            .as_str()
+            .unwrap()
+            .contains("edited app.rs")
+    );
+
+    // Reject oversized (> 64 KiB) checkpoint markdown
+    let big_file = h.0.path().join("too-big.md");
+    std::fs::write(&big_file, "x".repeat(65 * 1024)).unwrap();
+    let too_big = h.run(&[
+        "context",
+        "checkpoint",
+        "save",
+        "--run",
+        finished["run"]["run_id"].as_str().unwrap(),
+        "--file",
+        big_file.to_str().unwrap(),
+    ]);
+    assert!(
+        !too_big.status.success(),
+        "oversized checkpoint should be rejected"
     );
 }
 
@@ -5209,7 +5251,7 @@ fn acp_review_role_decoupled_covers_no_mode_writable_explicit_readonly_and_appro
     let checkpoints: Value =
         serde_json::from_str(&h.ok(&["context", "checkpoint", "list", "--task", t3_id, "--json"]))
             .unwrap();
-    assert_eq!(checkpoints["checkpoints"][0]["completed_work"], "ro checkpoint");
+    assert_eq!(checkpoints["checkpoints"][0]["summary"], "ro checkpoint");
 
     // Case D: Approval rejection respects Deny and reports verification gap without escalating privileges
     h.api(
@@ -5806,9 +5848,22 @@ fn acp_no_auto_git_or_workspace_scan_and_non_git_checkpoint_handoff_spec_revisio
     let ckpt_done = h.wait(&ckpt_run, &["completed", "failed"]);
     assert_eq!(ckpt_done["run"]["state"], "completed", "{ckpt_done}");
     let ckpts: Value = serde_json::from_str(&h.ok(&["context", "checkpoint", "list", "--json"])).unwrap();
-    assert_eq!(ckpts["checkpoints"][0]["completed_work"], "fixture completed");
-    assert_eq!(ckpts["checkpoints"][0]["changed_files"], "edited app.rs");
+    assert_eq!(ckpts["checkpoints"][0]["summary"], "fixture completed");
     assert!(ckpts["checkpoints"][0].get("workspace_snapshot").is_none());
+    let ckpt_detail: Value = serde_json::from_str(&h.ok(&[
+        "context",
+        "checkpoint",
+        "get",
+        ckpts["checkpoints"][0]["id"].as_str().unwrap(),
+        "--json",
+    ]))
+    .unwrap();
+    assert!(
+        ckpt_detail["checkpoint"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("edited app.rs")
+    );
 
     // 2. Context rebuild in non-git directory does not inject workspace_snapshot or invoke git
     let rebuild = h.start("coder", "after-rebuild", Some(ckpt_run["session_id"].as_str().unwrap()));

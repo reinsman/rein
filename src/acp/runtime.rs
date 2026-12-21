@@ -1010,7 +1010,7 @@ mod review_cli_tests {
         for command in [
             "rein context --json",
             "/bin/zsh -lc 'rein context --json'",
-            "rein context checkpoint save --completed 'verified'",
+            "rein context checkpoint save --file checkpoint.md",
             "rein context checkpoint list --task t1",
             "rein todo review submit --outcome passed --handoff-text 'review evidence'",
         ] {

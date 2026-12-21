@@ -597,8 +597,13 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
         } => platform(Operation::Memory(op)),
         Commands::Context { command: None } => Request::Context,
         Commands::Context {
-            command: Some(ContextCommand::Checkpoint(op)),
-        } => platform(Operation::Checkpoint(op)),
+            command: Some(ContextCommand::Checkpoint(mut op)),
+        } => {
+            if let CheckpointOps::Save(input) = &mut op {
+                input.content = read_markdown_source(&input.file, "checkpoint")?;
+            }
+            platform(Operation::Checkpoint(op))
+        }
         Commands::Project { command } => match command {
             ProjectCommand::Create {
                 name,
@@ -741,13 +746,8 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                 {
                     report.handoff = if let Some(text) = report.handoff_text.take() {
                         text
-                    } else if report.handoff == "-" {
-                        let mut text = String::new();
-                        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
-                            .context("read handoff stdin")?;
-                        text
                     } else {
-                        std::fs::read_to_string(&report.handoff).context("read handoff")?
+                        read_markdown_source(&report.handoff, "handoff")?
                     };
                 }
                 platform(Operation::Todo(op))
@@ -1071,4 +1071,15 @@ fn manage_daemon(command: DaemonCommand, json: bool, emit: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn read_markdown_source(path: &str, label: &str) -> Result<String> {
+    if path == "-" {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+            .with_context(|| format!("read {label} stdin"))?;
+        Ok(text)
+    } else {
+        std::fs::read_to_string(path).with_context(|| format!("read {label}"))
+    }
 }

@@ -385,7 +385,22 @@ async fn main() -> Result<()> {
                         ))?;
                     }
                     if prompt == "checkpoint" {
-                        let result = tokio::task::spawn_blocking(||std::process::Command::new("rein").args(["context","checkpoint","save","--completed","fixture completed","--remaining","next task","--changes","edited app.rs","--next-action","validate","--json"]).output()).await.map_err(agent_client_protocol::Error::into_internal_error)?.map_err(agent_client_protocol::Error::into_internal_error)?;
+                        let result = tokio::task::spawn_blocking(|| {
+                            use std::io::Write;
+                            let mut child = std::process::Command::new("rein")
+                                .args(["context", "checkpoint", "save", "--file", "-", "--json"])
+                                .stdin(std::process::Stdio::piped())
+                                .stdout(std::process::Stdio::piped())
+                                .stderr(std::process::Stdio::piped())
+                                .spawn()?;
+                            if let Some(mut stdin) = child.stdin.take() {
+                                stdin.write_all(b"# fixture completed\n\n- edited app.rs\n- next: validate\n")?;
+                            }
+                            child.wait_with_output()
+                        })
+                        .await
+                        .map_err(agent_client_protocol::Error::into_internal_error)?
+                        .map_err(agent_client_protocol::Error::into_internal_error)?;
                         if !result.status.success() {
                             return responder.respond_with_error(agent_client_protocol::Error::internal_error().data(serde_json::json!({"message":String::from_utf8_lossy(&result.stderr)})));
                         }
@@ -542,7 +557,7 @@ async fn main() -> Result<()> {
                             RequestPermissionOutcome::Selected(s) => s.option_id.to_string(),
                             _ => "cancelled".into(),
                         };
-                        let ckpt_cmd = "rein context checkpoint save --completed 'ro checkpoint' --json";
+                        let ckpt_cmd = "rein context checkpoint save --file - --json";
                         let ckpt_decision = outcome_id(
                             connection.send_request(ask("ro-ckpt", ckpt_cmd)).block_task().await?,
                         );
@@ -558,9 +573,19 @@ async fn main() -> Result<()> {
                         );
                         if ckpt_decision == "allow" {
                             let _ = tokio::task::spawn_blocking(|| {
-                                std::process::Command::new("rein")
-                                    .args(["context", "checkpoint", "save", "--completed", "ro checkpoint", "--json"])
-                                    .output()
+                                use std::io::Write;
+                                if let Ok(mut child) = std::process::Command::new("rein")
+                                    .args(["context", "checkpoint", "save", "--file", "-", "--json"])
+                                    .stdin(std::process::Stdio::piped())
+                                    .stdout(std::process::Stdio::piped())
+                                    .stderr(std::process::Stdio::piped())
+                                    .spawn()
+                                {
+                                    if let Some(mut stdin) = child.stdin.take() {
+                                        let _ = stdin.write_all(b"# ro checkpoint\n");
+                                    }
+                                    let _ = child.wait_with_output();
+                                }
                             })
                             .await;
                         }
