@@ -512,6 +512,74 @@ pub fn v2_update_to_v1(
             let mapped: v1::schema::ToolCallUpdate = serde_json::from_value(v).ok()?;
             v1::schema::SessionUpdate::ToolCallUpdate(mapped)
         }
+        v2::schema::SessionUpdate::ToolCallContentChunk(chunk) => {
+            let content_val = serde_json::to_value(&chunk.content).ok()?;
+            let v1_content: v1::schema::ToolCallContent = serde_json::from_value(content_val).ok()?;
+            let fields = v1::schema::ToolCallUpdateFields::new().content(vec![v1_content]);
+            v1::schema::SessionUpdate::ToolCallUpdate(v1::schema::ToolCallUpdate::new(
+                chunk.tool_call_id.to_string(),
+                fields,
+            ))
+        }
+        v2::schema::SessionUpdate::TerminalUpdate(tu) => {
+            use base64::Engine as _;
+            let tid = tu.terminal_id.to_string();
+            let mut meta = v1::schema::Meta::new();
+            let cwd = match &tu.cwd {
+                agent_client_protocol::schema::MaybeUndefined::Value(p) => {
+                    Some(AsRef::<std::path::Path>::as_ref(p).to_string_lossy().into_owned())
+                }
+                _ => None,
+            };
+            meta.insert(
+                "terminal_info".into(),
+                serde_json::json!({ "terminal_id": tid, "cwd": cwd }),
+            );
+            if let agent_client_protocol::schema::MaybeUndefined::Value(out) = &tu.output {
+                let text = base64::engine::general_purpose::STANDARD
+                    .decode(out.data.trim())
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_else(|_| out.data.clone());
+                meta.insert(
+                    "terminal_output_replace".into(),
+                    serde_json::json!({ "terminal_id": tid, "data": text }),
+                );
+            }
+            if let agent_client_protocol::schema::MaybeUndefined::Value(exit) = &tu.exit_status {
+                meta.insert(
+                    "terminal_exit".into(),
+                    serde_json::json!({
+                        "terminal_id": tid,
+                        "exit_code": exit.exit_code,
+                        "signal": exit.signal,
+                    }),
+                );
+            }
+            let mut fields = v1::schema::ToolCallUpdateFields::new();
+            if let agent_client_protocol::schema::MaybeUndefined::Value(cmd) = &tu.command {
+                fields = fields.title(cmd.clone());
+            }
+            v1::schema::SessionUpdate::ToolCallUpdate(
+                v1::schema::ToolCallUpdate::new(tid, fields).meta(meta),
+            )
+        }
+        v2::schema::SessionUpdate::TerminalOutputChunk(chunk) => {
+            use base64::Engine as _;
+            let tid = chunk.terminal_id.to_string();
+            let text = base64::engine::general_purpose::STANDARD
+                .decode(chunk.data.trim())
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_else(|_| chunk.data.clone());
+            let mut meta = v1::schema::Meta::new();
+            meta.insert(
+                "terminal_output_delta".into(),
+                serde_json::json!({ "terminal_id": tid, "data": text }),
+            );
+            v1::schema::SessionUpdate::ToolCallUpdate(
+                v1::schema::ToolCallUpdate::new(tid, v1::schema::ToolCallUpdateFields::new())
+                    .meta(meta),
+            )
+        }
         v2::schema::SessionUpdate::ConfigOptionUpdate(cfg) => {
             v1::schema::SessionUpdate::ConfigOptionUpdate(v1::schema::ConfigOptionUpdate::new(
                 v2_configs_to_v1(&cfg.config_options),
@@ -683,5 +751,42 @@ mod tests {
         bg.apply_v2_snapshot(Some(&[]));
         assert_eq!(bg, BackgroundStatus::Empty);
         assert!(!bg.blocks_idle_eviction());
+    }
+
+    #[test]
+    fn v2_terminal_updates_decode_base64_output_and_exit_status() {
+        use base64::Engine as _;
+        let session = v2::schema::SessionId::new("session");
+        let encoded = base64::engine::general_purpose::STANDARD.encode("hello world\n");
+
+        let chunk = v2::schema::SessionUpdate::TerminalOutputChunk(
+            v2::schema::TerminalOutputChunk::new("exec-1", encoded.clone()),
+        );
+        let mapped_chunk = v2_update_to_v1(&session, &chunk).expect("mapped chunk");
+        match mapped_chunk.update {
+            v1::schema::SessionUpdate::ToolCallUpdate(tc) => {
+                assert_eq!(tc.tool_call_id.to_string(), "exec-1");
+                let meta = tc.meta.expect("meta");
+                assert_eq!(meta["terminal_output_delta"]["terminal_id"], "exec-1");
+                assert_eq!(meta["terminal_output_delta"]["data"], "hello world\n");
+            }
+            _ => panic!("expected ToolCallUpdate"),
+        }
+
+        let update = v2::schema::SessionUpdate::TerminalUpdate(
+            v2::schema::TerminalUpdate::new("exec-1")
+                .output(v2::schema::TerminalOutput::new(encoded))
+                .exit_status(v2::schema::TerminalExitStatus::new().exit_code(0)),
+        );
+        let mapped_update = v2_update_to_v1(&session, &update).expect("mapped update");
+        match mapped_update.update {
+            v1::schema::SessionUpdate::ToolCallUpdate(tc) => {
+                assert_eq!(tc.tool_call_id.to_string(), "exec-1");
+                let meta = tc.meta.expect("meta");
+                assert_eq!(meta["terminal_output_replace"]["data"], "hello world\n");
+                assert_eq!(meta["terminal_exit"]["exit_code"], 0);
+            }
+            _ => panic!("expected ToolCallUpdate"),
+        }
     }
 }

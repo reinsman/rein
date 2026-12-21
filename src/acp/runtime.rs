@@ -327,6 +327,12 @@ struct TerminalTool {
     exit: Option<Value>,
 }
 
+fn is_terminal_stub(value: &Value) -> bool {
+    value.as_array().is_some_and(|items| {
+        !items.is_empty() && items.iter().all(|item| item["type"] == "terminal")
+    })
+}
+
 fn tool_display_values<'a>(
     value: &'a Value,
     terminal: Option<&'a (Value, Value)>,
@@ -342,7 +348,7 @@ fn tool_display_values<'a>(
         (
             input.unwrap_or(&Value::Null),
             output
-                .or_else(|| value.get("content"))
+                .or_else(|| value.get("content").filter(|c| !is_terminal_stub(c)))
                 .unwrap_or(&Value::Null),
         )
     }
@@ -421,28 +427,49 @@ impl EventStream {
         Ok(())
     }
 
-    // Some ACP adapters (including pi-acp) expose Agent-owned terminal output
-    // through these recognized metadata updates instead of rawInput/rawOutput.
+    // Some ACP adapters (pi-acp via terminal_output, codex-acp via terminal_output_delta)
+    // expose Agent-owned terminal output through metadata updates instead of rawInput/rawOutput.
     fn terminal_tool_details(&mut self, call_id: &str, value: &Value) -> Option<(Value, Value)> {
         let meta = &value["_meta"];
-        if let Some(info) = meta.get("terminal_info")
-            && let Some(id) = info["terminal_id"].as_str()
+        let terminal_id_from_meta = meta
+            .get("terminal_info")
+            .and_then(|v| v["terminal_id"].as_str())
+            .or_else(|| {
+                meta.get("terminal_output_replace")
+                    .or_else(|| meta.get("terminal_output_delta"))
+                    .or_else(|| meta.get("terminal_output"))
+                    .and_then(|v| v["terminal_id"].as_str())
+            })
+            .or_else(|| meta.get("terminal_exit").and_then(|v| v["terminal_id"].as_str()));
+        if let Some(id) = terminal_id_from_meta
             && (id == call_id
+                || self.terminal_tools.contains_key(call_id)
                 || value["content"].as_array().is_some_and(|content| {
                     content.iter().any(|item| {
                         item["type"] == "terminal" && item["terminalId"] == id
                     })
                 }))
         {
-            self.terminal_tools
+            let prior_input = self.tool_inputs.get(call_id);
+            let entry = self
+                .terminal_tools
                 .entry(call_id.to_owned())
                 .or_insert_with(|| TerminalTool {
                     id: id.to_owned(),
-                    cwd: info["cwd"].as_str().map(str::to_owned),
-                    command: None,
+                    cwd: prior_input
+                        .and_then(|v| v.get("cwd"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    command: prior_input
+                        .and_then(|v| v.get("command"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                     output: String::new(),
                     exit: None,
                 });
+            if let Some(cwd) = meta.get("terminal_info").and_then(|info| info["cwd"].as_str()) {
+                entry.cwd = Some(cwd.to_owned());
+            }
         }
         let terminal = self.terminal_tools.get_mut(call_id)?;
         if let Some(title) = value["title"]
@@ -452,7 +479,15 @@ impl EventStream {
             terminal.command = Some(title.to_owned());
         }
         let mut output_changed = false;
-        if let Some(output) = meta.get("terminal_output")
+        if let Some(output) = meta.get("terminal_output_replace")
+            && output["terminal_id"] == terminal.id
+            && let Some(data) = output["data"].as_str()
+        {
+            terminal.output = data.to_owned();
+            output_changed = true;
+        } else if let Some(output) = meta
+            .get("terminal_output_delta")
+            .or_else(|| meta.get("terminal_output"))
             && output["terminal_id"] == terminal.id
             && let Some(data) = output["data"].as_str()
         {
@@ -468,8 +503,18 @@ impl EventStream {
             }));
             output_changed = true;
         }
-        let input = json!({"command": terminal.command, "cwd": terminal.cwd});
-        let output = if output_changed {
+        let is_terminal_status = matches!(
+            value["status"].as_str(),
+            Some("completed" | "failed")
+        );
+        let input = if terminal.command.is_some() || terminal.cwd.is_some() {
+            json!({"command": terminal.command, "cwd": terminal.cwd})
+        } else {
+            Value::Null
+        };
+        let output = if output_changed
+            || (is_terminal_status && (!terminal.output.is_empty() || terminal.exit.is_some()))
+        {
             json!({
                 "terminal_output": terminal.output,
                 "exit_code": terminal.exit.as_ref().and_then(|exit| exit.get("exit_code")),
