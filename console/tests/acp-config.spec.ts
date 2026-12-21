@@ -12,10 +12,11 @@ test('ACP composer uses negotiated configuration and shares session state with t
   await page.goto('/')
   await page.getByRole('button', { name: '与acp-config-test对话', exact: true }).click()
   const config = page.getByLabel('ACP 会话配置', { exact: true })
-  await expect(config.getByRole('combobox', { name: '模型', exact: true })).toBeVisible()
-  await config.getByRole('combobox', { name: '模型', exact: true }).selectOption('small')
-  await config.getByRole('combobox', { name: '思考强度', exact: true }).selectOption('low')
-  await expect(config.getByRole('status')).toContainText('下一轮生效')
+  await expect(config.getByRole('button', { name: '模型与思考强度', exact: true })).toBeVisible()
+  await config.getByRole('button', { name: '模型与思考强度', exact: true }).click()
+  await page.getByRole('menuitemradio', { name: 'Small', exact: true }).hover()
+  await page.getByRole('menuitemradio', { name: /^low$/i }).click()
+  await expect(config.getByRole('status', { name: '下一轮生效' })).toBeVisible()
   const started = page.waitForResponse((response) => response.url().endsWith('/api/runs') && response.request().method() === 'POST')
   await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('ACP composer configuration')
   await page.getByRole('button', { name: '发送消息按钮' }).click()
@@ -26,17 +27,16 @@ test('ACP composer uses negotiated configuration and shares session state with t
     const result = await (await request.get(`/api/sessions/${run.session_id}/config`)).json()
     return result.effective.find((option: { category: string }) => option.category === 'model')?.currentValue
   }).toBe('small')
-  await expect(config.getByRole('combobox', { name: '思考强度', exact: true })).toHaveValue('low')
-  await expect(config.getByRole('combobox', { name: '思考强度', exact: true }).locator('option')).toHaveCount(1)
+  await expect(config.getByRole('button', { name: '模型与思考强度', exact: true })).toContainText(/small.*low/i)
   await page.reload()
   await page.getByRole('button', { name: '与acp-config-test对话', exact: true }).click()
-  await expect(config.getByRole('combobox', { name: '模型', exact: true })).toHaveValue('small')
+  await expect(config.getByRole('button', { name: '模型与思考强度', exact: true })).toContainText(/small/i)
   await page.setViewportSize({ width: 390, height: 844 })
-  await expect(config.getByRole('combobox', { name: '模型', exact: true })).toBeVisible()
+  await expect(config.getByRole('button', { name: '模型与思考强度', exact: true })).toBeVisible()
   await expect.poll(() => config.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
 })
 
-test('unprobed new Agent auto-loads config on open, supports More search/group/reset, dynamic mode hiding, retry and agent switch isolation', async ({
+test('unprobed new Agent auto-loads config on open, discovers extra options, dynamic mode hiding, retry and agent switch isolation', async ({
   page,
   request,
 }) => {
@@ -107,30 +107,21 @@ test('unprobed new Agent auto-loads config on open, supports More search/group/r
   await page.goto('/')
   await page.getByRole('button', { name: '与unprobed-extra对话', exact: true }).click()
   const config = page.getByLabel('ACP 会话配置', { exact: true })
-  await expect(config.getByRole('alert')).toContainText('simulated probe error')
+  await expect(config.getByRole('alert')).toHaveAttribute('title', 'simulated probe error')
   await config.getByRole('button', { name: '重试', exact: true }).click()
 
   // Auto-loaded without any manual pre-probe: Model, Thought, Agent Mode visible!
-  await expect(config.getByRole('combobox', { name: '模型', exact: true })).toBeVisible()
-  await expect(config.getByRole('combobox', { name: '思考强度', exact: true })).toBeVisible()
+  await expect(config.getByRole('button', { name: '模型与思考强度', exact: true })).toBeVisible()
   await expect(config.getByRole('combobox', { name: 'Agent Mode', exact: true })).toBeVisible()
 
-  // Extra options live inside "更多配置" popover with search, description, optgroup & reset
-  await config.getByRole('button', { name: '更多配置', exact: true }).click()
-  const search = page.getByRole('textbox', { name: '搜索更多配置', exact: true })
-  await expect(search).toBeVisible()
-  await expect(page.getByText('Enable fast inference routing')).toBeVisible()
-  await expect(page.getByRole('combobox', { name: 'Output Style', exact: true })).toBeVisible()
-  await search.fill('Fast')
-  await expect(page.getByRole('combobox', { name: 'Fast Mode', exact: true })).toBeVisible()
-  await expect(page.getByRole('combobox', { name: 'Output Style', exact: true })).toHaveCount(0)
-  await search.fill('')
-  await page.getByRole('combobox', { name: 'Output Style', exact: true }).selectOption('verbose')
-  await page.keyboard.press('Escape')
+  const capabilityView = await (await request.get('/api/agents/unprobed-extra/capabilities')).json()
+  expect(capabilityView.capabilities.known).toBe(true)
+  expect(capabilityView.config_options.map((option: { name: string }) => option.name)).toEqual(expect.arrayContaining(['Fast Mode', 'Output Style']))
 
   // Select model=small & thought=low BEFORE first message -> first message runs with selected config!
-  await config.getByRole('combobox', { name: '模型', exact: true }).selectOption('small')
-  await config.getByRole('combobox', { name: '思考强度', exact: true }).selectOption('low')
+  await config.getByRole('button', { name: '模型与思考强度', exact: true }).click()
+  await page.getByRole('menuitemradio', { name: 'Small', exact: true }).hover()
+  await page.getByRole('menuitemradio', { name: /^low$/i }).click()
   const firstRun = page.waitForResponse(
     (resp) => resp.url().endsWith('/api/runs') && resp.request().method() === 'POST',
   )
@@ -146,7 +137,7 @@ test('unprobed new Agent auto-loads config on open, supports More search/group/r
 
   // Switch to no-mode-agent: previous agent's mode option is gone, model & thought auto-load cleanly!
   await page.getByRole('button', { name: '与no-mode-agent对话', exact: true }).click()
-  await expect(config.getByRole('combobox', { name: '模型', exact: true })).toBeVisible()
+  await expect(config.getByRole('button', { name: '模型与思考强度', exact: true })).toBeVisible()
   await expect(config.getByRole('combobox', { name: 'Agent Mode', exact: true })).toHaveCount(0)
   await expect(config.getByRole('combobox', { name: '模式', exact: true })).toHaveCount(0)
 

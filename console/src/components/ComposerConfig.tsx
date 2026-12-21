@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button, Stack, Tooltip } from '@mui/material'
-import { ChevronDown, Cpu, Shield, Sparkles } from 'lucide-react'
+import { Button, Popover, Stack, Tooltip } from '@mui/material'
+import { Check, ChevronDown, ChevronRight, Clock, Cpu, Shield, Sparkles } from 'lucide-react'
 import {
   acpConfig,
   type ConfigOption,
@@ -13,12 +13,6 @@ const semantic = (option: ConfigOption) =>
 const isSemantic = (option: ConfigOption) =>
   option.category === 'model' || option.category === 'thought_level' || option.category === 'mode'
 
-const categoryOrder: Record<string, number> = {
-  model: 0,
-  thought_level: 1,
-  mode: 2,
-}
-
 function optionLabel(option: ConfigOption): string {
   if (option.category === 'model') return '模型'
   if (option.category === 'thought_level') return '思考强度'
@@ -26,17 +20,19 @@ function optionLabel(option: ConfigOption): string {
   return option.name
 }
 
-function CategoryIcon({ category }: { category?: string }) {
-  if (category === 'model') return <Cpu size={13} aria-hidden="true" />
-  if (category === 'thought_level') return <Sparkles size={13} aria-hidden="true" />
-  return <Shield size={13} aria-hidden="true" />
-}
-
 function cleanChoiceName(option: ConfigOption, name: string): string {
   if (option.category === 'thought_level') {
     return name.replace(/^Thinking:\s*/i, '')
   }
   return name
+}
+
+function shortModelName(name: string): string {
+  // Strip redundant provider prefix like "yicloud/" and trailing "(YiCloud)" for compact pill display
+  return name
+    .replace(/^[a-z0-9_-]+\//i, '')
+    .replace(/\s*\([^)]+\)\s*$/, '')
+    .trim() || name
 }
 
 function explicitDesired(option: ConfigOption, value: ConfigOverrides): string | boolean | undefined {
@@ -96,6 +92,9 @@ export function ComposerConfig({
   const [loaded, setLoaded] = useState<LoadState>(() => emptyState(true))
   const [reloadNonce, setReloadNonce] = useState(0)
   const [busy, setBusy] = useState(false)
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
+  const [hoveredModel, setHoveredModel] = useState<{ value: string; top: number } | null>(null)
+  const modelsRef = useRef<HTMLDivElement | null>(null)
   const probedScopes = useRef(new Set<string>())
 
   const current = loaded.scope === scope ? loaded : emptyState(true)
@@ -262,9 +261,12 @@ export function ComposerConfig({
   }
 
   const desired = session && !uncreated ? (state?.desired ?? {}) : draft
-  const toolbarOptions = options
-    .filter((option) => isSemantic(option))
-    .sort((a, b) => (categoryOrder[a.category ?? ''] ?? 9) - (categoryOrder[b.category ?? ''] ?? 9))
+  const modelOption = options.find((o) => o.category === 'model')
+  const thoughtOption = options.find((o) => o.category === 'thought_level')
+  const modeOption = options.find((o) => o.category === 'mode')
+  const toolbarOptions = [modelOption, thoughtOption, modeOption].filter(
+    (o): o is ConfigOption => Boolean(o),
+  )
 
   const invalidSelections = toolbarOptions
     .filter((option) => {
@@ -276,18 +278,17 @@ export function ComposerConfig({
     .map((option) => `${optionLabel(option)}=${String(explicitDesired(option, desired))}`)
 
   const waiting = toolbarOptions.some((option) => selected(option, desired) !== option.currentValue)
+  const disabled = busy || (!!session && !state && !uncreated)
 
-  function renderSelect(option: ConfigOption) {
+  function renderNativePill(option: ConfigOption) {
     const label = optionLabel(option)
     const currentValue = String(selected(option, desired))
     const choices = flatChoices(option)
     const invalid = option.type === 'select' && !choices.some((item) => item.value === currentValue)
-    const disabled = busy || (!!session && !state && !uncreated)
     const currentChoice = choices.find((item) => item.value === currentValue)
     const tooltipText = currentChoice?.description
       ? `${label}：${currentChoice.name} — ${currentChoice.description}`
       : `${label}：${currentChoice?.name ?? currentValue}`
-
     const displayText =
       option.type === 'boolean'
         ? `${label} · ${currentValue === 'true' ? '开' : '关'}`
@@ -301,7 +302,11 @@ export function ComposerConfig({
           className={`composer-pill composer-pill-${option.category ?? 'other'}${disabled ? ' is-disabled' : ''}${invalid ? ' is-invalid' : ''}`}
         >
           <span className="composer-pill-icon">
-            <CategoryIcon category={option.category} />
+            {option.category === 'thought_level' ? (
+              <Sparkles size={13} aria-hidden="true" />
+            ) : (
+              <Shield size={13} aria-hidden="true" />
+            )}
           </span>
           <span className="composer-pill-label">{displayText}</span>
           <ChevronDown size={12} className="composer-pill-chevron" aria-hidden="true" />
@@ -350,6 +355,209 @@ export function ComposerConfig({
     )
   }
 
+  function renderModelThoughtControl() {
+    if (!modelOption || modelOption.type !== 'select') {
+      return thoughtOption ? renderNativePill(thoughtOption) : null
+    }
+    const modelValue = String(selected(modelOption, desired))
+    const modelChoices = flatChoices(modelOption)
+    const modelInvalid = !modelChoices.some((c) => c.value === modelValue)
+    const currentModelChoice = modelChoices.find((c) => c.value === modelValue)
+    const modelShort = modelInvalid
+      ? `${modelValue}（已失效）`
+      : shortModelName(currentModelChoice?.name ?? modelValue)
+
+    const thoughtChoices =
+      thoughtOption && thoughtOption.type === 'select' ? flatChoices(thoughtOption) : []
+    const thoughtValue = thoughtOption ? String(selected(thoughtOption, desired)) : undefined
+    const currentThoughtChoice = thoughtChoices.find((c) => c.value === thoughtValue)
+    const thoughtLabel =
+      thoughtOption && thoughtValue
+        ? cleanChoiceName(thoughtOption, currentThoughtChoice?.name ?? thoughtValue)
+        : ''
+
+    const tooltipText = [
+      `模型：${currentModelChoice?.name ?? modelValue}`,
+      thoughtLabel ? `思考强度：${thoughtLabel}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ')
+
+    const showThoughtPanel = thoughtChoices.length > 0 && hoveredModel !== null
+
+    function closeMenu() {
+      setMenuAnchor(null)
+      setHoveredModel(null)
+    }
+
+    function openThoughtFor(value: string, element: HTMLElement) {
+      const list = modelsRef.current
+      const top = list
+        ? Math.max(0, element.getBoundingClientRect().top - list.getBoundingClientRect().top)
+        : 0
+      setHoveredModel({ value, top })
+    }
+
+    return (
+      <>
+        <Tooltip title={tooltipText} enterDelay={350}>
+          <button
+            type="button"
+            className={`composer-pill composer-pill-model${disabled ? ' is-disabled' : ''}${modelInvalid ? ' is-invalid' : ''}`}
+            aria-label="模型与思考强度"
+            aria-haspopup="menu"
+            aria-expanded={Boolean(menuAnchor)}
+            disabled={disabled}
+            onClick={(event) => {
+              setHoveredModel(null)
+              setMenuAnchor(event.currentTarget)
+            }}
+          >
+            <span className="composer-pill-icon">
+              <Cpu size={13} aria-hidden="true" />
+            </span>
+            <span className="composer-pill-label">{modelShort}</span>
+            {thoughtLabel && <span className="composer-pill-thought">{thoughtLabel}</span>}
+            <ChevronDown size={12} className="composer-pill-chevron" aria-hidden="true" />
+          </button>
+        </Tooltip>
+
+        <Popover
+          open={Boolean(menuAnchor)}
+          anchorEl={menuAnchor}
+          onClose={closeMenu}
+          anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
+          transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+          slotProps={{
+            paper: {
+              className: 'composer-cascade-popover',
+              elevation: 3,
+            },
+          }}
+        >
+          <div
+            className="composer-cascade"
+            role="menu"
+            aria-label="选择模型与思考强度"
+            onMouseLeave={() => setHoveredModel(null)}
+          >
+            <div className="composer-cascade-models" ref={modelsRef}>
+              <div className="composer-cascade-header">模型</div>
+              {modelOption.options.map((item) =>
+                'options' in item ? (
+                  <div key={item.group} className="composer-cascade-group">
+                    <div className="composer-cascade-group-label">{item.name}</div>
+                    {item.options.map((choice) => {
+                      const isCurrent = choice.value === modelValue
+                      const isHovered = hoveredModel?.value === choice.value
+                      return (
+                        <button
+                          key={choice.value}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isCurrent}
+                          className={`composer-cascade-item${isCurrent ? ' is-selected' : ''}${isHovered ? ' is-hovered' : ''}`}
+                          onMouseEnter={(e) => openThoughtFor(choice.value, e.currentTarget)}
+                          onFocus={(e) => openThoughtFor(choice.value, e.currentTarget)}
+                          onClick={() => {
+                            void update({ model: choice.value })
+                            closeMenu()
+                          }}
+                        >
+                          <span className="composer-cascade-check">
+                            {isCurrent && <Check size={13} aria-hidden="true" />}
+                          </span>
+                          <span className="composer-cascade-name" title={choice.name}>
+                            {shortModelName(choice.name)}
+                          </span>
+                          {thoughtChoices.length > 0 && (
+                            <ChevronRight size={12} className="composer-cascade-arrow" aria-hidden="true" />
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  (() => {
+                    const isCurrent = item.value === modelValue
+                    const isHovered = hoveredModel?.value === item.value
+                    return (
+                      <button
+                        key={item.value}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isCurrent}
+                        className={`composer-cascade-item${isCurrent ? ' is-selected' : ''}${isHovered ? ' is-hovered' : ''}`}
+                        onMouseEnter={(e) => openThoughtFor(item.value, e.currentTarget)}
+                        onFocus={(e) => openThoughtFor(item.value, e.currentTarget)}
+                        onClick={() => {
+                          void update({ model: item.value })
+                          closeMenu()
+                        }}
+                      >
+                        <span className="composer-cascade-check">
+                          {isCurrent && <Check size={13} aria-hidden="true" />}
+                        </span>
+                        <span className="composer-cascade-name" title={item.name}>
+                          {shortModelName(item.name)}
+                        </span>
+                        {thoughtChoices.length > 0 && (
+                          <ChevronRight size={12} className="composer-cascade-arrow" aria-hidden="true" />
+                        )}
+                      </button>
+                    )
+                  })()
+                ),
+              )}
+            </div>
+
+            {showThoughtPanel && thoughtOption && hoveredModel && (
+              <div
+                className="composer-cascade-thoughts-wrap"
+                style={{ top: `${Math.max(0, Math.min(hoveredModel.top, 96))}px` }}
+              >
+                <div className="composer-cascade-thoughts" aria-label="思考强度">
+                  <div className="composer-cascade-header">
+                    <Sparkles size={11} aria-hidden="true" />
+                    <span>思考强度</span>
+                  </div>
+                  {thoughtChoices.map((choice) => {
+                    const isSelected =
+                      hoveredModel.value === modelValue && choice.value === thoughtValue
+                    return (
+                      <button
+                        key={choice.value}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isSelected}
+                        className={`composer-cascade-item${isSelected ? ' is-selected' : ''}`}
+                        title={choice.description}
+                        onClick={() => {
+                          void update({
+                            model: hoveredModel.value,
+                            thought_level: choice.value,
+                          })
+                          closeMenu()
+                        }}
+                      >
+                        <span className="composer-cascade-check">
+                          {isSelected && <Check size={13} aria-hidden="true" />}
+                        </span>
+                        <span className="composer-cascade-name">
+                          {cleanChoiceName(thoughtOption, choice.name)}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </Popover>
+      </>
+    )
+  }
+
   return (
     <div className="composer-config" aria-label="ACP 会话配置">
       {loading && toolbarOptions.length === 0 && (
@@ -357,11 +565,18 @@ export function ComposerConfig({
           加载配置…
         </small>
       )}
-      {toolbarOptions.map(renderSelect)}
+      {renderModelThoughtControl()}
+      {modeOption && renderNativePill(modeOption)}
       {waiting && (
-        <small className="composer-config-note" role="status">
-          下一轮生效
-        </small>
+        <Tooltip title="配置已修改，将在下一轮生效" enterDelay={150}>
+          <span
+            className="composer-pending-indicator"
+            role="status"
+            aria-label="下一轮生效"
+          >
+            <Clock size={13} aria-hidden="true" />
+          </span>
+        </Tooltip>
       )}
       {invalidSelections.length > 0 && (
         <small role="alert">配置已失效（{invalidSelections.join('，')}），请重新选择</small>
