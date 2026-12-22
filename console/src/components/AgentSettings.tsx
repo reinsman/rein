@@ -264,7 +264,7 @@ export function AgentSettings({
                 >
                   {input('name', '名称')}
                 </Row>
-                <Row label="Agent 类型" description="可选的展示标签，例如 codex、pi 或其他 ACP Agent。">
+                <Row label="Agent 类型" description="可选的展示标签，例如 codex、pi、antigravity 或其他 ACP Agent。">
                   {input('provider', 'Agent 类型')}
                 </Row>
                 {!creating && agent && (

@@ -203,8 +203,17 @@ rein agent add pi \
   --arg=pi-acp@0.0.36 \
   --env PI_ACP_PI_COMMAND="$(which pi)"
 
+rein agent add antigravity \
+  --provider antigravity \
+  --command "$(command -v agy)" \
+  --arg=acp \
+  --env-passthrough HTTP_PROXY \
+  --env-passthrough HTTPS_PROXY \
+  --env-passthrough NO_PROXY
+
 rein agent up codex
 rein agent up pi
+rein agent up antigravity
 ```
 
 `--env` 的值以明文保存到本机 Agent JSON 配置。认证凭证可使用 `--env-passthrough` 或 Agent 配置中的 `secret_refs`，详见 [Agent 配置](agents.md)。

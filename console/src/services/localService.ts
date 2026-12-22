@@ -334,7 +334,7 @@ export function toUpdate(record: LocalRecord): RunUpdate {
       case 'tool':
         event.tool = {
           callId: String(item.call_id),
-          name: String(item.name),
+          name: typeof item.name === 'string' ? item.name : '',
           inputJson: encode(item.input),
           outputJson: encode(item.output),
           fileChanges: item.file_changes as FileChange[] | undefined,

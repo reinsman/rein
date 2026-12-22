@@ -49,7 +49,9 @@ pub fn error_message(message: &str) -> &str {
 /// Merge partial tool updates and repair legacy shell snapshots before serialization.
 pub fn normalize_tool(event: &mut Value, previous: &Value) {
     for field in ["name", "input", "output"] {
-        if event[field].is_null() || (field == "name" && event[field] == "") {
+        let missing = event[field].is_null() || (field == "name" && event[field] == "");
+        let prev_present = !previous[field].is_null() && !(field == "name" && previous[field] == "");
+        if missing && prev_present {
             event[field] = previous[field].clone();
         }
     }
@@ -60,6 +62,9 @@ pub fn normalize_tool(event: &mut Value, previous: &Value) {
     {
         event["input"] = json!({"command":command});
         event["name"] = json!("bash");
+    }
+    if event["name"].is_null() {
+        event["name"] = json!("");
     }
     event["file_changes"] = json!(file_changes(event));
 }
@@ -74,7 +79,7 @@ pub fn file_changes(tool: &Value) -> Vec<Value> {
         json!({"path":path,"kind":kind,"format":if format == "numbered" { "unified" } else { format },"text":text,"destination":destination,
             "lines":diff_lines(text, format)})
     };
-    match tool["name"].as_str() {
+    let mut changes: Vec<Value> = match tool["name"].as_str() {
         Some("fileChange") => input["changes"]
             .as_array()
             .into_iter()
@@ -122,7 +127,188 @@ pub fn file_changes(tool: &Value) -> Vec<Value> {
             _ => vec![],
         },
         _ => vec![],
+    };
+    if changes.is_empty()
+        && let Some(items) = output.as_array()
+    {
+        for item in items {
+            if item["type"] != "diff" {
+                continue;
+            }
+            let Some(path) = item["path"].as_str() else {
+                continue;
+            };
+            let Some(new_text) = item["newText"].as_str() else {
+                continue;
+            };
+            match item["oldText"].as_str() {
+                None => changes.push(change(path, "add", "add", new_text, None)),
+                Some(old_text) if old_text == new_text => {}
+                Some(old_text) if new_text.is_empty() => {
+                    changes.push(change(path, "delete", "delete", old_text, None));
+                }
+                Some(old_text) => {
+                    let diff = unified_diff(old_text, new_text);
+                    changes.push(change(path, "modify", "unified", &diff, None));
+                }
+            }
+        }
     }
+    changes
+}
+
+fn unified_diff(old_text: &str, new_text: &str) -> String {
+    #[derive(Clone, Copy)]
+    enum Op<'a> {
+        Context(&'a str),
+        Delete(&'a str),
+        Add(&'a str),
+    }
+
+    let old: Vec<&str> = old_text.lines().collect();
+    let new: Vec<&str> = new_text.lines().collect();
+    let prefix = old
+        .iter()
+        .zip(new.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let max_suffix = (old.len() - prefix).min(new.len() - prefix);
+    let suffix = (0..max_suffix)
+        .take_while(|i| old[old.len() - 1 - i] == new[new.len() - 1 - i])
+        .count();
+    let old_mid = &old[prefix..old.len() - suffix];
+    let new_mid = &new[prefix..new.len() - suffix];
+
+    let mut ops = Vec::with_capacity(old.len() + new.len());
+    for &line in &old[..prefix] {
+        ops.push(Op::Context(line));
+    }
+    let m = old_mid.len();
+    let n = new_mid.len();
+    if m.saturating_mul(n) <= 250_000 {
+        let mut dp = vec![0usize; (m + 1) * (n + 1)];
+        let stride = n + 1;
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                dp[i * stride + j] = if old_mid[i] == new_mid[j] {
+                    dp[(i + 1) * stride + (j + 1)] + 1
+                } else {
+                    dp[(i + 1) * stride + j].max(dp[i * stride + (j + 1)])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < m && j < n {
+            if old_mid[i] == new_mid[j] {
+                ops.push(Op::Context(old_mid[i]));
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
+                ops.push(Op::Delete(old_mid[i]));
+                i += 1;
+            } else {
+                ops.push(Op::Add(new_mid[j]));
+                j += 1;
+            }
+        }
+        while i < m {
+            ops.push(Op::Delete(old_mid[i]));
+            i += 1;
+        }
+        while j < n {
+            ops.push(Op::Add(new_mid[j]));
+            j += 1;
+        }
+    } else {
+        for &line in old_mid {
+            ops.push(Op::Delete(line));
+        }
+        for &line in new_mid {
+            ops.push(Op::Add(line));
+        }
+    }
+    for &line in &old[old.len() - suffix..] {
+        ops.push(Op::Context(line));
+    }
+
+    // Track 1-based line coordinates before each op and group changed indices with 3 context lines.
+    let mut coords = Vec::with_capacity(ops.len());
+    let (mut old_line, mut new_line) = (1usize, 1usize);
+    let mut changed = Vec::new();
+    for (idx, op) in ops.iter().enumerate() {
+        coords.push((old_line, new_line));
+        match op {
+            Op::Context(_) => {
+                old_line += 1;
+                new_line += 1;
+            }
+            Op::Delete(_) => {
+                changed.push(idx);
+                old_line += 1;
+            }
+            Op::Add(_) => {
+                changed.push(idx);
+                new_line += 1;
+            }
+        }
+    }
+    if changed.is_empty() {
+        return String::new();
+    }
+    const CONTEXT: usize = 3;
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for idx in changed {
+        let start = idx.saturating_sub(CONTEXT);
+        let end = (idx + CONTEXT + 1).min(ops.len());
+        if let Some(last) = ranges.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            ranges.push((start, end));
+        }
+    }
+
+    let mut out = String::new();
+    for (start, end) in ranges {
+        let (old_start, new_start) = coords[start];
+        let mut old_count = 0usize;
+        let mut new_count = 0usize;
+        for op in &ops[start..end] {
+            match op {
+                Op::Context(_) => {
+                    old_count += 1;
+                    new_count += 1;
+                }
+                Op::Delete(_) => old_count += 1,
+                Op::Add(_) => new_count += 1,
+            }
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!(
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@"
+        ));
+        for op in &ops[start..end] {
+            out.push('\n');
+            match op {
+                Op::Context(line) => {
+                    out.push(' ');
+                    out.push_str(line);
+                }
+                Op::Delete(line) => {
+                    out.push('-');
+                    out.push_str(line);
+                }
+                Op::Add(line) => {
+                    out.push('+');
+                    out.push_str(line);
+                }
+            }
+        }
+    }
+    out
 }
 
 fn diff_lines(text: &str, format: &str) -> Vec<Value> {
@@ -192,6 +378,13 @@ mod tests {
         let mut finished = json!({"name":"bash","complete":true});
         normalize_tool(&mut finished, &shell);
         assert_eq!(finished["input"]["command"], "printf legacy");
+
+        let mut unnamed_terminal = json!({"name":"","input":{"command":"rein context --json"},"complete":false});
+        normalize_tool(&mut unnamed_terminal, &json!({}));
+        assert_eq!(unnamed_terminal["name"], "");
+        let mut null_name = json!({"name":null,"input":{"command":"rein context --json"},"complete":true});
+        normalize_tool(&mut null_name, &json!({}));
+        assert_eq!(null_name["name"], "");
     }
 
     #[test]
@@ -216,5 +409,47 @@ mod tests {
             error_code("Codex rejected thread/resume: no rollout found for thread id"),
             Some("session_history_missing")
         );
+    }
+
+    #[test]
+    fn normalizes_standard_acp_diff_content_blocks() {
+        let edit = json!({
+            "name": "File hello.txt",
+            "complete": true,
+            "is_error": false,
+            "output": [{
+                "type": "diff",
+                "path": "/repo/hello.txt",
+                "oldText": "line1\nline2\nline3\n",
+                "newText": "line1\nline2_edited\nline3\n"
+            }]
+        });
+        let changes = file_changes(&edit);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0]["path"], "/repo/hello.txt");
+        assert_eq!(changes[0]["kind"], "modify");
+        assert_eq!(changes[0]["format"], "unified");
+        let lines = changes[0]["lines"].as_array().unwrap();
+        assert_eq!(lines[0]["kind"], "hunk");
+        assert!(lines.iter().any(|l| l["kind"] == "delete" && l["old"] == 2 && l["text"] == "-line2"));
+        assert!(lines.iter().any(|l| l["kind"] == "add" && l["next"] == 2 && l["text"] == "+line2_edited"));
+
+        let added = json!({
+            "name": "write_file",
+            "complete": true,
+            "is_error": false,
+            "output": [{
+                "type": "diff",
+                "path": "/repo/new.txt",
+                "oldText": null,
+                "newText": "alpha\nbeta\n"
+            }]
+        });
+        let added_changes = file_changes(&added);
+        assert_eq!(added_changes.len(), 1);
+        assert_eq!(added_changes[0]["kind"], "add");
+        assert_eq!(added_changes[0]["format"], "add");
+        assert_eq!(added_changes[0]["lines"][0]["next"], 1);
+        assert_eq!(added_changes[0]["lines"][1]["next"], 2);
     }
 }

@@ -1705,14 +1705,25 @@ export function RunMessages({
       const parameters = tool.inputJson
         ? decodeJson<Record<string, unknown>>(tool.inputJson)
         : null
-      const command = parameters && typeof parameters.command === 'string' ? parameters.command : undefined
+      const command =
+        parameters && typeof parameters.command === 'string'
+          ? parameters.command
+          : parameters && typeof parameters.CommandLine === 'string'
+            ? parameters.CommandLine
+            : undefined
       const cwd = parameters && typeof parameters.cwd === 'string' ? parameters.cwd : undefined
       const preview =
         command ??
         (parameters && Object.values(parameters).find((value) => typeof value === 'string'))
       const output = tool.outputJson ? decodeJson<Record<string, unknown>>(tool.outputJson) : null
       const terminalOutput =
-        output && typeof output.terminal_output === 'string' ? output.terminal_output : undefined
+        output && typeof output.terminal_output === 'string'
+          ? output.terminal_output
+          : output &&
+              typeof output.output === 'string' &&
+              (command !== undefined || typeof output.exit_code === 'number')
+            ? output.output
+            : undefined
       const exitCode =
         output && typeof output.exit_code === 'number' ? output.exit_code : undefined
       const signal =
@@ -1749,7 +1760,9 @@ export function RunMessages({
       const extraParams =
         parameters && command !== undefined
           ? Object.fromEntries(
-              Object.entries(parameters).filter(([k]) => k !== 'command' && k !== 'cwd'),
+              Object.entries(parameters).filter(
+                ([k]) => k !== 'command' && k !== 'CommandLine' && k !== 'cwd',
+              ),
             )
           : parameters
       const hasExtraParams = extraParams !== null && Object.keys(extraParams).length > 0
@@ -1759,9 +1772,12 @@ export function RunMessages({
           <summary className="hub-activity-summary">
             <Icon name="code" size={14} />
             <span className="hub-activity-label">
-              {tool.complete ? (tool.isError ? '执行失败' : '已运行') : '正在运行'} {tool.name}
+              {tool.complete ? (tool.isError ? '执行失败' : '已运行') : '正在运行'}
+              {tool.name ? ` ${tool.name}` : ''}
             </span>
-            {preview && <span className="hub-activity-preview">{preview}</span>}
+            {preview && preview !== tool.name && (
+              <span className="hub-activity-preview">{preview}</span>
+            )}
             {exitCode !== undefined && exitCode !== 0 && (
               <span className="hub-tool-exit is-err">exit {exitCode}</span>
             )}
@@ -2161,6 +2177,7 @@ function InteractionForm({
     message?: string
     reason?: string
     command?: string
+    CommandLine?: string
     cwd?: string
     itemId?: string
     options?: string[]
@@ -2216,7 +2233,9 @@ function InteractionForm({
         <div className="hub-interaction-details">
           {(params.toolCall?.title ?? params.title) && <p>{params.toolCall?.title ?? params.title}</p>}
           {params.reason && <p>{params.reason}</p>}
-          {typeof details.command === 'string' && <pre>{details.command}</pre>}
+          {(typeof details.command === 'string' || typeof details.CommandLine === 'string') && (
+            <pre>{typeof details.command === 'string' ? details.command : String(details.CommandLine)}</pre>
+          )}
           {params.cwd && (
             <p>
               工作目录：<code>{params.cwd}</code>

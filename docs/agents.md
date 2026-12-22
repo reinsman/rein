@@ -36,6 +36,27 @@ rein agent add pi \
 
 如果 Node.js 通过 nvm 管理，daemon 启动时继承的 `PATH` 可能与当前终端不同，也可以在注册命令中追加 `--env PATH="$(dirname "$(command -v node)"):$PATH"`，确保适配器使用当前选定的 Node.js 版本。Pi 的 Node.js 版本需要满足所安装 Pi 及适配器的要求。
 
+### Antigravity CLI
+
+Antigravity CLI（`agy`）官方原生内置 ACP v1 stdio Server（`agy acp`），无需额外 npx 适配器，直接注册即可：
+
+```sh
+rein agent add antigravity \
+  --provider antigravity \
+  --command "$(command -v agy)" \
+  --arg=acp \
+  --env-passthrough HTTP_PROXY \
+  --env-passthrough HTTPS_PROXY \
+  --env-passthrough NO_PROXY
+
+rein agent probe antigravity
+rein agent up antigravity
+```
+
+- **认证**：默认复用本机 `agy` 登录凭据（`~/.gemini/antigravity-cli`）；首次登录可先在终端执行 `agy` 或 `agy acp --login`。若使用 API Key，可追加 `--env-passthrough GEMINI_API_KEY`。
+- **网络代理**：Rein 启动子进程默认执行 `env_clear()`，需要代理访问 Google 服务时保留上述 `--env-passthrough` 参数（或改为 `--env HTTP_PROXY=... --env HTTPS_PROXY=... --env NO_PROXY=localhost,127.0.0.1`）；直连环境可省略代理参数。
+- **已验证能力**：ACP v1、动态 `configOptions`（`model`、`thought_level`、`mode` 及模型联动）、`session/resume` / `session/load` / `session/close`、`additionalDirectories`、`mcpCapabilities.http`、流式工具调用与标准 ACP `diff` 文件变更、权限审批、`usage_update` 上下文占用及轮次 Token 用量。详见 [Antigravity ACP Server](https://antigravity.google/docs/cli/acp/)。
+
 ### CLI 参数与生命周期
 
 `--command` 指定一个可执行程序，`--arg` 逐项传递启动参数（可重复），`--env KEY=VALUE` 为 Agent 子进程设置环境变量（可重复）。`--provider` 可省略或使用自定义类型标签。
@@ -47,6 +68,8 @@ rein agent models codex
 rein agent up codex
 rein agent probe pi
 rein agent up pi
+rein agent probe antigravity
+rein agent up antigravity
 rein agent ls
 rein agent inspect codex
 rein agent down codex

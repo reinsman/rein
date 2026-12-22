@@ -55,7 +55,7 @@ fn redact_details(value: &mut Value) {
 /// the business authorization independently of the Agent's file sandbox.
 fn scoped_review_cli(input: Option<&Value>) -> bool {
     let Some(command) = input
-        .and_then(|value| value.get("command"))
+        .and_then(|value| value.get("command").or_else(|| value.get("CommandLine")))
         .and_then(Value::as_str)
     else {
         return false;
@@ -333,24 +333,40 @@ fn is_terminal_stub(value: &Value) -> bool {
     })
 }
 
+fn is_empty_tool_output(value: &Value) -> bool {
+    value.is_null()
+        || value.as_object().is_some_and(serde_json::Map::is_empty)
+        || value.as_array().is_some_and(Vec::is_empty)
+}
+
+fn has_diff_content(value: &Value) -> bool {
+    value
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| item["type"] == "diff"))
+}
+
 fn tool_display_values<'a>(
     value: &'a Value,
     terminal: Option<&'a (Value, Value)>,
 ) -> (&'a Value, &'a Value) {
     let input = value.get("rawInput").filter(|value| !value.is_null());
-    let output = value.get("rawOutput").filter(|value| !value.is_null());
+    let content = value.get("content").filter(|c| !is_terminal_stub(c));
+    let output = value
+        .get("rawOutput")
+        .filter(|value| !is_empty_tool_output(value));
     if let Some((terminal_input, terminal_output)) = terminal {
         (
             input.unwrap_or(terminal_input),
             output.unwrap_or(terminal_output),
         )
     } else {
-        (
-            input.unwrap_or(&Value::Null),
-            output
-                .or_else(|| value.get("content").filter(|c| !is_terminal_stub(c)))
-                .unwrap_or(&Value::Null),
-        )
+        let chosen_output = match (output, content) {
+            (_, Some(c)) if has_diff_content(c) => c,
+            (Some(o), _) => o,
+            (None, Some(c)) => c,
+            (None, None) => value.get("rawOutput").unwrap_or(&Value::Null),
+        };
+        (input.unwrap_or(&Value::Null), chosen_output)
     }
 }
 
@@ -1063,6 +1079,10 @@ mod review_cli_tests {
                 scoped_review_cli(Some(&json!({"command": command}))),
                 "{command}"
             );
+            assert!(
+                scoped_review_cli(Some(&json!({"CommandLine": command}))),
+                "{command}"
+            );
         }
         for command in [
             "rein daemon stop",
@@ -1080,6 +1100,28 @@ mod review_cli_tests {
                 !scoped_review_cli(Some(&json!({"command": command}))),
                 "{command}"
             );
+            assert!(
+                !scoped_review_cli(Some(&json!({"CommandLine": command}))),
+                "{command}"
+            );
         }
+    }
+
+    #[test]
+    fn tool_display_values_prefers_acp_diff_content_over_empty_raw_output() {
+        let value = json!({
+            "rawInput": {"Path": "/tmp/a.txt", "Target": "old", "Replacement": "new"},
+            "rawOutput": {},
+            "content": [{
+                "type": "diff",
+                "path": "/tmp/a.txt",
+                "oldText": "a\nold\nb\n",
+                "newText": "a\nnew\nb\n"
+            }]
+        });
+        let (input, output) = tool_display_values(&value, None);
+        assert_eq!(input["Path"], "/tmp/a.txt");
+        assert_eq!(output[0]["type"], "diff");
+        assert_eq!(output[0]["path"], "/tmp/a.txt");
     }
 }
