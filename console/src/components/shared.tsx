@@ -1,7 +1,15 @@
 import { Avatar, Button, IconButton, Tooltip } from '@mui/material'
-import { Blocks, Waypoints, FilePlus2, Files, HandHelping, type LucideIcon } from 'lucide-react'
+import {
+  ArrowUp,
+  Blocks,
+  Waypoints,
+  FilePlus2,
+  Files,
+  HandHelping,
+  type LucideIcon,
+} from 'lucide-react'
 import type { Agent, ExecutionState } from '../types'
-import { createElement, type ReactNode } from 'react'
+import { createElement, useState, type ReactNode } from 'react'
 import { steerShortcut } from './chatDraft'
 
 const paths: Record<string, string> = {
@@ -138,6 +146,11 @@ export function ChatSendButton({
       ? `Enter 排队 · ${steerShortcut} 立即指导（Steer）`
       : 'Enter 排队，结束后发送'
   }
+  const buttonClass = className
+    ? className.includes('send-button')
+      ? className
+      : `send-button ${className}`
+    : 'send-button'
   return (
     <Tooltip title={hint} describeChild>
       <span style={{ display: 'inline-flex' }}>
@@ -147,9 +160,9 @@ export function ChatSendButton({
           aria-label={label}
           aria-description={hint}
           disabled={disabled}
-          className={className}
+          className={buttonClass}
         >
-          <Icon name="send" />
+          <ArrowUp size={15} strokeWidth={2.25} aria-hidden="true" />
         </Button>
       </span>
     </Tooltip>
@@ -164,19 +177,31 @@ export function AgentAvatar({
   size?: number
   runtime?: boolean
 }) {
+  const src = agent?.provider ? `/providers/${agent.provider}.svg` : undefined
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  const fallback = Boolean(agent) && (!src || failedSrc === src)
   const avatar = (
     <Avatar
-      src={agent ? `/providers/${agent.provider}.svg` : undefined}
+      src={fallback ? undefined : src}
       alt={agent ? `${agent.cli}头像` : undefined}
+      slotProps={{
+        img: {
+          onError: () => {
+            if (src) setFailedSrc(src)
+          },
+        },
+      }}
       sx={{
         width: size,
         height: size,
-        bgcolor: agent ? 'transparent' : '#0866ff',
+        bgcolor: agent ? (fallback ? '#e2e8f0' : 'transparent') : '#0866ff',
+        color: fallback ? '#1e293b' : undefined,
+        fontWeight: fallback ? 600 : undefined,
         fontSize: size < 20 ? 10 : 12,
         '& img': { objectFit: 'contain', padding: '2px' },
       }}
     >
-      {agent?.name[0] ?? 'H'}
+      {(agent?.name[0] ?? 'H').toUpperCase()}
     </Avatar>
   )
   return runtime ? (

@@ -1,4 +1,5 @@
 import { ComposerConfig } from './ComposerConfig'
+import { ComposerPlusMenu } from './ComposerPlusMenu'
 import { acpConfig, snapshotConfig, type ConfigOverrides } from '../services/acpConfig'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -26,6 +27,7 @@ import {
   Info,
   Plus,
   Search,
+  Square,
   Trash2,
 } from 'lucide-react'
 import type {
@@ -1096,6 +1098,7 @@ export function AgentChat({
               autoFocus={!!fork}
               inputRef={input}
               multiline
+              minRows={2}
               maxRows={5}
               fullWidth
               disabled={switching}
@@ -1124,6 +1127,7 @@ export function AgentChat({
               </div>
             )}
             <div className="composer-actions">
+              <ComposerPlusMenu disabled={loading || switching || sending} />
               <ComposerConfig
                 agent={agent.id}
                 session={persistedSession}
@@ -1577,6 +1581,7 @@ export function RunMessages({
   sideChat,
   sideChatSelected,
   createSideChat,
+  onStop,
 }: {
   record: LoadedRun
   agent: Agent
@@ -1586,6 +1591,7 @@ export function RunMessages({
   sideChat?: ChatFork
   sideChatSelected?: boolean
   createSideChat?: (button: HTMLElement) => void
+  onStop?: () => void
 }) {
   const changeRecords = useMemo(() => [record], [record])
   const [now, setNow] = useState(Date.now)
@@ -1936,6 +1942,19 @@ export function RunMessages({
               </time>
             ) : done ? (
               <span className="hub-state-label">结束时间未记录</span>
+            ) : onStop ? (
+              <Tooltip title={`停止 ${agent.name} 本次回复（不影响群聊与其他 Agent）`}>
+                <button
+                  type="button"
+                  className="run-inline-stop-btn"
+                  aria-label={`停止 ${agent.name} 回复`}
+                  disabled={record.run.cancelRequested}
+                  onClick={onStop}
+                >
+                  <Square size={9} fill="currentColor" aria-hidden="true" />
+                  <span>{record.run.cancelRequested ? '正在停止…' : '停止'}</span>
+                </button>
+              </Tooltip>
             ) : null}
           </div>
           {progress.length > 0 ? (

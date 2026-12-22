@@ -300,24 +300,21 @@ export function GroupChat({
             )
           if (terminalRun(record.run)) return null
           return (
-            <Fragment key={id}>
-              <RunMessages record={record} agent={agent} userName={userName} hidePrompt />
-              <Button
-                size="small"
-                color="error"
-                disabled={record.run.cancelRequested}
-                onClick={() => {
-                  const command = cancelIds.current.get(id) ?? crypto.randomUUID()
-                  cancelIds.current.set(id, command)
-                  void localService
-                    .cancel(record.run, command)
-                    .then(() => refresh.current())
-                    .catch((failure) => notify(String(failure)))
-                }}
-              >
-                停止执行
-              </Button>
-            </Fragment>
+            <RunMessages
+              key={id}
+              record={record}
+              agent={agent}
+              userName={userName}
+              hidePrompt
+              onStop={() => {
+                const command = cancelIds.current.get(id) ?? crypto.randomUUID()
+                cancelIds.current.set(id, command)
+                void localService
+                  .cancel(record.run, command)
+                  .then(() => refresh.current())
+                  .catch((failure) => notify(String(failure)))
+              }}
+            />
           )
         })}
       </div>

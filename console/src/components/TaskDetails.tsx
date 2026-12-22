@@ -413,27 +413,61 @@ export function TaskDetails({
             </select>
           </div>
           {task.queue && task.status === 'todo' && (
-            <section className="composer-config" aria-label="任务 ACP 配置">
-              <label>执行 Agent
-                <select aria-label="任务执行 Agent" value={preferredAgent} onChange={(event) => {
-                  setPreferredAgent(event.target.value)
-                  setTaskConfig({})
-                }}>
-                  <option value="">按角色自动分配</option>
-                  {(task.queue.role === 'coding' ? data.workflow?.settings.coding_agents : data.workflow?.settings.review_agents)?.map((name) => <option key={name} value={name}>{name}</option>)}
-                </select>
-              </label>
-              {preferredAgent && <ComposerConfig agent={preferredAgent} session="" active={false} draft={taskConfig} onDraft={setTaskConfig} />}
-              <Button size="small" disabled={saving} onClick={async () => {
-                setSaving(true)
-                try {
-                  await workflowService.configureTask(task.id, preferredAgent || null, taskConfig)
-                  await reinService.refreshWorkflow()
-                  notify('任务执行配置已保存')
-                } catch (failure) {
-                  setError(String(failure))
-                } finally { setSaving(false) }
-              }}>保存执行配置</Button>
+            <section className="task-acp-config" aria-label="任务 ACP 配置">
+              <div className="task-acp-config-row">
+                <label className="task-acp-agent-field">
+                  <span>执行 Agent</span>
+                  <select
+                    aria-label="任务执行 Agent"
+                    value={preferredAgent}
+                    onChange={(event) => {
+                      setPreferredAgent(event.target.value)
+                      setTaskConfig({})
+                    }}
+                  >
+                    <option value="">按角色自动分配</option>
+                    {(task.queue.role === 'coding'
+                      ? data.workflow?.settings.coding_agents
+                      : data.workflow?.settings.review_agents
+                    )?.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  className="task-acp-save-btn"
+                  disabled={saving}
+                  onClick={async () => {
+                    setSaving(true)
+                    try {
+                      await workflowService.configureTask(task.id, preferredAgent || null, taskConfig)
+                      await reinService.refreshWorkflow()
+                      notify('任务执行配置已保存')
+                    } catch (failure) {
+                      setError(String(failure))
+                    } finally {
+                      setSaving(false)
+                    }
+                  }}
+                >
+                  保存执行配置
+                </Button>
+              </div>
+              {preferredAgent && (
+                <div className="task-acp-config-controls">
+                  <ComposerConfig
+                    agent={preferredAgent}
+                    session=""
+                    active={false}
+                    draft={taskConfig}
+                    onDraft={setTaskConfig}
+                  />
+                </div>
+              )}
             </section>
           )}
           {!!dependencies.length && (

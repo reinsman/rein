@@ -1,4 +1,5 @@
 import { ComposerConfig } from './ComposerConfig'
+import { ComposerPlusMenu } from './ComposerPlusMenu'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Alert, Button, InputBase, Paper } from '@mui/material'
 import {
@@ -399,6 +400,7 @@ export function TaskRun({
         >
           <InputBase
             multiline
+            minRows={2}
             maxRows={5}
             fullWidth
             value={draft}
@@ -411,9 +413,19 @@ export function TaskRun({
               if (action) void send(action === 'steer')
             }}
           />
-          {agent && current && <ComposerConfig agent={agent.id} session={current.run.sessionId} active={!ended} draft={{}} onDraft={() => {}} />}
           <div className="composer-actions">
-            <span className="hub-connection-note">{sending ? '正在发送…' : '当前任务会话'}</span>
+            <ComposerPlusMenu disabled={!canSend || sending || stopping} />
+            {agent && current ? (
+              <ComposerConfig
+                agent={agent.id}
+                session={current.run.sessionId}
+                active={!ended}
+                draft={{}}
+                onDraft={() => {}}
+              />
+            ) : (
+              <span className="hub-connection-note">{sending ? '正在发送…' : '当前任务会话'}</span>
+            )}
             <span className="spacer" />
             <SessionUsageBadge
               sessionId={current?.run.sessionId}

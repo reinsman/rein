@@ -1,9 +1,11 @@
 import { ComposerConfig } from './ComposerConfig'
+import { ComposerPlusMenu } from './ComposerPlusMenu'
 import type { ConfigOverrides } from '../services/acpConfig'
 import { defaultKeymap } from '@codemirror/commands'
-import { EditorState, StateEffect, StateField } from '@codemirror/state'
+import { EditorState, Prec, StateEffect, StateField } from '@codemirror/state'
 import { Decoration, EditorView, keymap, placeholder } from '@codemirror/view'
 import { ButtonBase, Paper } from '@mui/material'
+import { Bot, CornerDownLeft } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { Agent } from '../types'
 import type { GroupPart } from '../services/workflow'
@@ -12,6 +14,20 @@ import { AgentAvatar, ChatSendButton } from './shared'
 type Mention = { from: number; to: number; agent: string }
 type Draft = { doc: string; mentions: readonly Mention[] }
 type Query = { from: number; to: number; text: string }
+type MentionCategoryKind = 'agent'
+type MentionCandidate = {
+  kind: 'agent'
+  id: string
+  label: string
+  subtitle?: string
+  online: boolean
+  agent: Agent
+}
+type MentionCategoryGroup = {
+  kind: MentionCategoryKind
+  label: string
+  items: MentionCandidate[]
+}
 const drafts = new Map<string, Draft>()
 const addMention = StateEffect.define<Mention>()
 const mentions = StateField.define<readonly Mention[]>({
@@ -114,12 +130,30 @@ export function GroupComposer({
   const setConfig = (value: ConfigOverrides) => setConfigEntry({ scope: configScope, value })
   const busy = useRef(false)
   const keyboard = useRef<(event: KeyboardEvent) => boolean>(() => false)
-  const candidates = query
-    ? agents.filter((agent) =>
-        agent.name.toLocaleLowerCase().includes(query.text.toLocaleLowerCase()),
-      )
+  const optionRefs = useRef(new Map<number, HTMLElement>())
+  const needle = query ? query.text.toLocaleLowerCase() : ''
+  const mentionGroups: MentionCategoryGroup[] = query
+    ? (
+        [
+          {
+            kind: 'agent' as const,
+            label: 'Agent',
+            items: agents
+              .filter((agent) => agent.name.toLocaleLowerCase().includes(needle))
+              .map((agent) => ({
+                kind: 'agent' as const,
+                id: agent.id,
+                label: agent.name,
+                subtitle: agent.role && agent.role !== agent.name ? agent.role : undefined,
+                online: agent.online,
+                agent,
+              })),
+          },
+        ] satisfies MentionCategoryGroup[]
+      ).filter((group) => group.items.length > 0)
     : []
-  const index = Math.min(selected, candidates.length - 1)
+  const candidates = mentionGroups.flatMap((group) => group.items)
+  const index = candidates.length ? Math.min(selected, candidates.length - 1) : -1
   useEffect(() => {
     const input = editor.current?.contentDOM
     if (!input) return
@@ -132,9 +166,14 @@ export function GroupComposer({
       input.removeAttribute('aria-activedescendant')
     }
   }, [index, listId])
-  function choose(agent: Agent) {
+  useEffect(() => {
+    if (index < 0) return
+    optionRefs.current.get(index)?.scrollIntoView({ block: 'nearest' })
+  }, [index, query])
+  function choose(candidate: MentionCandidate) {
     const view = editor.current
     if (!view || !query) return
+    const { agent } = candidate
     const inserted = `@${agent.name}`
     view.dispatch({
       changes: { from: query.from, to: query.to, insert: inserted + ' ' },
@@ -178,9 +217,11 @@ export function GroupComposer({
       }
       if (candidates.length && query) {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          setSelected(
-            (index + (event.key === 'ArrowDown' ? 1 : -1) + candidates.length) % candidates.length,
-          )
+          const delta = event.key === 'ArrowDown' ? 1 : -1
+          setSelected((prev) => {
+            const current = Math.min(prev, candidates.length - 1)
+            return (current + delta + candidates.length) % candidates.length
+          })
           return true
         }
         if (
@@ -220,17 +261,19 @@ export function GroupComposer({
             'aria-label': '发送消息',
             'aria-autocomplete': 'list',
           }),
-          placeholder('发消息到群聊… 输入 @ 选择 Agent'),
-          EditorView.domEventHandlers({
-            keydown(event) {
-              if (!keyboard.current(event)) return false
-              event.preventDefault()
-              return true
-            },
-            blur() {
-              setQuery(undefined)
-            },
-          }),
+          placeholder('发消息到群聊… 输入 @ 引用对象'),
+          Prec.highest(
+            EditorView.domEventHandlers({
+              keydown(event) {
+                if (!keyboard.current(event)) return false
+                event.preventDefault()
+                return true
+              },
+              blur() {
+                setQuery(undefined)
+              },
+            }),
+          ),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
               const doc = update.state.doc.toString()
@@ -269,31 +312,102 @@ export function GroupComposer({
       }}
     >
       {!!candidates.length && (
-        <div
-          className="group-mention-picker"
-          id={listId}
-          role="listbox"
-          aria-label="选择要 @ 的 Agent"
-        >
-          {candidates.map((agent, position) => (
-            <ButtonBase
-              key={agent.id}
-              role="option"
-              id={`${listId}-${position}`}
-              aria-selected={index === position}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => choose(agent)}
-            >
-              <AgentAvatar agent={agent} size={20} />
-              <span>{agent.name}</span>
-              {!agent.online && <small>离线</small>}
-            </ButtonBase>
-          ))}
+        <div className="group-mention-picker">
+          <div
+            className="group-mention-list"
+            id={listId}
+            role="listbox"
+            aria-label="选择要 @ 的 Agent"
+          >
+            {(() => {
+              let cursor = 0
+              return mentionGroups.map((group) => {
+                const groupLabelId = `${listId}-group-${group.kind}`
+                return (
+                  <div
+                    key={group.kind}
+                    className="group-mention-group"
+                    role="group"
+                    aria-labelledby={groupLabelId}
+                  >
+                    <div id={groupLabelId} className="group-mention-group-header">
+                      <Bot size={12} aria-hidden="true" />
+                      <span>{group.label}</span>
+                      <span className="group-mention-group-count">{group.items.length}</span>
+                    </div>
+                    {group.items.map((candidate) => {
+                      const position = cursor++
+                      const isSelected = index === position
+                      return (
+                        <ButtonBase
+                          key={`${candidate.kind}:${candidate.id}`}
+                          ref={(node: HTMLButtonElement | null) => {
+                            if (node) optionRefs.current.set(position, node)
+                            else optionRefs.current.delete(position)
+                          }}
+                          className={`group-mention-item${isSelected ? ' is-selected' : ''}`}
+                          role="option"
+                          id={`${listId}-${position}`}
+                          aria-selected={isSelected}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onMouseMove={() => {
+                            if (index !== position) setSelected(position)
+                          }}
+                          onClick={() => choose(candidate)}
+                        >
+                          <AgentAvatar agent={candidate.agent} size={20} />
+                          <span className="group-mention-item-main">
+                            <span className="group-mention-item-name">{candidate.label}</span>
+                            {candidate.subtitle && (
+                              <span className="group-mention-item-meta">{candidate.subtitle}</span>
+                            )}
+                          </span>
+                          {!candidate.online && (
+                            <small className="group-mention-offline">离线</small>
+                          )}
+                          {isSelected && (
+                            <CornerDownLeft
+                              size={12}
+                              className="group-mention-enter"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </ButtonBase>
+                      )
+                    })}
+                  </div>
+                )
+              })
+            })()}
+          </div>
+          <div className="group-mention-footer" aria-hidden="true">
+            <span>↑↓ 选择</span>
+            <span>Enter 确认</span>
+            <span>Esc 关闭</span>
+          </div>
         </div>
       )}
-      <div ref={element} className="group-compose-editor" />
-      {recipient && <ComposerConfig agent={recipient} session="" active={false} draft={config} onDraft={setConfig} />}
+      <div
+        ref={element}
+        className="group-compose-editor"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) {
+            event.preventDefault()
+            editor.current?.focus()
+          }
+        }}
+      />
       <div className="composer-actions">
+        <ComposerPlusMenu disabled={sending} />
+        {recipient && (
+          <ComposerConfig
+            agent={recipient}
+            session=""
+            active={false}
+            draft={config}
+            onDraft={setConfig}
+          />
+        )}
         <span className="spacer" />
         <ChatSendButton
           label="发送消息按钮"
