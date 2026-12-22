@@ -342,6 +342,7 @@ fn config_selection(
         model,
         thought_level,
         mode,
+        permissions: None,
         options,
     })
 }
@@ -876,7 +877,7 @@ pub(crate) async fn execute(
             let projects = local.projects()?;
             let unavailable: Vec<_> = projects
                 .iter()
-                .filter(|p| p.directories.is_empty() || p.directories.iter().any(|d| !d.is_dir()))
+                .filter(|p| p.directories.iter().any(|d| !d.is_dir()))
                 .map(|p| &p.id)
                 .collect();
             Ok(

@@ -4,7 +4,7 @@
 
 - CLI 通过本机 HTTP 管理 daemon、Agent 和业务对象。
 - Console 经同源 HTTP 发起执行、审批、取消及项目保存。SSE 提供事件更新。
-- Agent 配置从 `<REIND_HOME>/agents/*.json` 读取，项目保存在 `<REIND_HOME>/projects/`（默认根目录 `~/.reind-acp`）。
+- Agent 配置从 `<REIND_HOME>/agents/*.json` 读取，项目保存在 `<REIND_HOME>/projects/`（默认根目录 `~/.reind-acp`）；未绑定外部目录的项目在首次执行时自动使用托管工作区 `<REIND_HOME>/workspaces/projects/<project-id>/`。
 - SQLite 保存对话、事件、执行恢复数据和工作流状态。
 - 通用 ACP Agent 由 reind 的 SessionPool 启动为独立子进程，通过官方 ACP SDK 协商 v2/v1。Console 的模型选择、运行状态和消息操作均使用服务端归一化的能力、Session 状态及 Inbox 接口。
 

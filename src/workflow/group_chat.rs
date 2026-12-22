@@ -397,8 +397,7 @@ impl Workflow {
             }
             let result = async {
                 let (project, _) = self.requirement(&id)?;
-                let directory = project.preferred_directory.clone()
-                    .or_else(|| project.directories.first().cloned());
+                let directory = Some(self.local.ensure_project_workspace(&project)?);
                 let config = self.local.agents.get(&agent)?;
                 ensure!(config.enabled, "Agent 已下线");
                 let session: String = sqlx::query_scalar(

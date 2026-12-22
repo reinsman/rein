@@ -574,11 +574,7 @@ impl Workflow {
         let validation_error = spec.error.take();
         let (project, requirement) = self.requirement(&spec.requirement_id)?;
         let chat_context = ChatContext::new(&project, &requirement, Some(spec));
-        let directory = project
-            .preferred_directory
-            .clone()
-            .or(project.directories.first().cloned())
-            .context("configure a project working directory first")?;
+        let directory = self.local.ensure_project_workspace(&project)?;
         let dir = self.spec_dir(spec);
         let mut revisions = serde_json::Map::new();
         for name in ["requirements.md", "design.md", "tasks.md"] {

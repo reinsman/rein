@@ -73,9 +73,10 @@ rein run list --state failed --limit 5 --json
 
 ```sh
 rein project list --json
-rein project create --name 商城 --directory "$PWD" --json
+rein project create --name 商城 --json                                    # 未指定目录时自动使用托管工作区 <REIND_HOME>/workspaces/projects/<project-id>/
+rein project create --name 商城 --directory "$PWD" --json                 # 可重复传入 --directory 绑定本机目录，第一个为首选
 rein project get "$PROJECT_ID" --json
-rein project update "$PROJECT_ID" --description '管理订单和退款' --json
+rein project update "$PROJECT_ID" --name 商城平台 --description '管理订单和退款' --json
 rein project delete "$PROJECT_ID" --dry-run --json
 rein project delete "$PROJECT_ID" --json
 rein requirement list --project "$PROJECT_ID" --json
@@ -86,7 +87,7 @@ rein requirement delete "$REQUIREMENT_ID" --dry-run --json
 rein requirement delete "$REQUIREMENT_ID" --json
 ```
 
-项目可更新 `--name` 和 `--description`，需求可更新 `--title` 和 `--description`。同一项目内需求标题唯一。项目工作目录由用户在 Console 中配置，或在本机创建项目时重复传入 `--directory` 指定绝对路径，第一个目录为默认目录。主 Agent 可以创建空目录列表的项目。`project delete`、`requirement delete`、`spec delete` 仅限本机用户执行，要求目标下没有活跃中的运行或群聊回复。
+`project create` 支持 `--name`、`--description` 与可选的 `--directory`（仅本机用户可传入，可重复指定绝对路径，第一个为首选目录）；未传 `--directory` 时，Rein 会在首次执行时自动创建并使用项目托管工作区 `<REIND_HOME>/workspaces/projects/<project-id>/`，该项目下的群聊、Spec 与任务中的全部 Agent 共享该目录。`project update` 用于更新 `--name` 和 `--description`（绑定或调整外部工作目录请在 Console 的「编辑项目 → 工作目录」操作；若清空外部目录，则自动回退到项目托管工作区）。需求可更新 `--title` 和 `--description`，同一项目内需求标题唯一。主 Agent 可以创建未绑定外部目录的项目。`project delete`、`requirement delete`、`spec delete` 仅限本机用户执行，要求目标下没有活跃中的运行或群聊回复；删除项目时会清理其托管工作区，但绝不删除用户绑定的外部工作目录。
 
 ## Spec 规划与文档
 

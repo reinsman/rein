@@ -758,10 +758,7 @@ impl Workflow {
                     continue;
                 }
             };
-            let directory = project
-                .preferred_directory
-                .clone()
-                .or_else(|| project.directories.first().cloned());
+            let directory = Some(self.local.ensure_project_workspace(&project)?);
             // The continuation never receives system-wide authority, even when the initiating turn did.
             let context = json!({"kind":payload["kind"],"id":object,"event":payload["event"],"task_id":payload["task_id"],
                 "title":payload["title"],"objective":payload["objective"].as_str().unwrap_or_default().chars().take(2000).collect::<String>()});

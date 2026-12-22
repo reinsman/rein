@@ -436,6 +436,78 @@ fn acp_workspace_defaults_and_project_preferred_directory() {
 }
 
 #[test]
+fn project_without_directories_uses_shared_managed_workspace_and_cleans_up_on_delete() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    for name in ["coder", "reviewer"] {
+        h.ok(&[
+            "agent",
+            "add",
+            name,
+            "--command",
+            env!("CARGO_BIN_EXE_fake-acp-agent"),
+        ]);
+        h.ok(&["agent", "up", name]);
+    }
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"reviewer","coding_agents":["coder"],"automatic":false}),
+    );
+
+    let created: Value = serde_json::from_str(
+        &h.ok(&["project", "create", "--name", "Managed Workspace", "--json"]),
+    )
+    .unwrap();
+    let project_id = created["project"]["id"].as_str().unwrap().to_string();
+    let project_uuid = Uuid::parse_str(&project_id).unwrap();
+    let managed = h.0.path().join("workspaces").join("projects").join(&project_id);
+    assert!(!managed.exists(), "managed workspace should be lazily created");
+
+    let list = h.api("GET", "/api/projects", Value::Null);
+    assert_eq!(
+        list["managed_workspace_root"],
+        json!(h.0.path().join("workspaces").join("projects"))
+    );
+    assert_eq!(list["projects"][0]["directories"], json!([]));
+    assert_eq!(list["projects"][0]["preferred_directory"], Value::Null);
+
+    let doctor: Value = serde_json::from_str(&h.ok(&["doctor", "--full", "--json"])).unwrap();
+    assert_eq!(doctor["projects_missing_directory"], json!([]));
+
+    let requirement = h.requirement(project_uuid, "Managed workspace req");
+    let post_coder = h.group_post(requirement, "检查默认工作区。", Some("coder"));
+    let run_coder = h.group_reply(requirement, &post_coder);
+    let post_reviewer = h.group_post(requirement, "也检查默认工作区。", Some("reviewer"));
+    let run_reviewer = h.group_reply(requirement, &post_reviewer);
+    assert!(managed.is_dir(), "managed workspace should exist after first run");
+    let expected = json!(managed.canonicalize().unwrap());
+    assert_eq!(run_coder["working_directory"], expected);
+    assert_eq!(run_reviewer["working_directory"], expected);
+
+    h.group_post(requirement, "添加任务：在托管工作区执行任务", None);
+    let workflow = h.workflow();
+    let task_id = workflow["tasks"][0]["id"].as_str().unwrap().to_string();
+    h.api(
+        "POST",
+        &format!("/api/tasks/{task_id}/action"),
+        json!({"action":"start"}),
+    );
+    let done = h.wait_workflow(|state| state["tasks"][0]["status"] == "done");
+    let task_run_id = done["tasks"][0]["last_run_id"].as_str().unwrap();
+    assert_eq!(
+        h.api("GET", &format!("/api/runs/{task_run_id}"), Value::Null)["run"]["working_directory"],
+        expected
+    );
+
+    h.ok(&["project", "delete", &project_id, "--json"]);
+    assert!(
+        !managed.exists(),
+        "deleting project should remove its managed workspace"
+    );
+}
+
+#[test]
 fn acp_chat_fork_survives_restart_and_deletes_independently() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);

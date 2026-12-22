@@ -100,20 +100,26 @@ enum CoordinationCommand {
 }
 #[derive(Subcommand)]
 enum ProjectCommand {
-    /// Create a project. Only local users may assign working directories
+    /// Create a project. Working directories are optional (local users only); when omitted, Rein lazily creates a shared managed workspace at <REIND_HOME>/workspaces/projects/<project-id>/
     Create {
+        /// Project name
         #[arg(long)]
         name: String,
+        /// Optional project description
         #[arg(long, default_value = "")]
         description: String,
+        /// Local working directory (repeatable, absolute path, local users only; first is preferred; omit to use the managed project workspace)
         #[arg(long)]
         directory: Vec<PathBuf>,
     },
-    /// Change the project name or description
+    /// Update a project's name or description. Configure external working directories in Console; projects without external directories use <REIND_HOME>/workspaces/projects/<project-id>/
     Update {
+        /// Project ID
         id: String,
+        /// New project name
         #[arg(long)]
         name: Option<String>,
+        /// New project description
         #[arg(long)]
         description: Option<String>,
     },
@@ -121,7 +127,7 @@ enum ProjectCommand {
     List,
     /// Show project details and visible requirements
     Get { id: String },
-    /// Delete an idle project and its requirements/Specs
+    /// Delete an idle project, its requirements/Specs, and its managed workspace (external working directories are never deleted)
     Delete {
         id: String,
         #[arg(long)]

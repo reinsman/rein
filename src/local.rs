@@ -3147,6 +3147,27 @@ impl LocalRuntime {
             let _ = upload.await;
         }
     }
+    pub(crate) fn projects_workspace_root(&self) -> PathBuf {
+        self.directory.join("workspaces").join("projects")
+    }
+
+    pub(crate) fn project_managed_workspace(&self, project_id: &str) -> PathBuf {
+        self.projects_workspace_root().join(project_id)
+    }
+
+    pub(crate) fn ensure_project_workspace(&self, project: &Project) -> Result<PathBuf> {
+        if let Some(directory) = project
+            .preferred_directory
+            .clone()
+            .or_else(|| project.directories.first().cloned())
+        {
+            return Ok(directory);
+        }
+        let directory = self.project_managed_workspace(&project.id);
+        fs::create_dir_all(&directory)?;
+        Ok(directory.canonicalize()?)
+    }
+
     pub fn projects(&self) -> Result<Vec<Project>> {
         let pending = self.pending_deletions.read().unwrap();
         let mut projects = self.project_files()?;
@@ -3385,6 +3406,10 @@ impl LocalRuntime {
                     let directory = self.directory.join("projects");
                     fs::remove_file(directory.join(format!("{}.json", project.id)))?;
                     fs::File::open(directory)?.sync_all()?;
+                    let managed = self.project_managed_workspace(&project.id);
+                    if managed.exists() {
+                        fs::remove_dir_all(&managed)?;
+                    }
                 }
             }
             _ => anyhow::bail!("unknown pending deletion kind"),

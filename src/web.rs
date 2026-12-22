@@ -1865,7 +1865,10 @@ async fn update_requirement(
 }
 
 async fn projects(State(s): State<WebState>) -> ApiResult {
-    Ok(Json(json!({"projects":s.local.projects()?})))
+    Ok(Json(json!({
+        "projects": s.local.projects()?,
+        "managed_workspace_root": s.local.projects_workspace_root()
+    })))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2180,9 +2183,13 @@ async fn state_events(
                 let event_error = |error: anyhow::Error| json!({"error":format!("{error:#}")});
                 let specs = spec_index(&s, &state).await.unwrap_or_else(event_error);
                 let mentions = mention_index(&s, &state).await.unwrap_or_else(event_error);
+                let managed_workspace_root = s.local.projects_workspace_root();
                 let projects = match s.local.projects() {
-                    Ok(projects) => json!({"projects":projects}),
-                    Err(error) => json!({"error":format!("{error:#}")}),
+                    Ok(projects) => json!({
+                        "projects": projects,
+                        "managed_workspace_root": managed_workspace_root
+                    }),
+                    Err(error) => json!({"error": format!("{error:#}")}),
                 };
                 for (name, value) in [
                     ("agents", agents),

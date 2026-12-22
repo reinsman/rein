@@ -28,6 +28,7 @@ let data: AppData = {
   agentLoading: true,
 }
 let projects: StoredProject[] = []
+let managedWorkspaceRoot = ''
 let refresh: Promise<void> | undefined
 let projectRefresh: Promise<void> | undefined
 let unsubscribeEvents: (() => void) | undefined
@@ -52,8 +53,13 @@ function subscribeEvents() {
   )
   cleanups.push(
     sseHub.subscribeGlobal('projects', (raw) => {
-      const update = JSON.parse(raw) as { projects?: StoredProject[]; error?: string }
+      const update = JSON.parse(raw) as {
+        projects?: StoredProject[]
+        managed_workspace_root?: string
+        error?: string
+      }
       data.projectError = update.error
+      if (update.managed_workspace_root) managedWorkspaceRoot = update.managed_workspace_root
       if (update.projects) applyProjects(update.projects)
       publish()
     }),
@@ -276,7 +282,11 @@ async function refreshProjects() {
   if (projectRefresh) return projectRefresh
   projectRefresh = (async () => {
     try {
-      applyProjects(await localService.projects())
+      const response = await localService.projects()
+      if (response.managed_workspace_root) {
+        managedWorkspaceRoot = response.managed_workspace_root
+      }
+      applyProjects(response.projects)
       data.projectError = undefined
     } catch (error) {
       data.projectError = error instanceof Error ? error.message : '无法读取项目'
@@ -300,6 +310,11 @@ export function taskHasActiveAgent(task: Task) {
   return task.execution === 'executing' || task.execution === 'waiting'
 }
 export const reinService = {
+  managedProjectWorkspace(projectId?: string) {
+    const base = managedWorkspaceRoot || '<REIND_HOME>/workspaces/projects'
+    const normalized = base.replace(/\/+$/, '')
+    return `${normalized}/${projectId || '<项目 ID>'}`
+  },
   refreshWorkflow,
   openScope,
   refreshRoles,

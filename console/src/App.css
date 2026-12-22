@@ -4774,6 +4774,52 @@ button.memory-card-title:hover {
   line-height: 18px;
   color: var(--secondary);
 }
+.project-managed-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+.project-managed-workspace-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.project-managed-workspace-header strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1e293b;
+}
+.project-managed-workspace-header span {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #eaf2ff;
+  color: var(--primary);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 16px;
+}
+.project-managed-workspace code {
+  display: block;
+  padding: 6px 9px;
+  border: 1px solid #e5e8ef;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #334155;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  word-break: break-all;
+}
+.project-managed-workspace p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #64748b;
+}
 
 /* Typed SDD tasks reuse the Todo board and the existing floating drawer. */
 .task-type-badge {

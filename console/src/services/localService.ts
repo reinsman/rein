@@ -595,7 +595,7 @@ export const localService = {
     return request<TaskUsageSummary>(`/api/tasks/${encodeURIComponent(taskId)}/usage`, { signal })
   },
   async projects() {
-    return (await request<{ projects: Project[] }>('/api/projects')).projects
+    return request<{ projects: Project[]; managed_workspace_root?: string }>('/api/projects')
   },
   createRequirement: (project_id: string, title: string, description: string) =>
     request<{ project_id: string; requirement: Requirement }>('/api/requirements', {

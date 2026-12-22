@@ -139,7 +139,18 @@ impl Workflow {
             .as_ref()
             .or(project.directories.first())
         else {
-            return Some("NO_WORKING_DIRECTORY");
+            let managed = self.local.project_managed_workspace(&project.id);
+            if !managed.exists() {
+                return None;
+            }
+            let Ok(canonical) = managed.canonicalize() else {
+                return Some("DIRECTORY_UNAVAILABLE");
+            };
+            if !canonical.is_dir() {
+                return Some("DIRECTORY_UNAVAILABLE");
+            }
+            let mode = crate::execution::directory_lock_mode(agent.permissions);
+            return self.local.execution.pickup_blocker(&[canonical], mode);
         };
         let mut paths = Vec::new();
         for path in &project.directories {
@@ -188,11 +199,7 @@ impl Workflow {
             ),
             None => {
                 let (project, _) = self.requirement(&task.requirement_id)?;
-                let directory = project
-                    .preferred_directory
-                    .clone()
-                    .or_else(|| project.directories.first().cloned())
-                    .context("configure a project working directory first")?;
+                let directory = self.local.ensure_project_workspace(&project)?;
                 (directory, Some(project))
             }
         };
@@ -352,11 +359,7 @@ impl Workflow {
                         }
                         let agent = task.agent_id.clone().context("task has no agent")?;
                         let (project, _) = self.requirement(&task.requirement_id)?;
-                        let cwd = project
-                            .preferred_directory
-                            .clone()
-                            .or(project.directories.first().cloned())
-                            .context("configure a project working directory first")?;
+                        let cwd = self.local.ensure_project_workspace(&project)?;
                         let mut ctx = self.task_run_context(task);
                         ctx.directory = Some(cwd);
                         ctx.project = Some(project);
@@ -549,42 +552,32 @@ impl Workflow {
             } else {
                 async {
                     let (project, _) = self.requirement(&t.requirement_id)?;
-                    let cwd = project
-                        .preferred_directory
-                        .clone()
-                        .or(project.directories.first().cloned());
-                    match cwd {
-                        Some(cwd) => {
-                            self.local
-                                .start_with_context(
-                                    agent,
-                                    None,
-                                    self.task_prompt(t, &next, &cwd)?,
-                                    t.request_id.clone().unwrap(),
-                                    RunContext {
-                                        directory: Some(cwd),
-                                        project: Some(project),
-                                        spec_revision: t
-                                            .spec_id
-                                            .as_ref()
-                                            .and_then(|id| {
-                                                next.specs.iter().find(|spec| &spec.id == id)
-                                            })
-                                            .and_then(|spec| {
-                                                spec.execution_revision
-                                                    .clone()
-                                                    .or(spec.document_revision.clone())
-                                            }),
-                                        fail_fast_if_busy: true,
-                                        ..self.task_run_context(t)
-                                    },
-                                )
-                                .await
-                        }
-                        None => Err(anyhow::anyhow!(
-                            "configure a project working directory first"
-                        )),
-                    }
+                    let cwd = self.local.ensure_project_workspace(&project)?;
+                    self.local
+                        .start_with_context(
+                            agent,
+                            None,
+                            self.task_prompt(t, &next, &cwd)?,
+                            t.request_id.clone().unwrap(),
+                            RunContext {
+                                directory: Some(cwd),
+                                project: Some(project),
+                                spec_revision: t
+                                    .spec_id
+                                    .as_ref()
+                                    .and_then(|id| {
+                                        next.specs.iter().find(|spec| &spec.id == id)
+                                    })
+                                    .and_then(|spec| {
+                                        spec.execution_revision
+                                            .clone()
+                                            .or(spec.document_revision.clone())
+                                    }),
+                                fail_fast_if_busy: true,
+                                ..self.task_run_context(t)
+                            },
+                        )
+                        .await
                 }
                 .await
             };

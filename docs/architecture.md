@@ -206,7 +206,7 @@ Console 通过全局 SSE 接收侧栏资源摘要。打开 Spec 或需求群聊�
   skills/          Rein 内置的 rein-platform / rein-spec Skill
   specs/           Spec Markdown、规划状态、已应用的文档版本及交接产物
   tasks/           直接 Todo 的交接产物
-  workspaces/      未指定目录时的默认 Agent 工作区
+  workspaces/      托管工作区：独立私聊默认在 workspaces/<agent>/，未配目录的项目默认在 workspaces/projects/<project-id>/
   reind.sqlite     会话、执行事件、ACP 能力/配置/Attempt/Turn/Inbox/Checkpoint、额度与用量、工作流和审计
   daemon.lock      保证同一个数据目录只运行一个 reind
   daemon-http.json 运行实例的回环地址和进程 ID

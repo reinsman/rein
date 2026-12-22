@@ -75,7 +75,8 @@ export function EntityDialog({
     directories: {
       label: '工作目录',
       icon: 'computer',
-      description: '首选目录用于启动 Agent，其他目录也可供本地 Agent 访问，读写范围取决于 Agent 权限。',
+      description:
+        '未配置外部目录时，Rein 会自动使用项目托管工作区（群聊、Spec 与任务共享）；也可绑定本机目录，首选目录用于启动 Agent。',
     },
     instructions: {
       label: '自定义指令',
@@ -307,8 +308,21 @@ export function EntityDialog({
                   </Button>
                 </div>
                 <p className="project-directory-note">
-                  填写本机绝对路径，第一个目录默认为首选，可点击圆点切换。
+                  可选：填写本机绝对路径作为项目目录，第一个目录默认为首选，可点击圆点切换；留空则使用下方默认托管工作区。
                 </p>
+                {directories.length === 0 && (
+                  <div className="project-managed-workspace">
+                    <div className="project-managed-workspace-header">
+                      <strong>默认托管工作区</strong>
+                      <span>自动管理</span>
+                    </div>
+                    <code>{reinService.managedProjectWorkspace(editor.project?.id)}</code>
+                    <p>
+                      首次在该项目发起群聊、Spec 或任务时自动创建，供项目内所有 Agent
+                      共享。删除项目时会同步清理，不会影响外部目录。
+                    </p>
+                  </div>
+                )}
                 <div
                   className="project-directory-list"
                   role="radiogroup"
@@ -378,7 +392,7 @@ export function EntityDialog({
         <DialogActions
           className={project ? 'settings-status project-config-actions' : 'entity-actions'}
         >
-          {project && <span>配置保存在本机 · 工作目录用于任务执行</span>}
+          {project && <span>配置保存在本机 · 未配目录时自动使用项目托管工作区</span>}
           {editing && (editor.kind === 'project' || editor.kind === 'requirement') && (
             <Button
               variant="outlined"
@@ -388,9 +402,13 @@ export function EntityDialog({
                 const targetName =
                   editor.kind === 'project' ? editor.project!.name : editor.requirement!.title
                 const label = editor.kind === 'project' ? '项目' : '需求'
+                const extra =
+                  editor.kind === 'project'
+                    ? '同时会清理该项目的默认托管工作区（不会删除外部工作目录）。'
+                    : ''
                 if (
                   !window.confirm(
-                    `确定删除${label}「${targetName}」及其关联的 Spec 和任务吗？此操作不可撤销。`,
+                    `确定删除${label}「${targetName}」及其关联的 Spec 和任务吗？${extra}此操作不可撤销。`,
                   )
                 )
                   return
