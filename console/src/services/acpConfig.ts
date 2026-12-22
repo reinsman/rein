@@ -1,3 +1,4 @@
+import type { AgentPermissions } from '../localTypes'
 import { request } from './localService'
 
 export type ConfigValue = { value: string } | { type: 'boolean'; value: boolean }
@@ -5,6 +6,7 @@ export type ConfigOverrides = {
   model?: string | null
   thought_level?: string | null
   mode?: string | null
+  permissions?: AgentPermissions | null
   options?: Record<string, ConfigValue>
 }
 type Choice = { value: string; name: string; description?: string }
@@ -22,6 +24,8 @@ export type Capabilities = {
   config_options: ConfigOption[]
   initialized: unknown
   capabilities: { known: boolean; steer: boolean | null; resume: boolean | null; quota: boolean | null; model: boolean; thought_level: boolean; mode: boolean; queue: boolean; notify: boolean }
+  permissions?: AgentPermissions
+  read_only_mode?: string | null
   stale: boolean
   last_error?: string
 }
@@ -30,6 +34,8 @@ export type SessionConfiguration = {
   desired: ConfigOverrides
   effective: ConfigOption[]
   available: ConfigOption[]
+  permissions?: AgentPermissions
+  read_only_mode?: string | null
 }
 export const acpConfig = {
   capabilities: (agent: string, signal?: AbortSignal) =>
@@ -48,6 +54,7 @@ export const acpConfig = {
 
 export function snapshotConfig(state: SessionConfiguration): ConfigOverrides {
   const result: ConfigOverrides = { options: {} }
+  if (state.permissions) result.permissions = state.permissions
   for (const option of state.effective) {
     if (option.category === 'model' || option.category === 'thought_level' || option.category === 'mode') {
       if (typeof option.currentValue === 'string') result[option.category] = option.currentValue

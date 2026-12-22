@@ -641,6 +641,8 @@ impl LocalRuntime {
             json!({"agent":name,"initialized":null,"config_options":[],"stale":true})
         };
         result["capabilities"] = crate::acp::presentation::capabilities(&result["initialized"], &result["config_options"]);
+        result["permissions"] = json!(config.permissions.unwrap_or_default());
+        result["read_only_mode"] = json!(config.read_only_mode);
         Ok(result)
     }
 
@@ -891,6 +893,7 @@ impl LocalRuntime {
                     model: agent.model,
                     thought_level: agent.reasoning_effort,
                     mode: agent.mode,
+                    permissions: agent.permissions,
                     options: agent.config_options,
                 };
                 let desired = self.session_config(session_id).await?;
@@ -1181,7 +1184,7 @@ impl LocalRuntime {
         Ok(
             json!({"session_id":id,"agent_id":agent_id,"revision":row.get::<Option<i64>,_>("revision").unwrap_or_default(),
             "desired":desired.as_deref().map(serde_json::from_str::<Value>).transpose()?.unwrap_or(json!({})),
-            "effective":effective,"available":available,"session_state":state}),
+            "effective":effective,"available":available,"permissions":capabilities["permissions"],"read_only_mode":capabilities["read_only_mode"],"session_state":state}),
         )
     }
 
@@ -1786,6 +1789,39 @@ impl LocalRuntime {
         } else {
             context.role
         };
+        let mut selected = ConfigOverrides {
+            model: config.model.clone(),
+            thought_level: config.reasoning_effort.clone(),
+            mode: config.mode.clone(),
+            permissions: config.permissions,
+            options: config.config_options.clone(),
+        };
+        let stored = sqlx::query_scalar::<_, String>(
+            "SELECT desired FROM acp_session_config WHERE session_id=?",
+        )
+        .bind(&session_id)
+        .fetch_optional(&self.store.pool)
+        .await?;
+        let mut desired = stored
+            .as_deref()
+            .map(serde_json::from_str::<ConfigOverrides>)
+            .transpose()?
+            .unwrap_or_default();
+        if let Some(patch) = context.session_config.clone() {
+            desired.overlay(patch);
+        }
+        selected.overlay(desired.clone());
+        if context.inbox_message_id.is_some() {
+            // A queued request already contains the complete submission-time override set.
+            // An unset field intentionally follows the Agent baseline, even if desired changes later.
+            selected = context.config.clone();
+        } else {
+            selected.overlay(context.config.clone());
+        }
+        let effective_permissions = selected
+            .permissions
+            .or(config.permissions)
+            .unwrap_or_default();
         let agent_context = AgentContext {
             role,
             agent_id: agent_id.clone(),
@@ -1813,7 +1849,7 @@ impl LocalRuntime {
                 .clone()
                 .or_else(|| context.user_chat.then(|| request_id.clone())),
             memory_enabled: config.memory_enabled(),
-            permission_policy: config.permissions.unwrap_or_default(),
+            permission_policy: effective_permissions,
         };
         let token = Uuid::new_v4().to_string();
         let mut additional_directories = Vec::new();
@@ -1851,36 +1887,8 @@ impl LocalRuntime {
             }
         }
         let directory = workspace;
-        if config.permissions != Some(Permissions::ReadOnly) {
+        if effective_permissions != Permissions::ReadOnly {
             writable_directories.clone_from(&additional_directories);
-        }
-        let mut selected = ConfigOverrides {
-            model: config.model.clone(),
-            thought_level: config.reasoning_effort.clone(),
-            mode: config.mode.clone(),
-            options: config.config_options.clone(),
-        };
-        let stored = sqlx::query_scalar::<_, String>(
-            "SELECT desired FROM acp_session_config WHERE session_id=?",
-        )
-        .bind(&session_id)
-        .fetch_optional(&self.store.pool)
-        .await?;
-        let mut desired = stored
-            .as_deref()
-            .map(serde_json::from_str::<ConfigOverrides>)
-            .transpose()?
-            .unwrap_or_default();
-        if let Some(patch) = context.session_config.clone() {
-            desired.overlay(patch);
-        }
-        selected.overlay(desired.clone());
-        if context.inbox_message_id.is_some() {
-            // A queued request already contains the complete submission-time override set.
-            // An unset field intentionally follows the Agent baseline, even if desired changes later.
-            selected = context.config.clone();
-        } else {
-            selected.overlay(context.config.clone());
         }
         run.requested_config = serde_json::to_value(&selected)?;
         let control = ControlHandle::default();
@@ -1890,7 +1898,7 @@ impl LocalRuntime {
             "requirement":agent_context.requirement_id, "spec":agent_context.spec_id,
             "task":agent_context.task_id, "permissions":agent_context.permission_policy,
         }))?;
-        let lock_mode = crate::execution::directory_lock_mode(config.permissions);
+        let lock_mode = crate::execution::directory_lock_mode(Some(effective_permissions));
         writable_directories.push(directory.clone());
         let session_key = format!("{agent_id}:{session_id}");
         let reservation = if context.fail_fast_if_busy {
@@ -1994,6 +2002,49 @@ impl LocalRuntime {
         .map(|value| serde_json::from_str(&value))
         .transpose()?
         .unwrap_or_default();
+        let caps = self.agent_capabilities(&agent_id).await.ok();
+        let mode_value_supported = |mode_id: &str| -> Option<bool> {
+            let options = caps.as_ref()?.get("config_options")?.as_array()?;
+            if options.is_empty() {
+                return None;
+            }
+            Some(options.iter().any(|option| {
+                option["category"] == "mode"
+                    && option["options"].as_array().is_some_and(|items| {
+                        items.iter().any(|item| {
+                            item["value"] == mode_id
+                                || item["options"].as_array().is_some_and(|group| {
+                                    group.iter().any(|choice| choice["value"] == mode_id)
+                                })
+                        })
+                    })
+            }))
+        };
+        let required_mode = if effective_permissions == Permissions::ReadOnly {
+            if let Some(explicit) = config.read_only_mode.clone() {
+                Some(explicit)
+            } else if mode_value_supported("read-only").unwrap_or(true) {
+                Some("read-only".into())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if selected.mode.is_none() && required_mode.is_none() {
+            let candidates: &[&str] = match effective_permissions {
+                Permissions::AskForApproval => &["workspace-write", "default"],
+                Permissions::ApproveForMe => &["agent", "accept-edits"],
+                Permissions::FullAccess => &["agent-full-access", "full-access", "bypassPermissions", "auto"],
+                Permissions::ReadOnly => &["read-only"],
+            };
+            if let Some(matched) = candidates
+                .iter()
+                .find(|candidate| mode_value_supported(candidate) == Some(true))
+            {
+                selected.mode = Some((*matched).to_owned());
+            }
+        }
         let backend = AcpRuntime {
             pool: self.acp_pool.clone(),
             scope,
@@ -2013,17 +2064,8 @@ impl LocalRuntime {
             },
             additional_directories: additional_directories.clone(),
             config: selected,
-            permissions: config.permissions.unwrap_or_default(),
-            required_mode: if config.permissions == Some(Permissions::ReadOnly) {
-                Some(
-                    config
-                        .read_only_mode
-                        .clone()
-                        .unwrap_or_else(|| "read-only".into()),
-                )
-            } else {
-                None
-            },
+            permissions: effective_permissions,
+            required_mode,
             control: control.clone(),
         };
         let mut tx = self.store.pool.begin().await?;
@@ -3007,6 +3049,7 @@ impl LocalRuntime {
                 model: agent.model,
                 thought_level: agent.reasoning_effort,
                 mode: agent.mode,
+                permissions: agent.permissions,
                 options: agent.config_options,
             };
             let desired = self.session_config(&session).await?;

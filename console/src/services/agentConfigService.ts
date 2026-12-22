@@ -4,7 +4,7 @@ import type { Agent, AgentConfiguration } from '../types'
 export const permissionLabels: Record<AgentPermissions, string> = {
   workspace_write: '请求审批',
   approve_for_me: '自动处理审批',
-  full_access: '允许 Agent 请求的操作',
+  full_access: '允许全部',
   read_only: '拒绝写入请求',
 }
 

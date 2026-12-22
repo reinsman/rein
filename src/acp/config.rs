@@ -11,6 +11,8 @@ pub struct ConfigOverrides {
     pub model: Option<String>,
     pub thought_level: Option<String>,
     pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<crate::agents::Permissions>,
     pub options: BTreeMap<String, SessionConfigOptionValue>,
 }
 
@@ -19,6 +21,7 @@ impl ConfigOverrides {
         self.model.is_none()
             && self.thought_level.is_none()
             && self.mode.is_none()
+            && self.permissions.is_none()
             && self.options.is_empty()
     }
 
@@ -55,6 +58,9 @@ impl ConfigOverrides {
 
     pub fn overlay(&mut self, patch: Self) {
         if patch.model.is_some() {
+            if patch.model != self.model && patch.thought_level.is_none() {
+                self.thought_level = None;
+            }
             self.model = patch.model;
         }
         if patch.thought_level.is_some() {
@@ -62,6 +68,9 @@ impl ConfigOverrides {
         }
         if patch.mode.is_some() {
             self.mode = patch.mode;
+        }
+        if patch.permissions.is_some() {
+            self.permissions = patch.permissions;
         }
         self.options.extend(patch.options);
     }
@@ -133,5 +142,74 @@ impl ConfigOverrides {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_clears_stale_thought_level_when_model_changes_without_explicit_level() {
+        let mut config = ConfigOverrides {
+            model: Some("gemini-4-carbon".into()),
+            thought_level: Some("medium".into()),
+            mode: Some("default".into()),
+            ..Default::default()
+        };
+        config.overlay(ConfigOverrides {
+            model: Some("gemini-pro-orchestrator-neon".into()),
+            ..Default::default()
+        });
+        assert_eq!(config.model.as_deref(), Some("gemini-pro-orchestrator-neon"));
+        assert_eq!(config.thought_level, None);
+        assert_eq!(config.mode.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn overlay_keeps_thought_level_for_same_model_or_explicit_override() {
+        let mut same_model = ConfigOverrides {
+            model: Some("gemini-4-carbon".into()),
+            thought_level: Some("medium".into()),
+            ..Default::default()
+        };
+        same_model.overlay(ConfigOverrides {
+            model: Some("gemini-4-carbon".into()),
+            ..Default::default()
+        });
+        assert_eq!(same_model.thought_level.as_deref(), Some("medium"));
+
+        let mut explicit = ConfigOverrides {
+            model: Some("gemini-4-carbon".into()),
+            thought_level: Some("medium".into()),
+            ..Default::default()
+        };
+        explicit.overlay(ConfigOverrides {
+            model: Some("gemini-4-neon".into()),
+            thought_level: Some("xhigh".into()),
+            ..Default::default()
+        });
+        assert_eq!(explicit.model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(explicit.thought_level.as_deref(), Some("xhigh"));
+    }
+
+    #[test]
+    fn overlay_preserves_and_overrides_permissions() {
+        use crate::agents::Permissions;
+        let mut config = ConfigOverrides {
+            model: Some("gemini-4-hydrogen".into()),
+            permissions: Some(Permissions::AskForApproval),
+            ..Default::default()
+        };
+        config.overlay(ConfigOverrides {
+            permissions: Some(Permissions::FullAccess),
+            ..Default::default()
+        });
+        assert_eq!(config.permissions, Some(Permissions::FullAccess));
+        config.overlay(ConfigOverrides {
+            model: Some("gemini-4-carbon".into()),
+            ..Default::default()
+        });
+        assert_eq!(config.permissions, Some(Permissions::FullAccess));
     }
 }

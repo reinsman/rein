@@ -1,12 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Popover, Stack, Tooltip } from '@mui/material'
 import { Check, ChevronDown, ChevronRight, Clock, Cpu, Shield, Sparkles } from 'lucide-react'
+import type { AgentPermissions } from '../localTypes'
+import { permissionLabels } from '../services/agentConfigService'
 import {
   acpConfig,
   type ConfigOption,
   type ConfigOverrides,
   type SessionConfiguration,
 } from '../services/acpConfig'
+
+const compactPermissionLabels: Record<AgentPermissions, string> = {
+  workspace_write: '请求审批',
+  approve_for_me: '自动审批',
+  full_access: '允许全部',
+  read_only: '仅只读',
+}
+
+const nativeModeCandidates: Record<AgentPermissions, string[]> = {
+  workspace_write: ['workspace-write', 'default'],
+  approve_for_me: ['agent', 'accept-edits'],
+  full_access: ['agent-full-access', 'full-access', 'bypassPermissions', 'auto'],
+  read_only: ['read-only'],
+}
 
 const semantic = (option: ConfigOption) =>
   option.category as 'model' | 'thought_level' | 'mode' | undefined
@@ -28,11 +44,17 @@ function cleanChoiceName(option: ConfigOption, name: string): string {
 }
 
 function shortModelName(name: string): string {
-  // Strip redundant provider prefix like "yicloud/" and trailing "(YiCloud)" for compact pill display
-  return name
-    .replace(/^[a-z0-9_-]+\//i, '')
-    .replace(/\s*\([^)]+\)\s*$/, '')
-    .trim() || name
+  // Strip redundant provider prefix like "yicloud/" and matching trailing "(YiCloud)" for compact pill display
+  const prefixMatch = name.match(/^([a-z0-9_-]+)\//i)
+  let trimmed = prefixMatch ? name.slice(prefixMatch[0].length) : name
+  if (prefixMatch) {
+    const provider = prefixMatch[1].toLowerCase()
+    const suffixMatch = trimmed.match(/\s*\(([^)]+)\)\s*$/)
+    if (suffixMatch && suffixMatch[1].trim().toLowerCase() === provider) {
+      trimmed = trimmed.slice(0, -suffixMatch[0].length)
+    }
+  }
+  return trimmed.trim() || name
 }
 
 function explicitDesired(option: ConfigOption, value: ConfigOverrides): string | boolean | undefined {
@@ -62,6 +84,8 @@ function flatChoices(option: ConfigOption) {
 type LoadState = {
   scope: string
   options: ConfigOption[]
+  agentPermissions?: AgentPermissions
+  agentReadOnlyMode?: string | null
   state?: SessionConfiguration
   loading: boolean
   error: string
@@ -94,11 +118,14 @@ export function ComposerConfig({
   const [busy, setBusy] = useState(false)
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
   const [hoveredModel, setHoveredModel] = useState<{ value: string; top: number } | null>(null)
+  const [permAnchor, setPermAnchor] = useState<HTMLElement | null>(null)
+  const [hoveredPerm, setHoveredPerm] = useState<{ value: AgentPermissions; top: number } | null>(null)
   const modelsRef = useRef<HTMLDivElement | null>(null)
+  const permsRef = useRef<HTMLDivElement | null>(null)
   const probedScopes = useRef(new Set<string>())
 
   const current = loaded.scope === scope ? loaded : emptyState(true)
-  const { options, state, loading, error, uncreated } = current
+  const { options, agentPermissions, agentReadOnlyMode, state, loading, error, uncreated } = current
 
   const setError = useCallback(
     (message: string) =>
@@ -124,6 +151,8 @@ export function ComposerConfig({
         setLoaded({
           scope,
           options: result.config_options,
+          agentPermissions: result.permissions,
+          agentReadOnlyMode: result.read_only_mode,
           loading: true,
           error: '',
           uncreated: markUncreated,
@@ -135,6 +164,8 @@ export function ComposerConfig({
           setLoaded({
             scope,
             options: probed.config_options,
+            agentPermissions: probed.permissions ?? result.permissions,
+            agentReadOnlyMode: probed.read_only_mode ?? result.read_only_mode,
             loading: false,
             error: '',
             uncreated: markUncreated,
@@ -144,6 +175,8 @@ export function ComposerConfig({
           setLoaded({
             scope,
             options: result.config_options,
+            agentPermissions: result.permissions,
+            agentReadOnlyMode: result.read_only_mode,
             loading: false,
             error: probeErr instanceof Error ? probeErr.message : String(probeErr),
             uncreated: markUncreated,
@@ -154,6 +187,8 @@ export function ComposerConfig({
       setLoaded({
         scope,
         options: result.config_options,
+        agentPermissions: result.permissions,
+        agentReadOnlyMode: result.read_only_mode,
         loading: false,
         error: '',
         uncreated: markUncreated,
@@ -174,6 +209,8 @@ export function ComposerConfig({
                   scope,
                   state: result,
                   options: [],
+                  agentPermissions: result.permissions ?? caps.permissions,
+                  agentReadOnlyMode: result.read_only_mode ?? caps.read_only_mode,
                   loading: true,
                   error: '',
                   uncreated: false,
@@ -184,6 +221,8 @@ export function ComposerConfig({
                   scope,
                   state: result,
                   options: probed.config_options,
+                  agentPermissions: probed.permissions ?? result.permissions ?? caps.permissions,
+                  agentReadOnlyMode: probed.read_only_mode ?? result.read_only_mode ?? caps.read_only_mode,
                   loading: false,
                   error: '',
                   uncreated: false,
@@ -195,6 +234,8 @@ export function ComposerConfig({
               scope,
               state: result,
               options: result.available,
+              agentPermissions: result.permissions,
+              agentReadOnlyMode: result.read_only_mode,
               loading: false,
               error: '',
               uncreated: false,
@@ -249,6 +290,8 @@ export function ComposerConfig({
         scope,
         state: result,
         options: result.available,
+        agentPermissions: result.permissions,
+        agentReadOnlyMode: result.read_only_mode,
         loading: false,
         error: '',
         uncreated: false,
@@ -264,7 +307,7 @@ export function ComposerConfig({
   const modelOption = options.find((o) => o.category === 'model')
   const thoughtOption = options.find((o) => o.category === 'thought_level')
   const modeOption = options.find((o) => o.category === 'mode')
-  const toolbarOptions = [modelOption, thoughtOption, modeOption].filter(
+  const toolbarOptions = [modelOption, thoughtOption].filter(
     (o): o is ConfigOption => Boolean(o),
   )
 
@@ -403,7 +446,7 @@ export function ComposerConfig({
         <Tooltip title={tooltipText} enterDelay={350}>
           <button
             type="button"
-            className={`composer-pill composer-pill-model${disabled ? ' is-disabled' : ''}${modelInvalid ? ' is-invalid' : ''}`}
+            className={`composer-pill composer-pill-model${menuAnchor ? ' is-open' : ''}${disabled ? ' is-disabled' : ''}${modelInvalid ? ' is-invalid' : ''}`}
             aria-label="模型与思考强度"
             aria-haspopup="menu"
             aria-expanded={Boolean(menuAnchor)}
@@ -558,6 +601,179 @@ export function ComposerConfig({
     )
   }
 
+  function availablePermissions(): {
+    id: AgentPermissions
+    label: string
+    nativeName: string
+    detail: string
+  }[] {
+    const modeChoices = modeOption && modeOption.type === 'select' ? flatChoices(modeOption) : []
+    if (!modeOption || modeChoices.length === 0) {
+      return [
+        {
+          id: 'full_access',
+          label: permissionLabels.full_access,
+          nativeName: 'Full access',
+          detail: '原生无权限模式',
+        },
+      ]
+    }
+    const items: {
+      id: AgentPermissions
+      label: string
+      nativeName: string
+      detail: string
+    }[] = []
+    for (const [id, label] of Object.entries(permissionLabels) as [AgentPermissions, string][]) {
+      const candidates =
+        id === 'read_only' && agentReadOnlyMode?.trim()
+          ? [agentReadOnlyMode.trim(), ...nativeModeCandidates.read_only]
+          : nativeModeCandidates[id]
+      const matched = candidates
+        .map((candidate) => modeChoices.find((c) => c.value === candidate))
+        .find((c): c is NonNullable<typeof c> => Boolean(c))
+      if (matched) {
+        const detail =
+          id === 'full_access' && matched.value === 'auto'
+            ? '原生 Auto 仍会弹窗确认的操作也会由 Rein 自动回复允许（AllowOnce），整体效果等价于全自动 Turbo，同时保留随时在 Rein 里收紧权限的能力。'
+            : matched.description || matched.value
+        items.push({
+          id,
+          label,
+          nativeName: matched.name,
+          detail,
+        })
+      }
+    }
+    return items
+  }
+
+  function renderPermissionsPill() {
+    if (loading && options.length === 0) return null
+    const permItems = availablePermissions()
+    if (permItems.length === 0) return null
+    const defaultPermission: AgentPermissions = agentPermissions ?? 'workspace_write'
+    const requestedPermission: AgentPermissions = desired.permissions ?? defaultPermission
+    const activeItem =
+      permItems.find((item) => item.id === requestedPermission) ?? permItems[0]
+    const currentPermission = activeItem.id
+    const shortLabel = compactPermissionLabels[currentPermission] ?? activeItem.label
+    const buttonTooltip = `${activeItem.label} · 原生：${activeItem.nativeName}`
+
+    function closePermMenu() {
+      setPermAnchor(null)
+      setHoveredPerm(null)
+    }
+
+    function openPermHint(value: AgentPermissions, element: HTMLElement) {
+      const list = permsRef.current
+      const top = list
+        ? Math.max(0, element.getBoundingClientRect().top - list.getBoundingClientRect().top)
+        : 0
+      setHoveredPerm({ value, top })
+    }
+
+    const hoveredItem = hoveredPerm
+      ? permItems.find((item) => item.id === hoveredPerm.value)
+      : null
+
+    return (
+      <>
+        <Tooltip title={buttonTooltip} enterDelay={350}>
+          <button
+            type="button"
+            className={`composer-pill composer-pill-mode${permAnchor ? ' is-open' : ''}${disabled ? ' is-disabled' : ''}`}
+            aria-label="权限模式"
+            aria-haspopup="menu"
+            aria-expanded={Boolean(permAnchor)}
+            disabled={disabled}
+            onClick={(event) => {
+              setHoveredPerm(null)
+              setPermAnchor(event.currentTarget)
+            }}
+          >
+            <span className="composer-pill-icon">
+              <Shield size={13} aria-hidden="true" />
+            </span>
+            <span className="composer-pill-label">{shortLabel}</span>
+            <ChevronDown size={12} className="composer-pill-chevron" aria-hidden="true" />
+          </button>
+        </Tooltip>
+
+        <Popover
+          open={Boolean(permAnchor)}
+          anchorEl={permAnchor}
+          onClose={closePermMenu}
+          anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
+          transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+          slotProps={{
+            paper: {
+              className: 'composer-cascade-popover',
+              elevation: 3,
+            },
+          }}
+        >
+          <div
+            className="composer-cascade"
+            role="menu"
+            aria-label="选择权限模式"
+            onMouseLeave={() => setHoveredPerm(null)}
+          >
+            <div className="composer-cascade-permissions" ref={permsRef}>
+              <div className="composer-cascade-header">
+                <Shield size={11} aria-hidden="true" />
+                <span>权限模式</span>
+              </div>
+              {permItems.map((item) => {
+                const isCurrent = item.id === currentPermission
+                const isHovered = hoveredPerm?.value === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isCurrent}
+                    className={`composer-cascade-item${isCurrent ? ' is-selected' : ''}${isHovered ? ' is-hovered' : ''}`}
+                    onMouseEnter={(e) => openPermHint(item.id, e.currentTarget)}
+                    onFocus={(e) => openPermHint(item.id, e.currentTarget)}
+                    onClick={() => {
+                      void update({ permissions: item.id })
+                      closePermMenu()
+                    }}
+                  >
+                    <span className="composer-cascade-check">
+                      {isCurrent && <Check size={13} aria-hidden="true" />}
+                    </span>
+                    <span className="composer-cascade-name">{item.label}</span>
+                    <ChevronRight
+                      size={12}
+                      className="composer-cascade-arrow"
+                      aria-hidden="true"
+                    />
+                  </button>
+                )
+              })}
+            </div>
+
+            {hoveredPerm && hoveredItem && (
+              <div
+                className="composer-perm-hint-wrap"
+                style={{ top: `${Math.max(0, Math.min(hoveredPerm.top, 88))}px` }}
+              >
+                <div className="composer-perm-hint" role="tooltip">
+                  <div className="composer-perm-hint-native">原生：{hoveredItem.nativeName}</div>
+                  {hoveredItem.detail && (
+                    <p className="composer-perm-hint-desc">{hoveredItem.detail}</p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </Popover>
+      </>
+    )
+  }
+
   return (
     <div className="composer-config" aria-label="ACP 会话配置">
       {loading && toolbarOptions.length === 0 && (
@@ -566,7 +782,7 @@ export function ComposerConfig({
         </small>
       )}
       {renderModelThoughtControl()}
-      {modeOption && renderNativePill(modeOption)}
+      {renderPermissionsPill()}
       {waiting && (
         <Tooltip title="配置已修改，将在下一轮生效" enterDelay={150}>
           <span

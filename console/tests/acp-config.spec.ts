@@ -110,9 +110,9 @@ test('unprobed new Agent auto-loads config on open, discovers extra options, dyn
   await expect(config.getByRole('alert')).toHaveAttribute('title', 'simulated probe error')
   await config.getByRole('button', { name: '重试', exact: true }).click()
 
-  // Auto-loaded without any manual pre-probe: Model, Thought, Agent Mode visible!
+  // Auto-loaded without any manual pre-probe: Model, Thought, unified Permissions visible!
   await expect(config.getByRole('button', { name: '模型与思考强度', exact: true })).toBeVisible()
-  await expect(config.getByRole('combobox', { name: 'Agent Mode', exact: true })).toBeVisible()
+  await expect(config.getByRole('button', { name: '权限模式', exact: true })).toBeVisible()
 
   const capabilityView = await (await request.get('/api/agents/unprobed-extra/capabilities')).json()
   expect(capabilityView.capabilities.known).toBe(true)
@@ -135,15 +135,15 @@ test('unprobed new Agent auto-loads config on open, discovers extra options, dyn
     })
     .toBe('small')
 
-  // Switch to no-mode-agent: previous agent's mode option is gone, model & thought auto-load cleanly!
+  // Switch to no-mode-agent: model & thought auto-load cleanly, unified Permissions remains visible!
   await page.getByRole('button', { name: '与no-mode-agent对话', exact: true }).click()
   await expect(config.getByRole('button', { name: '模型与思考强度', exact: true })).toBeVisible()
-  await expect(config.getByRole('combobox', { name: 'Agent Mode', exact: true })).toHaveCount(0)
-  await expect(config.getByRole('combobox', { name: '模式', exact: true })).toHaveCount(0)
+  await expect(config.getByRole('button', { name: '权限模式', exact: true })).toBeVisible()
 
-  // Switch to legacy-modes-only: NO controls shown (legacy modes NOT converted), default send succeeds!
+  // Switch to legacy-modes-only: NO ACP model/mode controls shown (legacy modes NOT converted), unified Permissions stays visible, default send succeeds!
   await page.getByRole('button', { name: '与legacy-modes-only对话', exact: true }).click()
-  await expect(config.getByRole('combobox')).toHaveCount(0)
+  await expect(config.getByRole('button', { name: '模型与思考强度', exact: true })).toHaveCount(0)
+  await expect(config.getByRole('button', { name: '权限模式', exact: true })).toBeVisible()
   await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('hello legacy-only')
   await page.getByRole('button', { name: '发送消息按钮' }).click()
   await expect(page.getByRole('log')).toContainText('Hello 1')
