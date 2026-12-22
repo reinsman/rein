@@ -230,7 +230,7 @@ Console 通过全局 SSE 接收侧栏资源摘要。打开 Spec 或需求群聊�
 ## 会话生命周期与恢复
 
 - ACP 是唯一执行协议。官方 `agent-client-protocol` Rust SDK 5.9.0 优先协商 v2，按 Agent 返回版本选择 v1 或 v2。仅协议协商触发降级；SDK 重新调用传输工厂时先回收旧进程组，再在原容量名额内启动替代进程。
-- 单个活跃 Session 独享进程，默认空闲 TTL 300 秒。全局 `[runtime].max_processes` 默认 4，`max_probe_processes` 默认 2，均须为正整数。Probe 与业务执行独立限流，同配置、目录及授权范围合并探测。待执行请求按可运行顺序等待容量和目录锁，可取消等待。
+- 单个活跃 Session 独享进程，默认空闲 TTL 1800 秒（30 分钟），可通过 Agent 的 `timeouts.idle_ttl_seconds` 覆盖；进程池满时可以提前回收空闲进程。全局 `[runtime].max_processes` 默认 100，`max_probe_processes` 默认 2，均须为正整数。会话进程按需启动，运行中与空闲保活的进程共享容量。Probe 与业务执行独立限流，同配置、目录及授权范围合并探测。待执行请求按可运行顺序等待容量和目录锁，可取消等待。
 - v2 使用 `session/prompt` 的 `messageId` 确认消息插入，以 `state_update` 的 idle 和停止原因判定前台结束；后台状态独立跟踪，非空快照阻止普通回收。v1 串行执行 Prompt，使用最终响应停止原因，不提供独立插入回执。
 - 优先复用 Live Session，v2 支持 `session/resume` 和回放边界 `ReplayComplete`，v1 按能力 `session/resume` / `session/load`。缺失会话或恢复能力时通过本地历史、Checkpoint、Handoff 和 Spec Revision 重建上下文。工作区检查由 Agent 执行，Rein 不调用 Git 或扫描工作区生成快照。
 - 仅显式 `Permissions::ReadOnly` 使用共享目录锁，其余执行角色使用独占锁。Review 允许按 Agent 策略进行验证、生成报告，Coding 负责修复；服务端按任务范围、角色和有效令牌校验业务提交。

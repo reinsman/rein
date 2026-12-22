@@ -53,4 +53,4 @@ CI（`.github/workflows/ci.yml`）已默认在 `acp` 分支运行独立 Rust 构
 
 Console 构建后重新构建 Rust 二进制，确保 `reind` 内嵌本次生成的 `console/dist`。真实 Agent 验收与无密钥 CI 分开运行，参见 [验收脚本](../scripts/acceptance/README.md)。
 
-全局配置可设置 `[runtime]` 下的 `max_processes = 4`、`max_probe_processes = 2`，两项均为正整数。进程容量和探测容量相互独立，业务等待可通过执行状态查询和 Stop 控制。
+全局配置 `<REIND_HOME>/config.toml` 的 `[runtime]` 下，`max_processes` 默认 100、`max_probe_processes` 默认 2，两项均为正整数，可按机器资源覆盖。会话进程按需启动，运行中和空闲保活的进程共享 `max_processes` 容量；容量不足时优先回收最近最少使用的空闲进程。进程容量和探测容量相互独立，业务等待可通过执行状态查询和 Stop 控制。

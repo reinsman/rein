@@ -53,8 +53,8 @@ Rein Session 是逻辑会话与业务历史的权威记录。ACP Session 标识�
 
 ### 生命周期与恢复
 
-- 单个活跃 Session 独享进程，有限期保活。初始建议空闲 TTL 300 秒、启动和初始化各 30 秒、取消宽限 10 秒、退出宽限 5 秒，单轮和审批超时可配置。实际值由 Phase 1 校准。
-- 每个 `reind` 实例通过全局配置 `[runtime].max_processes` 限制 ACP 会话进程总数。所有项目和 Agent 共享上限，运行中与空闲保活进程均计入。配置值须为正整数，未配置时沿用 4。
+- 单个活跃 Session 独享进程，有限期保活。当前默认空闲 TTL 为 1800 秒（30 分钟），初始建议为 300 秒。启动和初始化各 30 秒、取消宽限 10 秒、退出宽限 5 秒，单轮和审批超时可配置。Agent 可通过 `timeouts` 覆盖默认值。
+- 每个 `reind` 实例通过全局配置 `[runtime].max_processes` 限制 ACP 会话进程总数。所有项目和 Agent 共享上限，运行中与空闲保活进程均计入。配置值须为正整数，未配置时默认 100，进程按需启动。
 - 探测进程单独受 `[runtime].max_probe_processes` 限制，建议默认 2，须为正整数。两类受管 ACP 进程合计不得超过两个上限之和。相同 Agent、工作目录、启动配置指纹和授权范围的并发探测共用一次请求。配置或凭证引用变化使相关缓存失效，旧响应不得覆盖新配置。探测建议限时 30 秒，使用临时会话时按能力关闭并回收进程组，不创建业务 Run 或消费 Inbox。
 - 优先复用本会话的可用进程。需要新进程且达到上限时，先回收空闲进程。调度器统一检查目录锁和进程容量，按可执行请求到达顺序调度。等待时不占用另一项资源，目录冲突不阻塞无关项目，保留原排队顺序以防饥饿。等待期间可查询状态和取消，取消后不得启动。进程容量等待与 Session Inbox 分开管理。
 - 配置、目录、身份或授权变化时重新建立执行环境。Unix 独立进程组，消费 stdout/stderr，正常取消，超时终止进程组并回收子进程，验证后代残留限制。
@@ -409,7 +409,7 @@ Phase 1–7 为原始基线，当前发布须完成 Phase 8 验收。实际运�
 - [x] Session config get/set/reset、Run 单次覆盖和 Web 配置 API 共用后端；模型、思考强度、mode 和原始 configId 支持 ACP 配置值及生效校验。
 - [x] 真实执行后的配置快照持久化，多会话隔离、单次覆盖及默认恢复、CLI/HTTP 同步测试通过。
 - [x] 历史实现（不作为 Steer 方案）：运行中指导默认排队、显式 interrupt（取消当前 Prompt 后继续），指导持久化、每条指导使用提交时的配置快照，Turn 独立状态及 ID；Fake ACP 端到端测试通过。
-- [x] Session 进程保活和授权周期：独立 Session 进程池，默认 300 秒 TTL，容量 4；每轮原子授权租约文件（0600），旧令牌立即失效，真实 CLI 读取当前令牌。带生命周期验证的 2 轮复用端到端测试通过。
+- [x] Session 进程保活和授权周期：独立 Session 进程池（Phase 3 实现时默认 300 秒 TTL、容量 4，现已调整为 1800 秒、容量 100）；每轮原子授权租约文件（0600），旧令牌立即失效，真实 CLI 读取当前令牌。带生命周期验证的 2 轮复用端到端测试通过。
 - [x] 审批动态选项、并发 HTTP/CLI、重复提交、取消挂起审批、只读模式强制校验与自动拒绝；新增契约测试通过。
 - [x] 进程组回收：修复直接 Agent 崩溃但派生进程持有 stdout 导致协议阻塞的问题，Process Supervisor 同步监听直接进程退出，立即清理进程组；原进程清理回归通过。
 - [x] MCP 配置透传、HTTP/SSE 能力检查和凭证脱敏；支持可选 session/options 协商。当时实现的 session/set_mode 回退将在 Phase 8.6 移除。
@@ -513,7 +513,7 @@ Phase 1–7 为原始基线，当前发布须完成 Phase 8 验收。实际运�
 #### 2026-12-19 · Phase 8.5 全局进程容量、自动排队、独立 Probe 池与移除自动 Git/目录扫描
 
 - **主要代码修改**：
-  - `src/lib.rs`：新增 `GlobalConfig` / `RuntimeConfig`，从 `<REIND_HOME>/config.toml` 加载 `[runtime].max_processes`（默认 4）与 `[runtime].max_probe_processes`（默认 2），启动时严格校验正整数（拒绝 0、负数与非法类型）。
+  - `src/lib.rs`：新增 `GlobalConfig` / `RuntimeConfig`，从 `<REIND_HOME>/config.toml` 加载 `[runtime].max_processes`（当时默认 4，现为 100）与 `[runtime].max_probe_processes`（默认 2），启动时严格校验正整数（拒绝 0、负数与非法类型）。
   - `src/execution/mod.rs`：重构 `ExecutionManager` 为统一目录锁与进程容量 FIFO 调度器（`reserve_or_queue` / `try_reserve` / `cancel_queued`），等待时不占用另一项资源，目录冲突时不阻塞无关项目并保留原排队顺序防饥饿，取消后立即释放。
   - `src/acp/pool.rs` 与 `src/acp/client.rs`：替换硬编码 `MAX_PROCESSES`，支持 LRU 空闲保活进程回收；新增独立 `ProbePool`（受 `max_probe_processes` 限制、按 `(agent_id, cwd, config_fingerprint, auth_scope)` 合并并发探测、超时/失败时强制回收进程组）。
   - `src/local.rs` 与 `src/workflow/{task_runtime,group_chat,coordination}.rs`：接入全局容量配置与自动排队（直接执行可见 `queued` 状态并支持排队期取消，工作流轮询维持 `fail_fast_if_busy` 与 `todo explain` 一致）；`probe_agent` 不再在异步探测期间占用 `operations` 锁，写缓存前复核配置指纹防止旧响应覆盖新配置；重启时清理中断队列避免重复执行。

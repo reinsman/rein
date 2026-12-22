@@ -138,15 +138,18 @@ Agent 配置保存在 `<REIND_HOME>/agents/<名称>.json`：
   "config_options": {},
   "personalization": null,
   "memory": null,
-  "permissions": "workspace_write",
-  "timeouts": {
-    "startup_seconds": 30,
-    "turn_seconds": 1800,
-    "cancel_grace_seconds": 10,
-    "idle_ttl_seconds": 300
-  }
+  "permissions": "workspace_write"
 }
 ```
+
+- `timeouts` 为可选配置，省略整个对象或其中的字段时使用以下默认值（单位为秒）：
+
+  | 字段 | 默认值 | 含义 |
+  | --- | --- | --- |
+  | `startup_seconds` | 30 | ACP 启动及会话初始化超时 |
+  | `turn_seconds` | 1800 | 单轮执行超时 |
+  | `cancel_grace_seconds` | 10 | 取消后的等待宽限时间 |
+  | `idle_ttl_seconds` | 1800 | ACP 进程空闲保活时间（30 分钟）；超时后回收进程，下次消息恢复原会话。当进程池达到容量上限时，空闲进程可能提前被回收。 |
 
 - 启动子进程默认执行 `env_clear()`，仅传递 `HOME`/`PATH`/`LANG`/`LC_ALL`/`TMPDIR`、`env_passthrough` 白名单、显式 `env` 和 `secret_refs`。
 - API、CLI 和日志输出会自动将 `env` 值与 MCP 认证头/环境变量脱敏为 `[redacted]`。更新 Agent 时传入 `[redacted]` 会保留已保存的值。

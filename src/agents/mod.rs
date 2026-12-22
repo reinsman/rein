@@ -80,7 +80,7 @@ impl Default for Timeouts {
             startup_seconds: 30,
             turn_seconds: 1800,
             cancel_grace_seconds: 10,
-            idle_ttl_seconds: 300,
+            idle_ttl_seconds: 1800,
         }
     }
 }

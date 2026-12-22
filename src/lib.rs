@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 pub const ENDPOINT_FILE: &str = "daemon-http.json";
 pub const CONFIG_FILE: &str = "config.toml";
-pub const DEFAULT_MAX_PROCESSES: usize = 4;
+pub const DEFAULT_MAX_PROCESSES: usize = 100;
 pub const DEFAULT_MAX_PROBE_PROCESSES: usize = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -452,7 +452,7 @@ mod tests {
     fn global_runtime_config_defaults_custom_and_rejects_invalid_values() {
         let dir = tempfile::tempdir().unwrap();
         let default = GlobalConfig::load(dir.path()).unwrap();
-        assert_eq!(default.runtime.max_processes, 4);
+        assert_eq!(default.runtime.max_processes, 100);
         assert_eq!(default.runtime.max_probe_processes, 2);
 
         fs::write(
