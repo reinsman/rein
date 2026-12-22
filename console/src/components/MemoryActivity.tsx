@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import type { Agent, AppData } from '../types'
-import { localService, terminalRun, type RunUpdate } from '../services/localService'
+import { localService, terminalRun, toUpdate, type RunUpdate } from '../services/localService'
+import { sseHub } from '../services/sseHub'
 import { taskMessagePreview } from '../services/workflow'
 import { formatChatTime } from './chatTime'
 
@@ -64,24 +65,43 @@ function formatDurationShort(ms: number): string {
   return `${hr} 小时`
 }
 
+function mergeRunRecord(existing: RunUpdate | undefined, incoming: RunUpdate): RunUpdate {
+  if (!existing) return incoming
+  const newer = BigInt(incoming.version) >= BigInt(existing.version)
+  const sameAttempt = existing.run.attemptId === incoming.run.attemptId
+  if (!sameAttempt && !newer) return existing
+  const events = new Map(
+    (sameAttempt ? existing.events : []).map((event) => [event.sequence, event]),
+  )
+  for (const event of incoming.events) events.set(event.sequence, event)
+  return {
+    ...(newer ? incoming : existing),
+    events: [...events.values()].sort((a, b) =>
+      BigInt(a.sequence) < BigInt(b.sequence) ? -1 : 1,
+    ),
+  }
+}
+
 function summarizeRun(record: RunUpdate) {
   let answer = ''
   let error = ''
-  const tools: string[] = []
-  const seenTools = new Set<string>()
+  const toolMap = new Map<string, { name: string; isError: boolean }>()
   for (const event of record.events) {
     if (event.text && !event.text.reasoning && event.text.text) {
       answer = event.text.complete ? event.text.text : answer + event.text.text
     }
-    if (event.tool && !seenTools.has(event.tool.callId)) {
-      seenTools.add(event.tool.callId)
-      const label = event.tool.name || 'tool'
-      tools.push(event.tool.isError ? `${label}（失败）` : label)
+    if (event.tool) {
+      const prev = toolMap.get(event.tool.callId)
+      toolMap.set(event.tool.callId, {
+        name: event.tool.name || prev?.name || '命令',
+        isError: event.tool.isError || Boolean(prev?.isError),
+      })
     }
     if (event.error?.message && !error) {
       error = event.error.message
     }
   }
+  const tools = [...toolMap.values()].map((t) => (t.isError ? `${t.name}（失败）` : t.name))
   const cleanAnswer = answer.replace(/\s+/g, ' ').trim()
   const cleanError = error.replace(/^error:/i, '').trim()
   return { answer: cleanAnswer, error: cleanError, tools }
@@ -114,11 +134,24 @@ export function MemoryActivity({
   const rowRefs = useRef<Record<string, HTMLLIElement | null>>({})
 
   useEffect(() => {
-    const controller = new AbortController()
+    let disposed = false
+    let activeController: AbortController | undefined
+    let hasLoaded = false
+    const byId = new Map<string, RunUpdate>()
+
+    function publish() {
+      if (!disposed) {
+        setRunsState({ agentId, runs: Array.from(byId.values()) })
+      }
+    }
+
     async function load() {
+      activeController?.abort()
+      const controller = new AbortController()
+      activeController = controller
       try {
         const first = await localService.history(agentId, '', '', controller.signal)
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || disposed) return
         const extraSessions = first.sessions
           .filter((session) => session.id && session.id !== first.session_id)
           .slice(0, 12)
@@ -129,20 +162,59 @@ export function MemoryActivity({
               .catch(() => null),
           ),
         )
-        if (controller.signal.aborted) return
-        const byId = new Map<string, RunUpdate>()
-        for (const run of first.runs) byId.set(run.run.id, run)
+        if (controller.signal.aborted || disposed) return
+        for (const run of first.runs) {
+          byId.set(run.run.id, mergeRunRecord(byId.get(run.run.id), run))
+        }
         for (const page of extraPages) {
           if (!page) continue
-          for (const run of page.runs) byId.set(run.run.id, run)
+          for (const run of page.runs) {
+            byId.set(run.run.id, mergeRunRecord(byId.get(run.run.id), run))
+          }
         }
-        setRunsState({ agentId, runs: Array.from(byId.values()) })
+        hasLoaded = true
+        publish()
       } catch {
-        if (!controller.signal.aborted) setRunsState({ agentId, runs: [] })
+        if (!controller.signal.aborted && !disposed && !hasLoaded) {
+          setRunsState({ agentId, runs: [] })
+        }
       }
     }
+
     void load()
-    return () => controller.abort()
+    const unsubscribe = sseHub.subscribeAgent(agentId, {
+      onOpen: () => {
+        if (hasLoaded && !disposed) void load()
+      },
+      onUpdate: (rawRecord) => {
+        if (disposed) return
+        try {
+          const record = toUpdate(rawRecord as Parameters<typeof toUpdate>[0])
+          byId.set(record.run.id, mergeRunRecord(byId.get(record.run.id), record))
+          publish()
+        } catch {
+          // ignore malformed SSE frame
+        }
+      },
+      onSessionsDeleted: (ids) => {
+        if (disposed || ids.length === 0) return
+        const deleted = new Set(ids)
+        let changed = false
+        for (const [runId, record] of byId) {
+          if (deleted.has(record.run.sessionId)) {
+            byId.delete(runId)
+            changed = true
+          }
+        }
+        if (changed) publish()
+      },
+    })
+
+    return () => {
+      disposed = true
+      activeController?.abort()
+      unsubscribe()
+    }
   }, [agentId])
 
   const loadingRuns = runsState.agentId !== agentId
