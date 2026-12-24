@@ -44,7 +44,7 @@ rein run list --state failed --limit 5 --json
 | `agent model list [NAME]` | 否 | Agent 名称 | provider、model |
 | `memory list` | 是 | `--agent` | 仅计数 |
 | `chat list` | 是 | `--agent` | 仅计数 |
-| `chat history` | 是 | `--requirement`、`--before` | kind、agent |
+| `chat history` | 是 | `--requirement`、`--before`、`--before-id`、`--after`、`--task`、`--discussion`、`--unseen` | kind、agent |
 | `run list` | 是 | `--agent`、`--state` | state、agent、provider |
 
 需求、Spec 和 Todo 按不可变 ID 升序，记忆与 Skill 按路径升序。会话按首次运行、运行按写入顺序从新到旧。群聊从最新一页向前查询，页内按时间正序。游标记录排序位置，每次读取最新状态，翻页期间新增或改变筛选归属的对象可能需要刷新首屏才能看到。
@@ -57,7 +57,7 @@ rein run list --state failed --limit 5 --json
 
 ## 业务对象与角色权限
 
-在 Console 的「系统设置 → Agent 角色」选择主 Agent。主 Agent 默认可在私聊中管理项目和系统配置，在需求群中被 @ 时安排和跟踪任务，在 Spec 会话中负责规划。升级时优先保留原 Spec 主责人，未设置时沿用原系统负责人。每轮的权限取决于会话和任务身份，可用 `rein context --json` 查看 `allowed_actions` 和绑定的 ID。
+在 Console 的「系统设置 → Agent 角色」选择主 Agent。主 Agent 默认可在私聊中管理项目和系统配置，在需求群中接收默认对话并安排和跟踪任务，在 Spec 会话中负责规划。升级时优先保留原 Spec 主责人，未设置时沿用原系统负责人。每轮的权限取决于会话和任务身份，可用 `rein context --json` 查看 `allowed_actions` 和绑定的 ID。
 
 | 场景 | 可执行的业务操作 |
 | --- | --- |
@@ -123,7 +123,7 @@ rein todo handoff "$TASK_ID" "$FILE" --json
 
 角色池按提供的参数整体替换，同一参数可以重复指定。`--max-repair-rounds`（范围 `1..=20`，默认 `3`）限制同一 Spec 连续自动返修的最大轮数，超限后自动暂停 Spec 与返修任务并通知用户。自动领取开启后任务可能立即开始。手动 `start` 可跳过自动领取开关、Spec 暂停和计划顺序，仍受角色可用性及目录占用限制。`stop` 暂停领取并请求取消运行，`retry` 用于失败或中断的任务。执行状态以 `get` 返回值为准。
 
-`todo create` 在需求下创建独立任务，支持 `--role coding|review`、`--description` 或 `--description-stdin`。Agent 建单必须传 `--request-id`，同一条消息的同一操作重试时复用该 ID 和参数。内容冲突会报错。`update` 只编辑待开始的独立任务说明。修改 Spec 计划项时，在 Spec 中预览和应用变更。
+`todo create` 在需求下创建独立任务，支持 `--role coding|review`、`--agent NAME` 指定角色池内执行者、`--description` 或 `--description-stdin`。Agent 建单必须传 `--request-id`，同一条消息的同一操作重试时复用该 ID 和参数。内容冲突会报错。主 Agent 可以用 `todo configure ID --agent NAME` 在授权需求内改派待执行任务；执行模型等设置仍由用户管理。`update` 只编辑待开始的独立任务说明。修改 Spec 计划项时，在 Spec 中预览和应用变更。
 
 `todo status` 汇总可见范围内运行中和待开始的任务，可传 `--requirement` 限定需求。每项与 `todo explain` 返回相同的字段。
 
@@ -226,7 +226,10 @@ rein chat list --agent NAME
 rein chat get SESSION_ID --agent NAME [--before CURSOR]
 rein chat send --agent NAME [--session SESSION_ID] --text TEXT --request-id UUID
 rein chat fork RUN_ID --text TEXT --request-id UUID
-rein chat history --requirement ID [--before SEQUENCE]
+rein chat members --requirement ID
+rein chat message MESSAGE_ID --requirement ID
+rein chat history --requirement ID [--before SEQUENCE | --before-id MESSAGE_ID | --after MESSAGE_ID]
+rein chat history --unseen --limit 10 --json
 rein chat send --requirement ID --text TEXT --request-id UUID
 rein chat mention --requirement ID --agent NAME [--agent OTHER] --text TEXT --request-id UUID
 rein run list [--agent NAME]
@@ -241,6 +244,12 @@ rein doctor agent NAME
 rein doctor memory
 rein doctor todo [--requirement ID]
 ```
+
+群聊消息 ID 用于定位，排序使用 `sequence`。`--after` 从锚点之后正序读取，`--before-id` 向前翻页，均排除锚点。分页时保留查询条件并传入 `pagination.next_cursor`。默认每页 20 条，最多 100 条。Agent 自动使用当前需求，`rein context --json` 返回当前消息元数据和引用 ID。
+
+`--unseen` 仅供 Agent 使用，按 Session 保存已返回的连续位置，以当前群聊消息为上界，跳过已投递给该 Session 的消息和对应答复。此模式返回全文，读取后推进位置。需要重读时用消息 ID 或普通分页。
+
+用户的需求群聊 `chat send` 默认由主 Agent 响应；未配置主 Agent 时仅记录消息。`chat mention` 显式邀请指定 Agent 在群中发言。Console 普通群聊通过结构化 `@Agent` 点名或默认主 Agent 路由，任务详情承载工作会话。可选 System One 增强只作用于新版 Console 的自然消息，CLI 的显式 `chat send` / `chat mention` 保持原行为。
 
 方括号表示可选参数。新操作使用新 UUID，同一次重试复用 ID 和内容。私聊、分叉、直接控制运行和删除 Todo 仅限本机用户。群内协调者可以发消息、@ 其他 Agent、指导当前任务。Agent 发言保留身份，不能以用户名义派单。运行指令发给当前尝试，停止请求的最终结果用 `run get` 查看。
 

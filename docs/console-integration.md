@@ -44,6 +44,21 @@ Console 通过同源检查，Agent CLI 通过 HTTP Bearer 令牌按轮授权。�
 
 ## Spec 面板与需求群聊的 SSE
 
+群聊 `POST /api/requirements/{id}/chat` 提交 `request_id`、`parts`、`routing: "auto"` 和可选 `reply_to_message_id`。引用必须属于同一需求，重发时引用也参与幂等校验。历史中的 `reply_to` 指向被引用消息或答复对应的用户消息。任务详情用 Session Inbox 或 `POST /api/tasks/{id}/chat` 继续对话。旧客户端仍可提交显式 `target`。
+启用决策后，新版普通消息先持久化，再异步评估并执行增强路由。决策设置 `GET/PUT /api/decision/settings` 返回 `enabled` 与 `require_confirmation`（默认 `false`，即写操作直接执行无需再次确认；开启后需手动确认）。带显式目标或 ACP 配置覆盖的消息仍按指定目标发送。
+
+群聊历史新增 `routes`、`discussion` 和 `decision_enabled`，SSE revision 包含这些变化。用户可通过以下接口控制本条消息或讨论，所有写操作均核验需求及当前状态。
+
+| 接口 | 功能 |
+| --- | --- |
+| `POST /api/requirements/{id}/chat/routes/{message}` | `{"command":"confirm"}`、`confirm_start`、`fallback`、`cancel` |
+| `POST /api/requirements/{id}/chat/discussions/{discussion}` | `continue`、`continue_with_input`、`summarize`、`stop` |
+| `GET /api/requirements/{id}/chat/decision-audit` | 获取结构化判断、最终动作、收件人、降级及延迟统计 |
+| `POST /api/requirements/{id}/chat` | 显式 `target: {"type":"discussion"}`，parts 中选择 2–3 位参与成员 |
+
+普通讨论每位成员发言一次，智能讨论最多四次成员发言，另计一次总结。讨论成员和总结者均使用普通群聊角色。模型判断不改变 TaskRun 或其他角色权限。
+
+
 | 浏览器订阅 | 触发更新的变化 | 收到事件后的读取 |
 | --- | --- | --- |
 | `GET /api/specs/{id}/events` | 规划文档、`.spec-state.json`、Spec 状态或规划会话执行状态变化 | 读取文档、规划状态和 `GET /api/specs/{id}/plan` |
