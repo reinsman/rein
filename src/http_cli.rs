@@ -313,7 +313,9 @@ pub(crate) fn route(request: &Request) -> Result<Route> {
                 ChatOps::List { agent: name } | ChatOps::Get { agent: name, .. } => {
                     (GET, format!("{}/history", agent(name)?))
                 }
-                ChatOps::History { requirement, .. } => (GET, group(requirement)?),
+                ChatOps::History { requirement, .. }
+                | ChatOps::Members { requirement }
+                | ChatOps::Message { requirement, .. } => (GET, group(requirement)?),
                 ChatOps::Send { agent: Some(_), .. } => (POST, "/api/runs".into()),
                 ChatOps::Send { requirement, .. } | ChatOps::Mention { requirement, .. } => {
                     (POST, group(requirement)?)

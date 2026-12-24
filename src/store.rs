@@ -34,8 +34,32 @@ impl LocalStore {
         sqlx::raw_sql(include_str!("../migrations/0008_quota_usage.sql"))
             .execute(&pool)
             .await?;
+        sqlx::raw_sql(include_str!("../migrations/0009_group_decision.sql"))
+            .execute(&pool)
+            .await?;
         for (table, column, definition) in [
+            ("group_messages", "target", "TEXT"),
+            ("group_messages", "reply_to_message_id", "TEXT"),
+            ("group_messages", "request_config", "TEXT"),
+            ("group_discussions", "next_speaker", "TEXT"),
+            ("group_dispatches", "target_task_id", "TEXT"),
+            ("group_dispatches", "target_session_id", "TEXT"),
+            (
+                "group_dispatches",
+                "coordinator",
+                "INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "group_dispatches",
+                "task_followup",
+                "INTEGER NOT NULL DEFAULT 0",
+            ),
             ("local_sessions", "task_id", "TEXT"),
+            (
+                "local_sessions",
+                "group_read_sequence",
+                "INTEGER NOT NULL DEFAULT 0",
+            ),
             ("acp_turns", "session_id", "TEXT"),
             ("acp_turns", "protocol_version", "INTEGER"),
             ("acp_turns", "origin", "TEXT NOT NULL DEFAULT 'message'"),
@@ -51,9 +75,11 @@ impl LocalStore {
             .fetch_one(&pool)
             .await?;
             if !exists {
-                sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))
-                    .execute(&pool)
-                    .await?;
+                sqlx::query(&format!(
+                    "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                ))
+                .execute(&pool)
+                .await?;
             }
         }
         let has_group_config: bool = sqlx::query_scalar(
@@ -91,6 +117,20 @@ impl LocalStore {
         )
         .execute(&pool)
         .await?;
+        let mut tx = pool.begin().await?;
+        let has_role: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pragma_table_info('group_agent_sessions') WHERE name='role')").fetch_one(&mut *tx).await?;
+        if !has_role {
+            // Keep legacy sessions discoverable, but never resume a mixed-role session.
+            sqlx::raw_sql("ALTER TABLE group_agent_sessions RENAME TO legacy_group_sessions;
+                CREATE TABLE group_agent_sessions (
+                    requirement_id TEXT NOT NULL, agent_id TEXT NOT NULL,
+                    role TEXT NOT NULL, session_id TEXT NOT NULL UNIQUE,
+                    PRIMARY KEY(requirement_id, agent_id, role)
+                );
+                INSERT INTO group_agent_sessions SELECT requirement_id, agent_id, 'legacy', session_id FROM legacy_group_sessions;
+                DROP TABLE legacy_group_sessions;").execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
         Ok(Self { pool })
     }
 }

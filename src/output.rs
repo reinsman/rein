@@ -123,6 +123,7 @@ pub(crate) struct View {
     options: Options,
     scope: [u8; 32],
     after: Option<String>,
+    forward: bool,
 }
 
 fn default_brief(r: &Request) -> bool {
@@ -158,9 +159,15 @@ impl View {
         let list = List::of(request);
         let paged = list.is_some_and(List::paged);
         let search = list == Some(List::Search);
+        let unseen = matches!(
+            request,
+            Request::Platform {
+                operation: Operation::Chat(ChatOps::History { unseen: true, .. })
+            }
+        );
         let brief = options
             .brief
-            .unwrap_or(list.is_some() || default_brief(request));
+            .unwrap_or(!unseen && (list.is_some() || default_brief(request)));
         ensure!(
             !options.count
                 || (list.is_some()
@@ -227,6 +234,13 @@ impl View {
             options,
             scope: [0; 32],
             after: None,
+            forward: unseen
+                || matches!(
+                    request,
+                    Request::Platform {
+                        operation: Operation::Chat(ChatOps::History { after: Some(_), .. })
+                    }
+                ),
         };
         if paged {
             // Include bound IDs when the caller omits an implicit requirement.
@@ -238,6 +252,7 @@ impl View {
                     &a.requirement_id,
                     &a.spec_id,
                     &a.task_id,
+                    unseen.then_some(&a.run_id),
                 )
             });
             view.scope = Sha256::digest(serde_json::to_vec(&(
@@ -276,6 +291,14 @@ impl View {
             } else {
                 20
             })
+    }
+    pub fn after_position(&self) -> Result<i64> {
+        Ok(self
+            .after
+            .as_deref()
+            .map(str::parse)
+            .transpose()?
+            .unwrap_or_default())
     }
     pub fn before(&self) -> Result<i64> {
         Ok(self
@@ -415,7 +438,7 @@ impl View {
             for r in &mut rows {
                 r.as_object_mut().unwrap().remove("_position");
             }
-            if kind == List::Messages {
+            if kind == List::Messages && !self.forward {
                 rows.reverse();
             }
             data["pagination"] = json!({"limit":self.limit(),"returned":rows.len(),"has_more":more,"next_cursor":next});

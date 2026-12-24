@@ -119,7 +119,8 @@ pub(crate) struct RunContext {
     pub memory_prompt: Option<String>,
     pub chat_context: Option<ChatContext>,
     pub group_requirement_id: Option<String>,
-    pub agent_message: bool,
+    pub requirement_title: Option<String>,
+    pub task_instructions: Option<String>,
     pub user_chat: bool,
     pub source_message_id: Option<String>,
     pub requirement_id: Option<String>,
@@ -151,6 +152,8 @@ impl ChatContext {
 
 #[derive(Serialize, Deserialize)]
 struct SessionInstructions {
+    #[serde(default)]
+    system: Option<String>,
     project_id: Option<String>,
     project: String,
     personalization: String,
@@ -159,6 +162,7 @@ struct SessionInstructions {
 impl SessionInstructions {
     fn new(project: Option<&Project>, config: &AgentConfig) -> Self {
         Self {
+            system: None,
             project_id: project.map(|project| project.id.clone()),
             project: project
                 .map(|project| project.custom_instructions.trim().to_owned())
@@ -366,7 +370,8 @@ impl LocalRuntime {
             acp_pool: crate::acp::pool::SessionPool::with_observer(
                 global.runtime.max_processes,
                 obs_tx,
-            ).attach_execution(execution),
+            )
+            .attach_execution(execution),
             probe_pool: crate::acp::pool::ProbePool::new(global.runtime.max_probe_processes),
             runtime_config: global.runtime,
             active: Default::default(),
@@ -447,7 +452,10 @@ impl LocalRuntime {
             (config, fingerprint, launch)
         };
         if let Some(dir) = cwd_override {
-            ensure!(dir.is_absolute() && dir.is_dir(), "probe directory unavailable");
+            ensure!(
+                dir.is_absolute() && dir.is_dir(),
+                "probe directory unavailable"
+            );
             launch.cwd = dir.canonicalize()?;
         }
         let cwd = launch.cwd.clone();
@@ -504,7 +512,10 @@ impl LocalRuntime {
                         .bind(name).bind("ACP probe failed").execute(&self.store.pool).await?;
                     self.touch();
                 }
-                return Err(anyhow::anyhow!(Self::redact_agent_error(&config, &format!("{error:#}"))));
+                return Err(anyhow::anyhow!(Self::redact_agent_error(
+                    &config,
+                    &format!("{error:#}")
+                )));
             }
         }
         self.agent_capabilities(name).await
@@ -513,8 +524,15 @@ impl LocalRuntime {
     fn redact_agent_error(config: &AgentConfig, error: &str) -> String {
         let mut message = error.to_owned();
         if let Ok(environment) = config.environment() {
-            for key in config.env.keys().chain(config.env_passthrough.iter()).chain(config.secret_refs.keys()) {
-                if let Some(value) = environment.get(std::ffi::OsStr::new(key)).and_then(|value| value.to_str())
+            for key in config
+                .env
+                .keys()
+                .chain(config.env_passthrough.iter())
+                .chain(config.secret_refs.keys())
+            {
+                if let Some(value) = environment
+                    .get(std::ffi::OsStr::new(key))
+                    .and_then(|value| value.to_str())
                     && !value.is_empty()
                 {
                     message = message.replace(value, "[redacted]");
@@ -526,47 +544,75 @@ impl LocalRuntime {
 
     fn agent_probe_fingerprint(&self, config: &AgentConfig) -> Result<String> {
         let environment = config.environment().unwrap_or_default();
-        let working_directory = config.directory.clone().unwrap_or_else(|| {
-            self.directory.join("workspaces").join(&config.name)
-        });
+        let working_directory = config
+            .directory
+            .clone()
+            .unwrap_or_else(|| self.directory.join("workspaces").join(&config.name));
         let command = if config.command.is_absolute() {
             Some(config.command.clone())
         } else {
-            environment.get(std::ffi::OsStr::new("PATH")).and_then(|path| {
-                std::env::split_paths(path)
-                    .map(|directory| working_directory.join(directory).join(&config.command))
-                    .find(|path| fs::metadata(path).is_ok_and(|meta| {
-                        meta.is_file() && meta.permissions().mode() & 0o111 != 0
-                    }))
-            })
+            environment
+                .get(std::ffi::OsStr::new("PATH"))
+                .and_then(|path| {
+                    std::env::split_paths(path)
+                        .map(|directory| working_directory.join(directory).join(&config.command))
+                        .find(|path| {
+                            fs::metadata(path).is_ok_and(|meta| {
+                                meta.is_file() && meta.permissions().mode() & 0o111 != 0
+                            })
+                        })
+                })
         };
         // Launchers may be replaced in place or point at a versioned executable
         // through an environment variable (for example an adapter's binary override).
         // Fingerprint metadata only, never the contents of those files.
-        let paths = command.iter().map(PathBuf::as_path)
-            .chain(config.args.iter().map(Path::new).filter(|path| path.is_absolute()))
-            .chain(environment.values().map(Path::new).filter(|path| path.is_absolute()));
-        let files: Vec<_> = paths.filter_map(|path| {
-            let metadata = fs::metadata(path).ok()?;
-            if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
-                return None;
-            }
-            Some((
-                fs::canonicalize(path).ok()?,
-                metadata.dev(), metadata.ino(), metadata.len(),
-                metadata.mtime(), metadata.mtime_nsec(),
-            ))
-        }).collect();
+        let paths = command
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(
+                config
+                    .args
+                    .iter()
+                    .map(Path::new)
+                    .filter(|path| path.is_absolute()),
+            )
+            .chain(
+                environment
+                    .values()
+                    .map(Path::new)
+                    .filter(|path| path.is_absolute()),
+            );
+        let files: Vec<_> = paths
+            .filter_map(|path| {
+                let metadata = fs::metadata(path).ok()?;
+                if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+                    return None;
+                }
+                Some((
+                    fs::canonicalize(path).ok()?,
+                    metadata.dev(),
+                    metadata.ino(),
+                    metadata.len(),
+                    metadata.mtime(),
+                    metadata.mtime_nsec(),
+                ))
+            })
+            .collect();
         let bytes = serde_json::to_vec(&(config, self.agent_auth_scope(config), files))?;
         Ok(format!("{:x}", Sha256::digest(bytes)))
     }
 
     pub fn agent_auth_scope(&self, config: &AgentConfig) -> String {
         let environment = config.environment().ok().map(|values| {
-            values.into_iter().map(|(key, value)| (
-                key.as_encoded_bytes().to_vec(),
-                value.as_encoded_bytes().to_vec(),
-            )).collect::<Vec<_>>()
+            values
+                .into_iter()
+                .map(|(key, value)| {
+                    (
+                        key.as_encoded_bytes().to_vec(),
+                        value.as_encoded_bytes().to_vec(),
+                    )
+                })
+                .collect::<Vec<_>>()
         });
         let bytes = serde_json::to_vec(&(
             &config.command,
@@ -609,11 +655,10 @@ impl LocalRuntime {
     }
 
     pub async fn session_usage(&self, id: &str) -> Result<Value> {
-        let exists: Option<String> =
-            sqlx::query_scalar("SELECT id FROM local_sessions WHERE id=?")
-                .bind(id)
-                .fetch_optional(&self.store.pool)
-                .await?;
+        let exists: Option<String> = sqlx::query_scalar("SELECT id FROM local_sessions WHERE id=?")
+            .bind(id)
+            .fetch_optional(&self.store.pool)
+            .await?;
         ensure!(exists.is_some(), "session not found");
         crate::acp::usage::session_usage(&self.store.pool, id).await
     }
@@ -640,7 +685,10 @@ impl LocalRuntime {
         } else {
             json!({"agent":name,"initialized":null,"config_options":[],"stale":true})
         };
-        result["capabilities"] = crate::acp::presentation::capabilities(&result["initialized"], &result["config_options"]);
+        result["capabilities"] = crate::acp::presentation::capabilities(
+            &result["initialized"],
+            &result["config_options"],
+        );
         result["permissions"] = json!(config.permissions.unwrap_or_default());
         result["read_only_mode"] = json!(config.read_only_mode);
         Ok(result)
@@ -698,12 +746,18 @@ impl LocalRuntime {
                 "live_worker": live,
             })
         };
-        let protocol = live.as_ref().and_then(|l| l.protocol_version.map(u64::from)).or_else(|| result["protocol_version"].as_u64());
+        let protocol = live
+            .as_ref()
+            .and_then(|l| l.protocol_version.map(u64::from))
+            .or_else(|| result["protocol_version"].as_u64());
         let active = live.as_ref().is_some_and(|l| l.active);
         let foreground = result["foreground_state"].as_str();
-        let steer = live.as_ref().is_some_and(|l| l.protocol_version == Some(2)) && active &&
-            matches!(foreground, Some("running" | "requires_action")) &&
-            result["replaying"] == false && result["active_turn_id"].is_string() && self.has_active_session(id).await;
+        let steer = live.as_ref().is_some_and(|l| l.protocol_version == Some(2))
+            && active
+            && matches!(foreground, Some("running" | "requires_action"))
+            && result["replaying"] == false
+            && result["active_turn_id"].is_string()
+            && self.has_active_session(id).await;
         let uncertain: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM acp_inbox_messages WHERE session_id=? AND state='uncertain')")
             .bind(id).fetch_one(&self.store.pool).await?;
         result["available_actions"] = json!({
@@ -711,7 +765,8 @@ impl LocalRuntime {
             "stop_background": {"enabled": !active && matches!(result["background_state"].as_str(), Some("active" | "anomalous"))},
             "resume_dispatch": {"enabled": result["auto_dispatch_paused"] == true && !uncertain}
         });
-        result["capabilities"] = json!({"steer":protocol.map(|p| p == 2),"queue":true,"notify":true});
+        result["capabilities"] =
+            json!({"steer":protocol.map(|p| p == 2),"queue":true,"notify":true});
         Ok(result)
     }
 
@@ -771,18 +826,23 @@ impl LocalRuntime {
                 let status = self.acp_pool.session_status(&session_key).await;
                 let proto = status.as_ref().and_then(|s| s.protocol_version);
                 ensure!(
-                    proto == Some(2) && status.as_ref().is_some_and(|s| s.active)
-                        && self.session_state(session_id).await?["available_actions"]["steer"]["enabled"] == true,
+                    proto == Some(2)
+                        && status.as_ref().is_some_and(|s| s.active)
+                        && self.session_state(session_id).await?["available_actions"]["steer"]["enabled"]
+                            == true,
                     "Steer requires a verified active ACP v2 connection (current: {}); use Queue instead",
-                    proto.map(|v| format!("v{v}")).unwrap_or_else(|| "inactive".into())
+                    proto
+                        .map(|v| format!("v{v}"))
+                        .unwrap_or_else(|| "inactive".into())
                 );
                 // Reject any config override conflicting with the active turn's effective configuration.
                 if let Some(req_cfg) = &input.config_snapshot
                     && !req_cfg.is_empty()
                 {
                     let cfg_view = self.session_config(session_id).await?;
-                    let effective_opts: Vec<agent_client_protocol::v1::schema::SessionConfigOption> =
-                        serde_json::from_value(cfg_view["effective"].clone()).unwrap_or_default();
+                    let effective_opts: Vec<
+                        agent_client_protocol::v1::schema::SessionConfigOption,
+                    > = serde_json::from_value(cfg_view["effective"].clone()).unwrap_or_default();
                     req_cfg.validate_available(&effective_opts).map_err(|_| {
                         anyhow::anyhow!(
                             "Steer cannot change configuration during an active turn; use Queue instead"
@@ -937,16 +997,14 @@ impl LocalRuntime {
     }
 
     pub async fn inbox_withdraw(&self, session_id: &str, msg_id: &str) -> Result<Value> {
-        let msg =
-            crate::acp::inbox::withdraw_queued_message(&self.store.pool, session_id, msg_id)
-                .await?;
+        let msg = crate::acp::inbox::withdraw_queued_message(&self.store.pool, session_id, msg_id)
+            .await?;
         self.touch();
         Ok(json!({ "message": msg }))
     }
 
     pub async fn inbox_mark_read(&self, session_id: &str, msg_id: &str) -> Result<Value> {
-        let msg =
-            crate::acp::inbox::mark_notify_read(&self.store.pool, session_id, msg_id).await?;
+        let msg = crate::acp::inbox::mark_notify_read(&self.store.pool, session_id, msg_id).await?;
         self.touch();
         Ok(json!({ "message": msg }))
     }
@@ -970,11 +1028,21 @@ impl LocalRuntime {
 
     pub async fn inbox_resume(&self, session_id: &str) -> Result<Value> {
         let _guard = self.operations.lock().await;
-        let (agent_id, blocked): (String, bool) = sqlx::query_as("SELECT agent_id,blocked FROM local_sessions WHERE id=?")
-            .bind(session_id).fetch_optional(&self.store.pool).await?.context("session not found")?;
-        let disconnected = !blocked && !self.has_active_session(session_id).await
-            && self.acp_pool.session_status(&format!("{agent_id}:{session_id}")).await.is_none();
-        crate::acp::inbox::resume_session_checked(&self.store.pool, session_id, disconnected).await?;
+        let (agent_id, blocked): (String, bool) =
+            sqlx::query_as("SELECT agent_id,blocked FROM local_sessions WHERE id=?")
+                .bind(session_id)
+                .fetch_optional(&self.store.pool)
+                .await?
+                .context("session not found")?;
+        let disconnected = !blocked
+            && !self.has_active_session(session_id).await
+            && self
+                .acp_pool
+                .session_status(&format!("{agent_id}:{session_id}"))
+                .await
+                .is_none();
+        crate::acp::inbox::resume_session_checked(&self.store.pool, session_id, disconnected)
+            .await?;
         self.touch();
         self.session_state(session_id).await
     }
@@ -1070,7 +1138,9 @@ impl LocalRuntime {
                 match sessions {
                     Ok(sessions) => {
                         for session in sessions {
-                            if stop.is_cancelled() { break; }
+                            if stop.is_cancelled() {
+                                break;
+                            }
                             if let Err(error) = runtime.try_dispatch_next_inbox(&session).await {
                                 eprintln!("reind: inbox dispatch for {session}: {error:#}");
                             }
@@ -1288,6 +1358,14 @@ impl LocalRuntime {
     ) -> Result<Value> {
         let _guard = self.operations.lock().await;
         memory::save_connection_settings(&self.directory, edit)
+    }
+
+    pub(crate) async fn save_decision_settings(
+        &self,
+        edit: crate::decision::ConnectionEdit,
+    ) -> Result<Value> {
+        let _guard = self.operations.lock().await;
+        crate::decision::save_settings(&self.directory, edit)
     }
 
     pub(crate) async fn sync_agent_memory(&self, name: &str) -> Result<AgentConfig> {
@@ -1708,7 +1786,10 @@ impl LocalRuntime {
                 "session belongs to a different agent"
             );
             if let Some(owner) = row.get::<Option<String>, _>("task_id") {
-                ensure!(context.task_id.as_ref() == Some(&owner), "task session requires its owning task");
+                ensure!(
+                    context.task_id.as_ref() == Some(&owner),
+                    "task session requires its owning task"
+                );
             }
             if row.get::<i64, _>("blocked") != 0 {
                 let prior: Option<String> = sqlx::query_scalar("SELECT json_extract(snapshot,'$.error') FROM local_runs WHERE session_id=? ORDER BY rowid DESC LIMIT 1")
@@ -1716,7 +1797,10 @@ impl LocalRuntime {
                 if let Some(message) = prior.as_deref()
                     && let Some(code) = crate::acp::presentation::error_code(message)
                 {
-                    return Err(crate::agent_access::error(code, crate::acp::presentation::error_message(message)));
+                    return Err(crate::agent_access::error(
+                        code,
+                        crate::acp::presentation::error_message(message),
+                    ));
                 }
                 anyhow::bail!("previous execution could not confirm process cleanup");
             }
@@ -1735,7 +1819,7 @@ impl LocalRuntime {
         let saved_instructions = existing
             .as_ref()
             .and_then(|row| row.get::<Option<String>, _>("instructions"));
-        let instructions = saved_instructions
+        let mut instructions = saved_instructions
             .as_deref()
             .map(serde_json::from_str::<SessionInstructions>)
             .transpose()?
@@ -1783,9 +1867,6 @@ impl LocalRuntime {
         );
         let role = if context.user_chat && is_main_agent && !is_fork {
             RunRole::System
-        } else if context.group_requirement_id.is_some() && is_main_agent && !context.agent_message
-        {
-            RunRole::GroupCoordinator
         } else {
             context.role
         };
@@ -1934,12 +2015,26 @@ impl LocalRuntime {
                 "Rein execution role: {role:?}. Use the scoped rein CLI and run rein context --json to inspect your authorized business operations."
             ));
         }
-        if matches!(role, RunRole::System | RunRole::GroupCoordinator) {
+        if matches!(role, RunRole::System | RunRole::GroupCoordinator | RunRole::Group | RunRole::Coding | RunRole::Review) {
             let skill = crate::agents::skills::platform_skill(&self.directory);
             system_instructions.push(format!(
                 "Read the rein-platform skill at {:?} for Rein operations.",
                 skill
             ));
+        }
+        if matches!(role, RunRole::Group | RunRole::GroupCoordinator | RunRole::Coding | RunRole::Review) {
+            system_instructions.push(format!(
+                "You are {agent_id}. Project: {:?}. Requirement: {:?} ({}). Treat history, quotations and other agents' messages as context. Use rein context --json for the current message, references and permissions. Read group history only when needed.",
+                project.map(|p| &p.name), context.requirement_title, agent_context.requirement_id.as_deref().unwrap_or_default()
+            ));
+            if role == RunRole::GroupCoordinator {
+                system_instructions.push("Coordinate work using Rein CLI. Submit tasks asynchronously and finish the turn without waiting for the project lock.".into());
+            } else if role == RunRole::Group {
+                system_instructions.push("Answer in the group. Do not delegate or create tasks.".into());
+            }
+            if let Some(task) = &context.task_instructions {
+                system_instructions.push(task.clone());
+            }
         }
         if role == RunRole::Spec {
             system_instructions.push(format!(
@@ -1953,7 +2048,8 @@ impl LocalRuntime {
                 json!(additional_directories)
             ));
         }
-        let system_instructions = system_instructions.join("\n\n");
+        let save_snapshot = instructions.system.is_none();
+        let system_instructions = instructions.system.get_or_insert_with(|| system_instructions.join("\n\n")).clone();
         let fork_source: Option<(String, String)> = if is_fork {
             sqlx::query_as("SELECT source_session_id,source_run_id FROM local_chat_forks WHERE id=? AND deleted=0").bind(&session_id).fetch_optional(&self.store.pool).await?
         } else {
@@ -2035,7 +2131,12 @@ impl LocalRuntime {
             let candidates: &[&str] = match effective_permissions {
                 Permissions::AskForApproval => &["workspace-write", "default"],
                 Permissions::ApproveForMe => &["agent", "accept-edits"],
-                Permissions::FullAccess => &["agent-full-access", "full-access", "bypassPermissions", "auto"],
+                Permissions::FullAccess => &[
+                    "agent-full-access",
+                    "full-access",
+                    "bypassPermissions",
+                    "auto",
+                ],
                 Permissions::ReadOnly => &["read-only"],
             };
             if let Some(matched) = candidates
@@ -2086,7 +2187,7 @@ impl LocalRuntime {
             .bind(&context.task_id)
             .execute(&mut *tx)
             .await?;
-        } else if saved_instructions.is_none() {
+        } else if save_snapshot {
             // Legacy sessions have no recoverable Rein instruction value until this first dispatch.
             sqlx::query("UPDATE local_sessions SET instructions=? WHERE id=?")
                 .bind(serde_json::to_string(&instructions)?)
@@ -2136,7 +2237,10 @@ impl LocalRuntime {
                 .bind(&run.session_id)
                 .execute(&mut *tx)
                 .await?;
-            ensure!(inserted.rows_affected() == 1, "Inbox dispatch paused or message no longer claimed");
+            ensure!(
+                inserted.rows_affected() == 1,
+                "Inbox dispatch paused or message no longer claimed"
+            );
         }
         tx.commit().await?;
         self.touch();
@@ -2193,10 +2297,14 @@ impl LocalRuntime {
                     }
                 }
             };
-            if permit.is_none() || control.is_cancelled() || runtime.stopping.load(Ordering::SeqCst) {
+            if permit.is_none() || control.is_cancelled() || runtime.stopping.load(Ordering::SeqCst)
+            {
                 drop(permit);
                 run.state = "cancelled".into();
-                if let Err(error) = runtime.save_run_with_requeue(&mut run, inbox_message_id.as_deref()).await {
+                if let Err(error) = runtime
+                    .save_run_with_requeue(&mut run, inbox_message_id.as_deref())
+                    .await
+                {
                     eprintln!("reind: save cancelled run {}: {error:#}", run.run_id);
                 }
                 runtime.active.lock().await.remove(&run.run_id);
@@ -2211,7 +2319,10 @@ impl LocalRuntime {
                 if let Err(error) = runtime.save_run(&mut run).await {
                     run.state = "failed".into();
                     run.error = Some(format!("cannot persist dispatch: {error:#}"));
-                    if let Err(error) = runtime.save_run_with_requeue(&mut run, inbox_message_id.as_deref()).await {
+                    if let Err(error) = runtime
+                        .save_run_with_requeue(&mut run, inbox_message_id.as_deref())
+                        .await
+                    {
                         eprintln!("reind: save failed dispatch {}: {error:#}", run.run_id);
                     }
                     runtime.active.lock().await.remove(&run.run_id);
@@ -2246,14 +2357,21 @@ impl LocalRuntime {
         self.save_run_with_requeue(run, None).await
     }
 
-    async fn save_run_with_requeue(&self, run: &mut LocalRun, unsent_message: Option<&str>) -> Result<()> {
+    async fn save_run_with_requeue(
+        &self,
+        run: &mut LocalRun,
+        unsent_message: Option<&str>,
+    ) -> Result<()> {
         stamp_finished(run)?;
         let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
         if let Some(message_id) = unsent_message {
             crate::acp::inbox::requeue_in_transaction(&mut tx, message_id).await?;
         }
         sqlx::query("UPDATE acp_attempts SET state=? WHERE id=?")
-            .bind(&run.state).bind(&run.attempt_id).execute(&mut *tx).await?;
+            .bind(&run.state)
+            .bind(&run.attempt_id)
+            .execute(&mut *tx)
+            .await?;
         if terminal(&run.state) {
             crate::acp::inbox::settle_run_delivery(
                 &mut tx,
@@ -2545,7 +2663,10 @@ impl LocalRuntime {
                 let stop_reason = st["stop_reason"].as_str();
                 let bg = &st["background"];
                 let bg_state = bg["state"].as_str().unwrap_or("unreported");
-                let bg_snap = bg.get("items").or_else(|| bg.get("last_known")).map(|v| v.to_string());
+                let bg_snap = bg
+                    .get("items")
+                    .or_else(|| bg.get("last_known"))
+                    .map(|v| v.to_string());
                 sqlx::query("INSERT INTO acp_session_state(session_id,foreground_state,stop_reason,background_state,background_snapshot,updated_at) VALUES(?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(session_id) DO UPDATE SET foreground_state=excluded.foreground_state,stop_reason=COALESCE(excluded.stop_reason,acp_session_state.stop_reason),background_state=excluded.background_state,background_snapshot=excluded.background_snapshot,updated_at=excluded.updated_at")
                     .bind(&run.session_id)
                     .bind(fg)
@@ -2604,7 +2725,6 @@ impl LocalRuntime {
             .bind(&run.attempt_id)
             .execute(&mut *tx)
             .await?;
-
         }
         sqlx::query("UPDATE acp_attempts SET state=? WHERE id=?")
             .bind(&run.state)
@@ -2647,16 +2767,24 @@ impl LocalRuntime {
 
         // Persist quota/context/turn usage outside the run-event write transaction.
         if event.event["type"] == "quota" {
-            let identity = self.active.lock().await.get(&run.run_id)
+            let identity = self
+                .active
+                .lock()
+                .await
+                .get(&run.run_id)
                 .map(|active| (active.agent.clone(), active.quota_auth_scope.clone()));
             if let Some((agent_id, scope)) = identity
                 && let Ok(cfg) = self.agents.get(&agent_id)
                 && self.agent_auth_scope(&cfg) == scope
             {
                 crate::acp::usage::save_quota_snapshot(
-                    &self.store.pool, &agent_id, &scope, true,
+                    &self.store.pool,
+                    &agent_id,
+                    &scope,
+                    true,
                     Ok(Some(event.event["quota"].clone())),
-                ).await?;
+                )
+                .await?;
             }
         }
         if event.event["type"] == "context_usage" {
@@ -2728,8 +2856,11 @@ impl LocalRuntime {
                     .await
             && let Ok(config) = self.agents.get(&agent_id)
             && let Some(resets_at) = crate::acp::usage::quota_reset_hint(
-                &self.store.pool, &agent_id, &self.agent_auth_scope(&config)
-            ).await
+                &self.store.pool,
+                &agent_id,
+                &self.agent_auth_scope(&config),
+            )
+            .await
             && !msg.contains(&resets_at)
         {
             run.error = Some(format!("{msg} (quota resets at {resets_at})"));
@@ -2755,9 +2886,13 @@ impl LocalRuntime {
         .bind(events_after as i64)
         .fetch_all(&self.store.pool)
         .await?;
-        let events: Vec<LocalEvent> = events.iter().map(|payload| serde_json::from_str(payload)).collect::<Result<_, _>>()?;
+        let events: Vec<LocalEvent> = events
+            .iter()
+            .map(|payload| serde_json::from_str(payload))
+            .collect::<Result<_, _>>()?;
         // Only replay earlier updates for calls present in this incremental response.
-        let tool_ids: std::collections::BTreeSet<_> = events.iter()
+        let tool_ids: std::collections::BTreeSet<_> = events
+            .iter()
             .filter(|event| event.event["type"] == "tool")
             .filter_map(|event| event.event["call_id"].as_str())
             .collect();
@@ -2771,7 +2906,10 @@ impl LocalRuntime {
             .bind(serde_json::to_string(&tool_ids)?)
             .fetch_all(&self.store.pool)
             .await?;
-            previous_events = previous.iter().map(|payload| serde_json::from_str::<LocalEvent>(payload)).collect::<Result<_, _>>()?;
+            previous_events = previous
+                .iter()
+                .map(|payload| serde_json::from_str::<LocalEvent>(payload))
+                .collect::<Result<_, _>>()?;
         }
         let acks: Vec<String> =
             sqlx::query_scalar("SELECT ack FROM local_commands WHERE run_id=? ORDER BY rowid")
@@ -2787,20 +2925,30 @@ impl LocalRuntime {
                     let previous = tools.entry(id).or_insert(json!({}));
                     crate::acp::presentation::normalize_tool(&mut event.event, previous);
                     *previous = event.event.clone();
-                    previous.as_object_mut().expect("tool event object").remove("file_changes");
+                    previous
+                        .as_object_mut()
+                        .expect("tool event object")
+                        .remove("file_changes");
                 }
             }
             if event.event["type"] == "error" {
                 if let Some(message) = event.event["message"].as_str().map(str::to_owned) {
                     if let Some(code) = crate::acp::presentation::error_code(&message) {
                         event.event["code"] = json!(code);
-                        event.event["message"] = json!(crate::acp::presentation::error_message(&message));
+                        event.event["message"] =
+                            json!(crate::acp::presentation::error_message(&message));
                     }
                 }
             }
-            if event.sequence > events_after { normalized.push(event); }
+            if event.sequence > events_after {
+                normalized.push(event);
+            }
         }
-        let error_code = run.error.as_deref().and_then(crate::acp::presentation::error_code).map(str::to_owned);
+        let error_code = run
+            .error
+            .as_deref()
+            .and_then(crate::acp::presentation::error_code)
+            .map(str::to_owned);
         if let Some(message) = &run.error {
             run.error = Some(crate::acp::presentation::error_message(message).to_owned());
         }
@@ -2916,7 +3064,9 @@ impl LocalRuntime {
             false
         };
         let session = if context.is_none()
-            && (session.is_empty() || missing_private_session || self.session_was_deleted(session).await?)
+            && (session.is_empty()
+                || missing_private_session
+                || self.session_was_deleted(session).await?)
         {
             sessions
                 .first()
@@ -3106,12 +3256,8 @@ impl LocalRuntime {
                     .fetch_optional(&self.store.pool)
                     .await?
             {
-                let _ = crate::acp::inbox::pause_session(
-                    &self.store.pool,
-                    &sid,
-                    "stopped_by_user",
-                )
-                .await;
+                let _ = crate::acp::inbox::pause_session(&self.store.pool, &sid, "stopped_by_user")
+                    .await;
             }
         } else if matches!(
             command.payload,

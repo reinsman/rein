@@ -2,6 +2,7 @@
 
 use crate::{
     agents::{AgentConfig, memory},
+    decision,
     local::{LocalRuntime, Project},
 };
 use anyhow::{Context, Result, ensure};
@@ -41,8 +42,9 @@ struct SseSubscription {
 
 #[derive(Default, Clone)]
 struct SseHub {
-    clients:
-        std::sync::Arc<std::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<SseSubscription>>>>,
+    clients: std::sync::Arc<
+        std::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<SseSubscription>>>,
+    >,
 }
 
 impl SseHub {
@@ -193,11 +195,22 @@ pub fn router(
             "/api/openviking/health",
             get(openviking_health).post(test_openviking_connection),
         )
+        .route(
+            "/api/decision/settings",
+            get(decision_settings).put(save_decision_settings),
+        )
+        .route("/api/decision/test", post(test_decision_connection))
         .route("/api/agents/{name}/events", get(events))
         .route("/api/agents/{name}/quota", get(agent_quota))
-        .route("/api/agents/{name}/quota/refresh", post(refresh_agent_quota))
+        .route(
+            "/api/agents/{name}/quota/refresh",
+            post(refresh_agent_quota),
+        )
         .route("/api/events", get(state_events))
-        .route("/api/events/subscriptions", post(update_event_subscriptions))
+        .route(
+            "/api/events/subscriptions",
+            post(update_event_subscriptions),
+        )
         .route("/api/runs", post(create_run))
         .route("/api/runs/{id}", get(run))
         .route("/api/runs/{id}/fork", post(create_chat_fork))
@@ -299,6 +312,18 @@ pub fn router(
             get(group_history).post(post_group_chat),
         )
         .route("/api/requirements/{id}/chat/events", get(group_events))
+        .route(
+            "/api/requirements/{id}/chat/decision-audit",
+            get(group_decision_audit),
+        )
+        .route(
+            "/api/requirements/{id}/chat/routes/{message}",
+            post(control_group_route),
+        )
+        .route(
+            "/api/requirements/{id}/chat/discussions/{discussion}",
+            post(control_group_discussion),
+        )
         .route("/api/tasks/{id}", get(get_task).delete(delete_task))
         .route("/api/tasks/{id}/action", post(task_action))
         .route("/api/tasks/{id}/config", put(task_config))
@@ -690,6 +715,37 @@ async fn post_group_chat(
     Ok(Json(s.workflow.post_group_chat(&id, body).await?))
 }
 
+async fn group_decision_audit(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(s.workflow.group_decision_audit(&id).await?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupControl {
+    command: String,
+}
+async fn control_group_route(
+    State(s): State<WebState>,
+    Path((id, message)): Path<(String, String)>,
+    Json(body): Json<GroupControl>,
+) -> ApiResult {
+    Ok(Json(
+        s.workflow
+            .control_group_route(&id, &message, &body.command)
+            .await?,
+    ))
+}
+async fn control_group_discussion(
+    State(s): State<WebState>,
+    Path((id, discussion)): Path<(String, String)>,
+    Json(body): Json<GroupControl>,
+) -> ApiResult {
+    Ok(Json(
+        s.workflow
+            .control_group_discussion(&id, &discussion, &body.command)
+            .await?,
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TaskChat {
@@ -854,10 +910,11 @@ struct CreateTask {
     #[serde(default)]
     description: String,
     role: crate::workflow::Role,
+    agent: Option<String>,
 }
 async fn create_task(State(s): State<WebState>, Json(body): Json<CreateTask>) -> ApiResult {
     Ok(Json(
-        json!({"task":s.workflow.create_task(body.requirement_id,body.title,body.description,body.role).await?}),
+        json!({"task":s.workflow.create_task_with_receipt(body.requirement_id,body.title,body.description,body.role,None,body.agent).await?}),
     ))
 }
 #[derive(Deserialize)]
@@ -1458,6 +1515,27 @@ async fn test_openviking_connection(
     };
     Ok((status, Json(result)))
 }
+async fn decision_settings(State(s): State<WebState>) -> ApiResult {
+    Ok(Json(decision::settings(&s.local.directory)?))
+}
+async fn save_decision_settings(
+    State(s): State<WebState>,
+    Json(edit): Json<decision::ConnectionEdit>,
+) -> ApiResult {
+    Ok(Json(s.local.save_decision_settings(edit).await?))
+}
+async fn test_decision_connection(
+    State(s): State<WebState>,
+    Json(edit): Json<decision::ConnectionEdit>,
+) -> Result<(StatusCode, Json<decision::ConnectionTest>), ApiError> {
+    let result = decision::test_connection(&s.local.directory, Some(edit)).await?;
+    let status = if result.error.is_some() {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(result)))
+}
 async fn sync_agent_memory(State(s): State<WebState>, Path(name): Path<String>) -> ApiResult {
     let config = s.local.sync_agent_memory(&name).await?;
     Ok(Json(json!({"memory":config.memory})))
@@ -2046,23 +2124,7 @@ async fn group_events(
         Duration::from_secs(3),
         move || {
             let (s, id) = (s.clone(), id.clone());
-            async move {
-                let latest: i64 = sqlx::query_scalar(
-                    "SELECT COALESCE(MAX(sequence),0) FROM group_messages WHERE requirement_id=?",
-                )
-                .bind(&id)
-                .fetch_one(&s.local.store.pool)
-                .await?;
-                type ActiveDispatch = (String, Option<String>, Option<String>, Option<i64>);
-                let active: Vec<ActiveDispatch> = sqlx::query_as(
-                "SELECT d.request_id,r.id,json_extract(r.snapshot,'$.state'),json_extract(r.snapshot,'$.last_sequence')
-                 FROM group_dispatches d JOIN group_messages m ON m.id=d.message_id
-                 LEFT JOIN local_runs r ON r.request_id=d.request_id WHERE m.requirement_id=? AND d.done=0
-                 ORDER BY m.sequence,d.rowid LIMIT 50"
-            ).bind(&id).fetch_all(&s.local.store.pool).await?;
-                let (project, requirement) = s.workflow.requirement(&id)?;
-                Ok(json!({"revision":revision((latest,active,project.name,requirement.title))}))
-            }
+            async move { group_revision_value(&s, &id).await }
         },
     ))
 }
@@ -2111,14 +2173,17 @@ async fn group_revision_value(s: &WebState, id: &str) -> Result<Value> {
     let active: Vec<ActiveDispatch> = sqlx::query_as(
         "SELECT d.request_id,r.id,json_extract(r.snapshot,'$.state'),json_extract(r.snapshot,'$.last_sequence')
          FROM group_dispatches d JOIN group_messages m ON m.id=d.message_id
-         LEFT JOIN local_runs r ON r.request_id=d.request_id WHERE m.requirement_id=? AND d.done=0
+         LEFT JOIN local_runs r ON r.id=COALESCE((SELECT id FROM local_runs WHERE request_id=d.request_id),(SELECT delivery.run_id FROM acp_inbox_messages inbox JOIN acp_message_deliveries delivery ON delivery.message_id=inbox.id WHERE inbox.session_id=d.target_session_id AND inbox.idempotency_key=d.request_id AND delivery.state IN ('sending','acked') ORDER BY delivery.rowid DESC LIMIT 1)) WHERE m.requirement_id=? AND d.done=0
          ORDER BY m.sequence,d.rowid LIMIT 50",
     )
     .bind(id)
     .fetch_all(&s.local.store.pool)
     .await?;
     let (project, requirement) = s.workflow.requirement(id)?;
-    Ok(json!({"revision": revision((latest, active, project.name, requirement.title))}))
+    let targets = s.workflow.group_task_targets(id).await?;
+    Ok(
+        json!({"revision": revision((latest, active, project.name, requirement.title, s.local.main_agent(), targets, s.workflow.group_route_status(id).await?, s.workflow.group_discussion_status(id).await?, crate::decision::enabled(&s.local.directory), crate::decision::require_confirmation(&s.local.directory)))}),
+    )
 }
 
 async fn update_event_subscriptions(
@@ -2342,7 +2407,8 @@ async fn state_events(
                             ),
                             Err(error) => (
                                 "session_inbox_error",
-                                json!({ "session_id": sid, "error": error.to_string() }).to_string(),
+                                json!({ "session_id": sid, "error": error.to_string() })
+                                    .to_string(),
                             ),
                         };
                         let key = format!("{event_name}:{payload}");
@@ -2391,11 +2457,13 @@ async fn state_events(
                         let (event_name, payload) = match spec_revision_value(&s, spec_id).await {
                             Ok(value) => (
                                 "spec_revision",
-                                json!({ "spec_id": spec_id, "revision": value["revision"] }).to_string(),
+                                json!({ "spec_id": spec_id, "revision": value["revision"] })
+                                    .to_string(),
                             ),
                             Err(error) => (
                                 "spec_error",
-                                json!({ "spec_id": spec_id, "error": error.to_string() }).to_string(),
+                                json!({ "spec_id": spec_id, "error": error.to_string() })
+                                    .to_string(),
                             ),
                         };
                         let key = format!("{event_name}:{payload}");
@@ -2412,11 +2480,13 @@ async fn state_events(
                         let (event_name, payload) = match group_revision_value(&s, req_id).await {
                             Ok(value) => (
                                 "group_revision",
-                                json!({ "requirement_id": req_id, "revision": value["revision"] }).to_string(),
+                                json!({ "requirement_id": req_id, "revision": value["revision"] })
+                                    .to_string(),
                             ),
                             Err(error) => (
                                 "group_error",
-                                json!({ "requirement_id": req_id, "error": error.to_string() }).to_string(),
+                                json!({ "requirement_id": req_id, "error": error.to_string() })
+                                    .to_string(),
                             ),
                         };
                         let key = format!("{event_name}:{payload}");

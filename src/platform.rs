@@ -185,12 +185,33 @@ pub enum ChatOps {
         #[arg(long, default_value = "")]
         before: String,
     },
+    /// List members of the current requirement group
+    Members {
+        #[arg(long)]
+        requirement: Option<String>,
+    },
+    /// Read one group message by ID
+    Message {
+        id: String,
+        #[arg(long)]
+        requirement: Option<String>,
+    },
     /// Read a requirement's group timeline
     History {
         #[arg(long)]
         requirement: Option<String>,
         #[arg(long)]
         before: Option<i64>,
+        #[arg(long, conflicts_with_all=["before","before_id"])]
+        after: Option<String>,
+        #[arg(long, conflicts_with = "before")]
+        before_id: Option<String>,
+        #[arg(long)]
+        discussion: Option<String>,
+        #[arg(long, conflicts_with_all=["before","before_id","after","discussion","task"])]
+        unseen: bool,
+        #[arg(long)]
+        task: Option<String>,
     },
     /// Post to a requirement or send a private message
     Send {
@@ -598,7 +619,9 @@ impl Operation {
             Checkpoint(CheckpointOps::Save(_)) => "checkpoint.save",
             Checkpoint(CheckpointOps::Get { .. } | CheckpointOps::List { .. }) => "checkpoint.read",
             Agent(AgentOps::Probe { .. }) => "agent.probe",
-            Agent(AgentOps::Capabilities { .. } | AgentOps::Models { .. } | AgentOps::Quota { .. }) => "agent.capabilities",
+            Agent(
+                AgentOps::Capabilities { .. } | AgentOps::Models { .. } | AgentOps::Quota { .. },
+            ) => "agent.capabilities",
             Agent(AgentOps::Permission(_)) => "agent.permission.get",
             Doctor(Some(Diagnostic::Permissions)) => "doctor.permissions",
             Doctor(Some(Diagnostic::Blockers { .. })) => "doctor.blockers",
@@ -640,7 +663,8 @@ impl Operation {
             Todo(TodoOps::Review(_)) => "todo.review.submit",
             Todo(TodoOps::Artifacts { .. } | TodoOps::Usage { .. }) => "todo.artifacts",
             Todo(TodoOps::Instruct { .. }) => "todo.instruct",
-            Chat(ChatOps::History { .. }) => "chat.history",
+            Chat(ChatOps::History { .. } | ChatOps::Message { .. }) => "chat.history",
+            Chat(ChatOps::Members { .. }) => "chat.members",
             Chat(ChatOps::Send {
                 agent: None,
                 session: None,
@@ -741,7 +765,10 @@ pub(crate) async fn execute(
         Session(SessionOps::Stop { id }) => {
             ensure!(
                 ctx.is_none(),
-                crate::agent_access::error("ACCESS_DENIED", "only user may explicitly stop sessions")
+                crate::agent_access::error(
+                    "ACCESS_DENIED",
+                    "only user may explicitly stop sessions"
+                )
             );
             local.stop_session(&id).await
         }
@@ -1380,28 +1407,150 @@ async fn chat_operation(
             agent,
             before,
         } => return local.history(&agent, &session, &before).await,
+        ChatOps::Members { requirement } => {
+            let id = requirement_id(ctx, requirement.as_deref())?;
+            workflow.requirement(id)?;
+            let settings = workflow.snapshot().await.settings;
+            let members = local
+                .agents
+                .list()?
+                .into_iter()
+                .map(|agent| {
+                    let mut roles = Vec::new();
+                    if settings.main_agent.as_ref() == Some(&agent.name) {
+                        roles.push("coordinator");
+                    }
+                    if settings.coding_agents.contains(&agent.name) {
+                        roles.push("coding");
+                    }
+                    if settings.review_agents.contains(&agent.name) {
+                        roles.push("review");
+                    }
+                    json!({"id":agent.name,"roles":roles,"enabled":agent.enabled})
+                })
+                .collect::<Vec<_>>();
+            return Ok(
+                json!({"requirement_id":id,"self":ctx.map(|a|&a.agent_id),"members":members}),
+            );
+        }
+        ChatOps::Message { id, requirement } => {
+            let scope = requirement_id(ctx, requirement.as_deref())?;
+            workflow.requirement(scope)?;
+            let text: String = sqlx::query_scalar("SELECT json_object('id',id,'sequence',sequence,'kind',kind,'agent_id',agent_id,'content',content,'reply_to',COALESCE(reply_to_message_id,(SELECT message_id FROM group_dispatches WHERE request_id=group_messages.id))) FROM group_messages WHERE requirement_id=? AND id=?").bind(scope).bind(id).fetch_optional(&local.store.pool).await?.context("message not found")?;
+            return Ok(json!({"message":serde_json::from_str::<Value>(&text)?}));
+        }
         ChatOps::History {
             requirement,
             before,
+            after,
+            before_id,
+            discussion,
+            unseen,
+            task,
         } => {
             let id = requirement_id(ctx, requirement.as_deref())?;
             workflow.requirement(id)?;
-            let before = view.before()?.min(before.unwrap_or(i64::MAX));
+            let forward = after.is_some() || unseen;
+            let mut upper = i64::MAX;
+            if !unseen
+                && discussion.is_none()
+                && let Some(source) = ctx.and_then(|agent| agent.source_message_id.as_ref())
+            {
+                upper = sqlx::query_scalar::<_, i64>(
+                    "SELECT sequence FROM group_messages WHERE requirement_id=? AND id=?",
+                )
+                .bind(id)
+                .bind(source)
+                .fetch_optional(&local.store.pool)
+                .await?
+                .unwrap_or(i64::MAX);
+            }
+            let mut session = None;
+            let mut progress = 0;
+            if unseen {
+                ensure!(
+                    !view.counting() && !view.brief,
+                    "--unseen requires full messages"
+                );
+                let agent = ctx.context("--unseen requires an Agent session")?;
+                let (sid, read, bound): (String,i64,i64) = sqlx::query_as(
+                    "SELECT s.id,s.group_read_sequence,COALESCE((SELECT sequence FROM group_messages WHERE requirement_id=? AND id=?), (SELECT COALESCE(MAX(sequence),0)+1 FROM group_messages WHERE requirement_id=?))
+                     FROM local_runs r JOIN local_sessions s ON s.id=r.session_id WHERE r.id=?")
+                    .bind(id).bind(&agent.source_message_id).bind(id).bind(&agent.run_id).fetch_one(&local.store.pool).await?;
+                upper = bound;
+                progress = read;
+                session = Some(sid);
+            }
+            let anchor = if let Some(anchor) = after.or(before_id) {
+                Some(
+                    sqlx::query_scalar::<_, i64>(
+                        "SELECT sequence FROM group_messages WHERE requirement_id=? AND id=?",
+                    )
+                    .bind(id)
+                    .bind(anchor)
+                    .fetch_optional(&local.store.pool)
+                    .await?
+                    .context("message not found")?,
+                )
+            } else {
+                before
+            };
+            let position = if forward {
+                view.after_position()?
+                    .max(anchor.unwrap_or_default())
+                    .max(progress)
+            } else {
+                view.before()?.min(anchor.unwrap_or(i64::MAX))
+            };
+            let boundary = if forward {
+                "sequence>?3"
+            } else {
+                "sequence<?3"
+            };
+            // A coordinator can verify a message it just posted without reading later turns.
+            let own_posts = if unseen { None } else { ctx.map(|agent| &agent.agent_id) };
+            let filter = format!("WHERE requirement_id=?2 AND {boundary}
+                AND (?5 IS NULL OR id=?5 OR id IN (SELECT dispatch_id FROM group_discussion_turns WHERE discussion_id=?5) OR id IN (SELECT message_id FROM group_discussion_inputs WHERE discussion_id=?5 AND applied=1))
+                AND (?6 IS NULL OR id IN (SELECT id FROM workflow_messages WHERE task_id=?6) OR id IN (SELECT message_id FROM group_dispatches WHERE target_task_id=?6) OR id IN (SELECT request_id FROM group_dispatches WHERE target_task_id=?6) OR EXISTS(SELECT 1 FROM json_each(parts) WHERE value->>'$.kind'='task' AND value->>'$.id'=?6))
+                AND (sequence<?7 OR (kind='assistant' AND agent_id=?9 AND run_id IS NULL))
+                AND (?8 IS NULL OR NOT EXISTS(SELECT 1 FROM group_dispatches d JOIN local_runs r ON r.request_id=d.request_id WHERE r.session_id=?8 AND (d.message_id=group_messages.id OR d.request_id=group_messages.id)))");
             if view.counting() {
-                let counts=sqlx::query_as(
-                    "SELECT CASE ?1 WHEN 'agent' THEN COALESCE(agent_id,'(none)') WHEN 'kind' THEN kind ELSE '' END, COUNT(*)
-                     FROM group_messages WHERE requirement_id=?2 AND sequence<?3 GROUP BY 1")
-                    .bind(view.grouping()).bind(id).bind(before).fetch_all(&local.store.pool).await?;
+                let sql = format!(
+                    "SELECT CASE ?1 WHEN 'agent' THEN COALESCE(agent_id,'(none)') WHEN 'kind' THEN kind ELSE '' END, COUNT(*) FROM group_messages {filter} GROUP BY 1"
+                );
+                let counts = sqlx::query_as(&sql)
+                    .bind(view.grouping())
+                    .bind(id)
+                    .bind(position)
+                    .bind(0)
+                    .bind(&discussion)
+                    .bind(&task)
+                    .bind(upper)
+                    .bind(&session)
+                    .bind(own_posts)
+                    .fetch_all(&local.store.pool)
+                    .await?;
                 return Ok(view.counts(counts));
             }
             let detailed = !view.brief;
-            let rows=sqlx::query(
-                "SELECT sequence,id,kind,agent_id,created_at,run_id,
+            let order = if forward { "ASC" } else { "DESC" };
+            let sql = format!("SELECT sequence,id,kind,agent_id,created_at,run_id,
                  CASE WHEN ?1 THEN content ELSE substr(content,1,121) END AS text,
                  CASE WHEN ?1 THEN parts END AS parts,
-                 (SELECT message_id FROM group_dispatches WHERE request_id=group_messages.id) AS reply_to
-                 FROM group_messages WHERE requirement_id=?2 AND sequence<?3 ORDER BY sequence DESC LIMIT ?4")
-                .bind(detailed).bind(id).bind(before).bind(view.fetch_limit()).fetch_all(&local.store.pool).await?;
+                 COALESCE(reply_to_message_id,(SELECT message_id FROM group_dispatches WHERE request_id=group_messages.id)) AS reply_to
+                 FROM group_messages {filter} ORDER BY sequence {order} LIMIT ?4");
+            let rows = sqlx::query(&sql)
+                .bind(detailed)
+                .bind(id)
+                .bind(position)
+                .bind(view.fetch_limit())
+                .bind(&discussion)
+                .bind(&task)
+                .bind(upper)
+                .bind(&session)
+                .bind(own_posts)
+                .fetch_all(&local.store.pool)
+                .await?;
             let mut messages = Vec::new();
             for row in rows {
                 use sqlx::Row;
@@ -1413,7 +1562,11 @@ async fn chat_operation(
                     "run_id":run_id,"reply_to":row.get::<Option<String>,_>("reply_to")});
                 if detailed {
                     if let Some(parts) = row.get::<Option<String>, _>("parts") {
-                        item["parts"] = serde_json::from_str(&parts)?;
+                        let mut parts: Vec<Value> = serde_json::from_str(&parts)?;
+                        if ctx.is_some() {
+                            parts.retain(|part| part["type"] != "text");
+                        }
+                        item["parts"] = json!(parts);
                     }
                     if ctx.is_none()
                         && let Some(run) = run_id
@@ -1424,6 +1577,14 @@ async fn chat_operation(
                     }
                 }
                 messages.push(item);
+            }
+            if let Some(session) = session {
+                let through = if messages.len() > view.limit() {
+                    messages[view.limit() - 1]["sequence"].as_i64().unwrap()
+                } else {
+                    upper - 1
+                };
+                sqlx::query("UPDATE local_sessions SET group_read_sequence=MAX(group_read_sequence,?) WHERE id=?").bind(through).bind(session).execute(&local.store.pool).await?;
             }
             return Ok(json!({"requirement_id":id,"messages":messages}));
         }

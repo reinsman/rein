@@ -356,6 +356,12 @@ pub async fn run_v2() -> Result<()> {
                     .next_back()
                     .unwrap_or_default()
                     .to_owned();
+                let prompt = if prompt.starts_with("Rein: start the assigned task.") {
+                    request.prompt.iter().find_map(|block| match block {
+                        ContentBlock::Text(text) => text.text.split_once("REIN TASK RUNTIME").map(|(_, body)| format!("REIN TASK RUNTIME{body}")),
+                        _ => None,
+                    }).unwrap_or(prompt)
+                } else {prompt};
                 let seq = msg_seq.fetch_add(1, Ordering::SeqCst) + 1;
 
                 // Mid-turn Steer: if a foreground turn is already active, accept without cancelling!

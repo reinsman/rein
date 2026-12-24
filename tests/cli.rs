@@ -70,7 +70,7 @@ impl Harness {
         self.api(
             "POST",
             &format!("/api/requirements/{requirement}/chat"),
-            json!({"request_id":Uuid::new_v4(),"parts":parts}),
+            json!({"request_id":Uuid::new_v4(),"parts":parts,"target":agent.map(|name|json!({"type":"agent","agent_id":name}))}),
         )
     }
     fn group_reply(&self, requirement: Uuid, message: &Value) -> Value {
@@ -353,6 +353,130 @@ fn planned_spec(h: &Harness) -> (String, std::path::PathBuf) {
 }
 
 #[test]
+fn group_conversation_targets_keep_coordinator_agent_and_task_sessions_distinct() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("fixture", "coordinator");
+    h.workflow_agent("fixture", "worker");
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"coordinator","coding_agents":["worker"],"automatic":false}),
+    );
+    let work = h.0.path().join("worker");
+    let project = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":project,"name":"Group targets","directories":[work]}}),
+    );
+    let requirement = h.requirement(project, "Discussion");
+    let path = format!("/api/requirements/{requirement}/chat");
+    let post = h.api("POST", &path, json!({"request_id":Uuid::new_v4(),"parts":[{"type":"mention","agent_id":"worker"},{"type":"text","text":" do the work"}]}));
+    let main = h.group_reply(requirement, &post);
+    let main_record = h.get(&main);
+    assert_eq!(main_record["agent_id"], "coordinator");
+    assert!(
+        main_record["prompt"]
+            .as_str()
+            .unwrap()
+            .ends_with("@worker do the work")
+    );
+    let direct = h.group_reply(
+        requirement,
+        &h.group_post(requirement, "Discuss directly", Some("worker")),
+    );
+    assert_eq!(h.get(&direct)["agent_id"], "worker");
+    assert_ne!(main["session_id"], direct["session_id"]);
+    let auto = h.api("POST", &path, json!({"request_id":Uuid::new_v4(),"routing":"auto","parts":[{"type":"mention","agent_id":"worker"},{"type":"text","text":" direct question"}]}));
+    let reply = h.group_reply(requirement, &auto);
+    assert_eq!(h.get(&reply)["agent_id"], "worker");
+    assert_eq!(reply["session_id"], direct["session_id"]);
+
+
+    let original = h.api("GET", &path, Value::Null)["messages"].as_array().unwrap().iter()
+        .find(|item| item["record"]["run"]["run_id"] == direct["run_id"]).unwrap().clone();
+    let quote = json!({"request_id":Uuid::new_v4(),"routing":"auto","reply_to_message_id":original["id"],
+        "parts":[{"type":"mention","agent_id":"coordinator","label":"Chris"},{"type":"text","text":"  details?\n"}]});
+    let quoted = h.api("POST", &path, quote.clone());
+    let response = h.group_reply(requirement,&quoted);
+    assert_eq!(h.get(&response)["prompt"], "@Chris  details?\n");
+    assert_eq!(response["session_id"], main["session_id"]);
+    let mut changed = quote.clone();
+    changed["reply_to_message_id"] = post["message_id"].clone();
+    assert_ne!(h.http("POST", &path, changed).0, 200);
+
+    let task: Value = serde_json::from_str(&h.ok(&[
+        "todo",
+        "create",
+        "--requirement",
+        &requirement.to_string(),
+        "--title",
+        "Specific task",
+        "--agent",
+        "worker",
+        "--json",
+        "--full",
+    ]))
+    .unwrap();
+    let task_id = task["task"]["id"].as_str().unwrap();
+    assert_eq!(task["task"]["preferred_agent"], "worker");
+    std::fs::write(work.join("hold-task"), "1").unwrap();
+    h.api(
+        "POST",
+        &format!("/api/tasks/{task_id}/action"),
+        json!({"action":"start"}),
+    );
+    let running = h.wait_workflow(|state| state["tasks"][0]["run_id"].is_string());
+    let run_id = running["tasks"][0]["run_id"].as_str().unwrap();
+    let task_run = h.api("GET", &format!("/api/runs/{run_id}"), Value::Null)["run"].clone();
+    let session = task_run["session_id"].as_str().unwrap();
+    assert_ne!(task_run["session_id"], direct["session_id"]);
+    let target = json!({"type":"task","task_id":task_id,"run_id":run_id});
+    let group = h.api("GET", &path, Value::Null);
+    assert_eq!(group["task_targets"][0]["session_id"], session);
+    let foreign = h.requirement(project, "Other discussion");
+    let mut outside = quote;
+    outside["request_id"] = json!(Uuid::new_v4());
+    assert_ne!(h.http("POST", &format!("/api/requirements/{foreign}/chat"), outside).0, 200);
+    assert_ne!(h.http("POST", &format!("/api/requirements/{foreign}/chat"), json!({"request_id":Uuid::new_v4(),"parts":[{"type":"text","text":"outside"}],"target":target})).0, 200);
+    let question = json!({"request_id":Uuid::new_v4(),"parts":[{"type":"text","text":"How did you implement this?"}],"target":target});
+    let queued = h.api("POST", &path, question.clone());
+    assert_eq!(queued, h.api("POST", &path, question));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let inbox = h.api(
+            "GET",
+            &format!("/api/sessions/{session}/inbox"),
+            Value::Null,
+        );
+        if inbox["messages"].as_array().unwrap().iter().any(|entry| {
+            entry["body"]
+                .as_str()
+                .is_some_and(|text| text.ends_with("How did you implement this?"))
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "group question did not enter TaskRun inbox: {inbox}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::remove_file(work.join("hold-task")).unwrap();
+    let response = h.group_reply(requirement, &queued);
+    assert_eq!(response["session_id"], session);
+    let followup = h.api("POST", &path, json!({"request_id":Uuid::new_v4(),"parts":[{"type":"text","text":"Another question"}],"target":target}));
+    assert_eq!(h.group_reply(requirement, &followup)["session_id"], session);
+    h.api("POST", "/api/agents/roles", json!({"main_agent":null,"coding_agents":["worker"],"automatic":false}));
+    let plain = json!({"request_id":Uuid::new_v4(),"routing":"auto","parts":[{"type":"text","text":"who will answer?"}]});
+    assert_ne!(h.http("POST", &path, plain.clone()).0, 200);
+    let mention = h.api("POST", &path, json!({"request_id":Uuid::new_v4(),"routing":"auto","parts":[{"type":"mention","agent_id":"worker"},{"type":"text","text":"answer directly"}]}));
+    assert_eq!(h.get(&h.group_reply(requirement, &mention))["agent_id"], "worker");
+
+}
+
+#[test]
 fn acp_workspace_defaults_and_project_preferred_directory() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
@@ -455,14 +579,25 @@ fn project_without_directories_uses_shared_managed_workspace_and_cleans_up_on_de
         json!({"main_agent":"reviewer","coding_agents":["coder"],"automatic":false}),
     );
 
-    let created: Value = serde_json::from_str(
-        &h.ok(&["project", "create", "--name", "Managed Workspace", "--json"]),
-    )
+    let created: Value = serde_json::from_str(&h.ok(&[
+        "project",
+        "create",
+        "--name",
+        "Managed Workspace",
+        "--json",
+    ]))
     .unwrap();
     let project_id = created["project"]["id"].as_str().unwrap().to_string();
     let project_uuid = Uuid::parse_str(&project_id).unwrap();
-    let managed = h.0.path().join("workspaces").join("projects").join(&project_id);
-    assert!(!managed.exists(), "managed workspace should be lazily created");
+    let managed =
+        h.0.path()
+            .join("workspaces")
+            .join("projects")
+            .join(&project_id);
+    assert!(
+        !managed.exists(),
+        "managed workspace should be lazily created"
+    );
 
     let list = h.api("GET", "/api/projects", Value::Null);
     assert_eq!(
@@ -480,7 +615,10 @@ fn project_without_directories_uses_shared_managed_workspace_and_cleans_up_on_de
     let run_coder = h.group_reply(requirement, &post_coder);
     let post_reviewer = h.group_post(requirement, "也检查默认工作区。", Some("reviewer"));
     let run_reviewer = h.group_reply(requirement, &post_reviewer);
-    assert!(managed.is_dir(), "managed workspace should exist after first run");
+    assert!(
+        managed.is_dir(),
+        "managed workspace should exist after first run"
+    );
     let expected = json!(managed.canonicalize().unwrap());
     assert_eq!(run_coder["working_directory"], expected);
     assert_eq!(run_reviewer["working_directory"], expected);
@@ -569,7 +707,10 @@ fn private_chat_instructions_make_rein_context_conditional() {
     );
     for name in ["chat-agent", "main-agent"] {
         let run = h.start(name, "hello", None);
-        assert_eq!(h.wait(&run, &["completed", "failed"])["run"]["state"], "completed");
+        assert_eq!(
+            h.wait(&run, &["completed", "failed"])["run"]["state"],
+            "completed"
+        );
     }
     let traces = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
     let prompts: Vec<Value> = traces
@@ -586,7 +727,10 @@ fn private_chat_instructions_make_rein_context_conditional() {
         assert!(instructions.contains("Respond directly to ordinary conversation."));
         assert!(instructions.contains("Only when the user's request needs a Rein operation or saved memory, run rein context --json"));
         assert!(!instructions.contains("Use the scoped rein CLI and run rein context --json"));
-        assert_eq!(instructions.contains("rein-platform skill"), role == "System");
+        assert_eq!(
+            instructions.contains("rein-platform skill"),
+            role == "System"
+        );
     }
 }
 
@@ -1568,7 +1712,11 @@ fn applying_a_spec_revision_preserves_runs_and_reconciles_pending_tasks() {
     let applied_tasks = applied["tasks"].as_array().unwrap();
     assert_ne!(applied["specs"][0]["execution_revision"], revision);
     let historical_file = h.0.path().join("historical-checkpoint.md");
-    std::fs::write(&historical_file, "# Historical task evidence\n\nSaved via --file.\n").unwrap();
+    std::fs::write(
+        &historical_file,
+        "# Historical task evidence\n\nSaved via --file.\n",
+    )
+    .unwrap();
     let historical_checkpoint: Value = serde_json::from_str(&h.ok(&[
         "context",
         "checkpoint",
@@ -1580,7 +1728,10 @@ fn applying_a_spec_revision_preserves_runs_and_reconciles_pending_tasks() {
         "--json",
     ]))
     .unwrap();
-    assert_eq!(historical_checkpoint["checkpoint"]["spec_revision"], revision);
+    assert_eq!(
+        historical_checkpoint["checkpoint"]["spec_revision"],
+        revision
+    );
     assert!(
         historical_checkpoint["checkpoint"]["content"]
             .as_str()
@@ -3049,10 +3200,20 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
         assert_eq!(system["settings"]["coding_agents"], json!(["coordinator"]));
         assert_eq!(system["main_change"]["error"]["code"], "ACCESS_DENIED");
 
-        let message = h.group_post(requirement, "fixture-platform-queue", Some("coordinator"));
+        let original = h.group_post(requirement, "Original context", Some("target"));
+        let message = h.api("POST", &format!("/api/requirements/{requirement}/chat"), json!({
+            "request_id":Uuid::new_v4(),"routing":"auto","reply_to_message_id":original["message_id"],
+            "parts":[{"type":"text","text":"fixture-platform-queue"}]
+        }));
         let response = h.group_reply(requirement, &message);
         let group = json_agent_reply(&h.get(&response));
         assert_eq!(group["context"]["role"], "group_coordinator");
+        assert_eq!(group["context"]["message"]["reply_to"], original["message_id"]);
+        assert_eq!(group["context"]["message"]["id"], message["message_id"]);
+        assert!(group["context"]["message"].get("content").is_none());
+        assert!(group["members"]["members"].as_array().unwrap().iter().any(|m|m["id"]=="coordinator"));
+        assert!(group["unseen"]["messages"].as_array().unwrap().iter().any(|m|m["id"]==original["message_id"]), "{}", group["unseen"]);
+        assert_eq!(group["again"]["messages"],json!([]));
         assert_eq!(group["context"]["source_message_id"], message["message_id"]);
         assert_eq!(
             group["projects"]["projects"],
@@ -3082,6 +3243,10 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
         assert_eq!(group["edit"]["requirement"]["description"], "Revised");
         assert_eq!(group["first"], group["retry"]);
         assert_eq!(group["first"]["task"]["requirement_id"], json!(requirement));
+        assert_eq!(
+            group["reassigned"]["task"]["preferred_agent"],
+            "coordinator"
+        );
         assert_eq!(group["conflict"]["error"]["code"], "REQUEST_CONFLICT");
         assert_eq!(group["other_scope"]["error"]["code"], "ACCESS_DENIED");
         assert_eq!(group["count"], json!({"total":2,"groups":{"todo":2}}));
@@ -3843,7 +4008,7 @@ fn cli_output_pages_group_history_across_new_messages() {
     let id = req.to_string();
     let cli = |args: &[&str]| -> Value { serde_json::from_str(&h.ok(args)).unwrap() };
     let long = "你".repeat(160);
-    h.group_post(req, "first", None);
+    let first = h.group_post(req, "first", None);
     h.group_post(req, "second", None);
     h.group_post(req, &long, None);
     let page = cli(&["chat", "history", "--requirement", &id, "--limit", "2"]);
@@ -3862,6 +4027,13 @@ fn cli_output_pages_group_history_across_new_messages() {
     let more = cli(&["chat", "history", "--requirement", &id, "--cursor", cursor]);
     assert_eq!(more["messages"].as_array().unwrap().len(), 1);
     assert_eq!(more["messages"][0]["content"], "first");
+    let anchor = first["message_id"].as_str().unwrap();
+    let forward = cli(&["chat", "history", "--requirement", &id, "--after", anchor, "--limit", "1"]);
+    assert_eq!(forward["messages"][0]["content"], "second");
+    let next = forward["pagination"]["next_cursor"].as_str().unwrap();
+    let rest = cli(&["chat", "history", "--requirement", &id, "--after", anchor, "--cursor", next]);
+    assert_eq!(rest["messages"][1]["content"], "fourth");
+    assert_eq!(cli(&["chat","message",anchor,"--requirement",&id])["message"]["content"], "first");
     let full = cli(&["chat", "history", "--requirement", &id, "--full"]);
     assert_eq!(full["messages"][2]["content"], long);
     assert_eq!(
@@ -4637,10 +4809,14 @@ fn acp_probe_cache_expires_after_binary_upgrade_or_catalog_age() {
     let binary_override = h.0.path().join("binary-override");
     std::os::unix::fs::symlink(&old, &launcher).unwrap();
     std::os::unix::fs::symlink(&old, &binary_override).unwrap();
-    h.api("POST", "/api/agents", json!({
-        "name": "upgrade-cache", "command": launcher,
-        "env": {"CODEX_PATH": binary_override}
-    }));
+    h.api(
+        "POST",
+        "/api/agents",
+        json!({
+            "name": "upgrade-cache", "command": launcher,
+            "env": {"CODEX_PATH": binary_override}
+        }),
+    );
     let probe = || h.api("POST", "/api/agents/upgrade-cache/probe", Value::Null);
     let capabilities = || h.api("GET", "/api/agents/upgrade-cache/capabilities", Value::Null);
     assert_eq!(probe()["stale"], false);
@@ -5166,11 +5342,16 @@ fn acp_review_role_decoupled_covers_no_mode_writable_explicit_readonly_and_appro
     h.ok(&["daemon", "start"]);
     let workspace = h.0.path().join("review-workspace");
     std::fs::create_dir_all(&workspace).unwrap();
-    std::fs::write(workspace.join("app.rs"), "pub fn original() -> i32 { 42 }\n").unwrap();
+    std::fs::write(
+        workspace.join("app.rs"),
+        "pub fn original() -> i32 { 42 }\n",
+    )
+    .unwrap();
 
     // 1. Agent with NO mode configOption
     h.workflow_agent("pi", "no-mode-reviewer");
-    let mut cfg: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "no-mode-reviewer"])).unwrap();
+    let mut cfg: Value =
+        serde_json::from_str(&h.ok(&["agent", "inspect", "no-mode-reviewer"])).unwrap();
     cfg["env"]["REIN_FAKE_NO_MODE"] = json!("1");
     h.api("PUT", "/api/agents/no-mode-reviewer", cfg);
 
@@ -5224,13 +5405,30 @@ fn acp_review_role_decoupled_covers_no_mode_writable_explicit_readonly_and_appro
     )["task"]
         .clone();
     let t1_id = t1["id"].as_str().unwrap();
-    h.api("POST", &format!("/api/tasks/{t1_id}/action"), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{t1_id}/action"),
+        json!({"action":"start"}),
+    );
     let state = h.wait_workflow(|s| {
-        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == t1_id && t["status"] == "done")
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == t1_id && t["status"] == "done")
     });
-    let t1_done = state["tasks"].as_array().unwrap().iter().find(|t| t["id"] == t1_id).unwrap();
+    let t1_done = state["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == t1_id)
+        .unwrap();
     assert_eq!(t1_done["result"]["outcome"], "passed");
-    let r1 = h.api("GET", &format!("/api/runs/{}", t1_done["last_run_id"].as_str().unwrap()), Value::Null);
+    let r1 = h.api(
+        "GET",
+        &format!("/api/runs/{}", t1_done["last_run_id"].as_str().unwrap()),
+        Value::Null,
+    );
     assert!(
         !r1["run"]["effective_config"]
             .as_array()
@@ -5264,12 +5462,29 @@ fn acp_review_role_decoupled_covers_no_mode_writable_explicit_readonly_and_appro
     )["task"]
         .clone();
     let t2_id = t2["id"].as_str().unwrap();
-    h.api("POST", &format!("/api/tasks/{t2_id}/action"), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{t2_id}/action"),
+        json!({"action":"start"}),
+    );
     let state = h.wait_workflow(|s| {
-        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == t2_id && t["status"] == "done")
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == t2_id && t["status"] == "done")
     });
-    let t2_done = state["tasks"].as_array().unwrap().iter().find(|t| t["id"] == t2_id).unwrap();
-    let r2 = h.api("GET", &format!("/api/runs/{}", t2_done["last_run_id"].as_str().unwrap()), Value::Null);
+    let t2_done = state["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == t2_id)
+        .unwrap();
+    let r2 = h.api(
+        "GET",
+        &format!("/api/runs/{}", t2_done["last_run_id"].as_str().unwrap()),
+        Value::Null,
+    );
     assert_eq!(
         r2["run"]["effective_config"]
             .as_array()
@@ -5299,18 +5514,35 @@ fn acp_review_role_decoupled_covers_no_mode_writable_explicit_readonly_and_appro
     )["task"]
         .clone();
     let t3_id = t3["id"].as_str().unwrap();
-    h.api("POST", &format!("/api/tasks/{t3_id}/action"), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{t3_id}/action"),
+        json!({"action":"start"}),
+    );
     let state = h.wait_workflow(|s| {
-        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == t3_id && t["status"] == "done")
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == t3_id && t["status"] == "done")
     });
-    let t3_done = state["tasks"].as_array().unwrap().iter().find(|t| t["id"] == t3_id).unwrap();
+    let t3_done = state["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == t3_id)
+        .unwrap();
     assert_eq!(t3_done["result"]["outcome"], "passed");
     assert_eq!(
         t3_done["result"]["evidence"],
         "ckpt=allow,forbidden=deny,review=allow"
     );
     assert!(!workspace.join("forbidden.txt").exists());
-    let r3 = h.api("GET", &format!("/api/runs/{}", t3_done["last_run_id"].as_str().unwrap()), Value::Null);
+    let r3 = h.api(
+        "GET",
+        &format!("/api/runs/{}", t3_done["last_run_id"].as_str().unwrap()),
+        Value::Null,
+    );
     assert_eq!(
         r3["run"]["effective_config"]
             .as_array()
@@ -5343,10 +5575,16 @@ fn acp_review_role_decoupled_covers_no_mode_writable_explicit_readonly_and_appro
     )["task"]
         .clone();
     let t4_id = t4["id"].as_str().unwrap();
-    h.api("POST", &format!("/api/tasks/{t4_id}/action"), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{t4_id}/action"),
+        json!({"action":"start"}),
+    );
     let waiting = h.wait_workflow(|s| {
         s["tasks"].as_array().unwrap().iter().any(|t| {
-            t["id"] == t4_id && t["execution_state"] == "waiting_approval" && t["run_id"].is_string()
+            t["id"] == t4_id
+                && t["execution_state"] == "waiting_approval"
+                && t["run_id"].is_string()
         })
     });
     let run_id = waiting["tasks"]
@@ -5376,9 +5614,18 @@ fn acp_review_role_decoupled_covers_no_mode_writable_explicit_readonly_and_appro
         200
     );
     let state = h.wait_workflow(|s| {
-        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == t4_id && t["status"] == "done")
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == t4_id && t["status"] == "done")
     });
-    let t4_done = state["tasks"].as_array().unwrap().iter().find(|t| t["id"] == t4_id).unwrap();
+    let t4_done = state["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == t4_id)
+        .unwrap();
     assert_eq!(t4_done["result"]["outcome"], "failed");
     assert!(
         t4_done["result"]["evidence"]
@@ -5474,10 +5721,22 @@ fn acp_review_business_auth_rejects_coding_submit_cross_task_and_expired_token()
         .and_then(|e| e["event"]["text"].as_str())
         .unwrap_or_default();
     let probe: Value = serde_json::from_str(message).expect("auth probe JSON");
-    assert_eq!(probe["coding_submit"]["ok"], false, "FullAccess review must not submit coding result: {probe}");
-    assert_eq!(probe["cross_task_stop"]["ok"], false, "Review must not stop other task: {probe}");
-    assert_eq!(probe["cross_task_create"]["ok"], false, "Review must not create tasks: {probe}");
-    assert_eq!(probe["valid_review"]["ok"], true, "Review must submit own review receipt: {probe}");
+    assert_eq!(
+        probe["coding_submit"]["ok"], false,
+        "FullAccess review must not submit coding result: {probe}"
+    );
+    assert_eq!(
+        probe["cross_task_stop"]["ok"], false,
+        "Review must not stop other task: {probe}"
+    );
+    assert_eq!(
+        probe["cross_task_create"]["ok"], false,
+        "Review must not create tasks: {probe}"
+    );
+    assert_eq!(
+        probe["valid_review"]["ok"], true,
+        "Review must submit own review receipt: {probe}"
+    );
 
     // Verify expired run token is rejected after run finishes (both direct env and lease file)
     let expired_token = std::fs::read_to_string(&token_capture).expect("captured token");
@@ -5497,11 +5756,17 @@ fn acp_review_business_auth_rejects_coding_submit_cross_task_and_expired_token()
         .env("REIND_HOME", h.0.path())
         .env("REIN_RUN_ACCESS_FILE", &token_capture)
         .args([
-            "todo", "review", "submit",
-            "--outcome", "passed",
-            "--summary", "late",
-            "--evidence", "late",
-            "--handoff-text", "# late",
+            "todo",
+            "review",
+            "submit",
+            "--outcome",
+            "passed",
+            "--summary",
+            "late",
+            "--evidence",
+            "late",
+            "--handoff-text",
+            "# late",
             "--json",
         ])
         .output()
@@ -5578,30 +5843,66 @@ fn acp_directory_lock_matrix_for_writable_review_spec_readonly_cross_project_and
         json!({"requirement_id":req_b,"title":"Cross-project R3","description":"fixture-cli-report","role":"review"}),
     )["task"]
         .clone();
-    let r1_dir = h.0.path().join("tasks").join(r1["directory"].as_str().unwrap());
+    let r1_dir =
+        h.0.path()
+            .join("tasks")
+            .join(r1["directory"].as_str().unwrap());
     std::fs::write(r1_dir.join("hold-running"), "").unwrap();
-    h.api("POST", &format!("/api/tasks/{}/action", r1["id"].as_str().unwrap()), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{}/action", r1["id"].as_str().unwrap()),
+        json!({"action":"start"}),
+    );
     h.wait_workflow(|s| {
-        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == r1["id"] && t["execution_state"] == "running")
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == r1["id"] && t["execution_state"] == "running")
     });
 
     // Both same-project r2 and cross-project r_other_proj must report DIRECTORY_BUSY in pre-check AND fail to start concurrently
     for blocked in [&r2, &r_other_proj] {
         let id = blocked["id"].as_str().unwrap();
-        h.api("POST", &format!("/api/tasks/{id}/action"), json!({"action":"start"}));
-        let explain: Value = serde_json::from_str(&h.ok(&["todo", "explain", id, "--json"])).unwrap();
+        h.api(
+            "POST",
+            &format!("/api/tasks/{id}/action"),
+            json!({"action":"start"}),
+        );
+        let explain: Value =
+            serde_json::from_str(&h.ok(&["todo", "explain", id, "--json"])).unwrap();
         assert_eq!(explain["blocked_reason"], "DIRECTORY_BUSY", "{explain}");
         let wf = h.workflow();
-        let entry = wf["tasks"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap();
-        assert!(entry["run_id"].is_null(), "blocked task must not acquire lock: {entry}");
+        let entry = wf["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+            .unwrap();
+        assert!(
+            entry["run_id"].is_null(),
+            "blocked task must not acquire lock: {entry}"
+        );
     }
 
     // Cancel r1 -> releases exclusive lock -> r2 and r_other_proj can run and complete sequentially
-    h.api("POST", &format!("/api/tasks/{}/action", r1["id"].as_str().unwrap()), json!({"action":"stop"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{}/action", r1["id"].as_str().unwrap()),
+        json!({"action":"stop"}),
+    );
     std::fs::remove_file(r1_dir.join("hold-running")).unwrap();
     h.wait_workflow(|s| {
-        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == r2["id"] && t["status"] == "done")
-            && s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == r_other_proj["id"] && t["status"] == "done")
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == r2["id"] && t["status"] == "done")
+            && s["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["id"] == r_other_proj["id"] && t["status"] == "done")
     });
 
     // 2. Writable Review and Spec in the same directory are mutually exclusive
@@ -5612,7 +5913,10 @@ fn acp_directory_lock_matrix_for_writable_review_spec_readonly_cross_project_and
     )["spec"]
         .clone();
     let spec_id = spec["id"].as_str().unwrap();
-    let spec_dir = h.0.path().join("specs").join(spec["directory"].as_str().unwrap());
+    let spec_dir =
+        h.0.path()
+            .join("specs")
+            .join(spec["directory"].as_str().unwrap());
     std::fs::write(spec_dir.join("hold-planning"), "").unwrap();
     h.api("POST", &format!("/api/specs/{spec_id}/start"), json!({}));
     let spec_started = h.wait_workflow(|s| {
@@ -5634,7 +5938,11 @@ fn acp_directory_lock_matrix_for_writable_review_spec_readonly_cross_project_and
     )["task"]
         .clone();
     let rev_vs_spec_id = rev_vs_spec["id"].as_str().unwrap();
-    h.api("POST", &format!("/api/tasks/{rev_vs_spec_id}/action"), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{rev_vs_spec_id}/action"),
+        json!({"action":"start"}),
+    );
     let explain: Value =
         serde_json::from_str(&h.ok(&["todo", "explain", rev_vs_spec_id, "--json"])).unwrap();
     assert_eq!(explain["blocked_reason"], "DIRECTORY_BUSY", "{explain}");
@@ -5642,7 +5950,11 @@ fn acp_directory_lock_matrix_for_writable_review_spec_readonly_cross_project_and
     h.wait(&spec_run, &["cancelled"]);
     let _ = std::fs::remove_file(spec_dir.join("hold-planning"));
     h.wait_workflow(|s| {
-        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == rev_vs_spec_id && t["status"] == "done")
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == rev_vs_spec_id && t["status"] == "done")
     });
 
     // 3. Two explicit Permissions::ReadOnly Reviews in the same directory share the directory lock concurrently
@@ -5663,30 +5975,56 @@ fn acp_directory_lock_matrix_for_writable_review_spec_readonly_cross_project_and
         json!({"requirement_id":req_a,"title":"RO2","description":"fixture-review-readonly-cli","role":"review"}),
     )["task"]
         .clone();
-    let ro1_dir = h.0.path().join("tasks").join(ro1["directory"].as_str().unwrap());
-    let ro2_dir = h.0.path().join("tasks").join(ro2["directory"].as_str().unwrap());
+    let ro1_dir =
+        h.0.path()
+            .join("tasks")
+            .join(ro1["directory"].as_str().unwrap());
+    let ro2_dir =
+        h.0.path()
+            .join("tasks")
+            .join(ro2["directory"].as_str().unwrap());
     std::fs::write(ro1_dir.join("hold-running"), "").unwrap();
     std::fs::write(ro2_dir.join("hold-running"), "").unwrap();
-    h.api("POST", &format!("/api/tasks/{}/action", ro1["id"].as_str().unwrap()), json!({"action":"start"}));
-    h.api("POST", &format!("/api/tasks/{}/action", ro2["id"].as_str().unwrap()), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{}/action", ro1["id"].as_str().unwrap()),
+        json!({"action":"start"}),
+    );
+    h.api(
+        "POST",
+        &format!("/api/tasks/{}/action", ro2["id"].as_str().unwrap()),
+        json!({"action":"start"}),
+    );
     h.wait_workflow(|s| {
         let tasks = s["tasks"].as_array().unwrap();
-        tasks.iter().any(|t| t["id"] == ro1["id"] && t["execution_state"] == "running")
-            && tasks.iter().any(|t| t["id"] == ro2["id"] && t["execution_state"] == "running")
+        tasks
+            .iter()
+            .any(|t| t["id"] == ro1["id"] && t["execution_state"] == "running")
+            && tasks
+                .iter()
+                .any(|t| t["id"] == ro2["id"] && t["execution_state"] == "running")
     });
     std::fs::remove_file(ro1_dir.join("hold-running")).unwrap();
     std::fs::remove_file(ro2_dir.join("hold-running")).unwrap();
     h.wait_workflow(|s| {
         let tasks = s["tasks"].as_array().unwrap();
-        tasks.iter().any(|t| t["id"] == ro1["id"] && t["status"] == "done")
-            && tasks.iter().any(|t| t["id"] == ro2["id"] && t["status"] == "done")
+        tasks
+            .iter()
+            .any(|t| t["id"] == ro1["id"] && t["status"] == "done")
+            && tasks
+                .iter()
+                .any(|t| t["id"] == ro2["id"] && t["status"] == "done")
     });
 }
 
 #[test]
 fn acp_background_occupies_capacity_until_explicit_stop_then_queued_run_starts() {
     let h = Harness::new();
-    std::fs::write(h.0.path().join("config.toml"), "[runtime]\nmax_processes = 1\n").unwrap();
+    std::fs::write(
+        h.0.path().join("config.toml"),
+        "[runtime]\nmax_processes = 1\n",
+    )
+    .unwrap();
     h.ok(&["daemon", "start"]);
     h.add_acp("fixture", "background");
     h.add_acp("fixture", "queued");
@@ -5696,14 +6034,24 @@ fn acp_background_occupies_capacity_until_explicit_stop_then_queued_run_starts()
     config["env"]["REIN_BACKGROUND_TIMEOUT_MS"] = json!("10000");
     std::fs::write(&path, config.to_string()).unwrap();
     let first = h.start("background", "bg-active", None);
-    assert_eq!(h.wait(&first, &["completed", "failed"])["run"]["state"], "completed");
+    assert_eq!(
+        h.wait(&first, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
     let session = first["session_id"].as_str().unwrap();
-    let state = h.api("GET", &format!("/api/sessions/{session}/state"), Value::Null);
+    let state = h.api(
+        "GET",
+        &format!("/api/sessions/{session}/state"),
+        Value::Null,
+    );
     assert_eq!(state["background_state"], "active");
     let next = h.start("queued", "hello", None);
     assert_eq!(next["state"], "queued");
     h.ok(&["session", "stop", session, "--json"]);
-    assert_eq!(h.wait(&next, &["completed", "failed"])["run"]["state"], "completed");
+    assert_eq!(
+        h.wait(&next, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
 }
 
 #[test]
@@ -5720,7 +6068,10 @@ fn acp_capacity_queue_orders_cancels_evicts_idle_and_probes_independently() {
         .args(["daemon", "start"])
         .output()
         .unwrap();
-    assert!(!bad_start.status.success(), "max_processes=0 must fail startup");
+    assert!(
+        !bad_start.status.success(),
+        "max_processes=0 must fail startup"
+    );
 
     // Configure global max_processes = 2, max_probe_processes = 2
     std::fs::write(
@@ -5757,11 +6108,23 @@ fn acp_capacity_queue_orders_cancels_evicts_idle_and_probes_independently() {
             let state = h.api("GET", &format!("/api/sessions/{sid}/state"), Value::Null);
             state["live_worker"]["protocol_version"] == 1 && state["live_worker"]["active"] == true
         });
-        if active { break; }
-        assert!(Instant::now() < deadline, "both busy ACP sessions must initialize before the probe");
+        if active {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "both busy ACP sessions must initialize before the probe"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(std::fs::read_to_string(&trace).unwrap().lines().filter(|line| line.contains("\"method\":\"initialize\"")).count(), 2);
+    assert_eq!(
+        std::fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("\"method\":\"initialize\""))
+            .count(),
+        2
+    );
 
     // While session pool is 100% full (2/2), two concurrent identical probes MUST still succeed AND coalesce into 1 process!
     let home = h.0.path().to_path_buf();
@@ -5788,15 +6151,28 @@ fn acp_capacity_queue_orders_cancels_evicts_idle_and_probes_independently() {
         });
         (t1.join().unwrap(), t2.join().unwrap())
     });
-    assert!(p1["config_options"].as_array().is_some_and(|a| !a.is_empty()), "{p1}");
-    assert!(p2["config_options"].as_array().is_some_and(|a| !a.is_empty()), "{p2}");
+    assert!(
+        p1["config_options"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()),
+        "{p1}"
+    );
+    assert!(
+        p2["config_options"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()),
+        "{p2}"
+    );
     let probe_inits = std::fs::read_to_string(&trace)
         .unwrap()
         .lines()
         .filter(|l| l.contains("\"method\":\"initialize\""))
         .count();
     // 2 busy sessions + 1 coalesced probe = 3 total initialize calls (NOT 4!)
-    assert_eq!(probe_inits, 3, "concurrent identical probes must coalesce into 1 process");
+    assert_eq!(
+        probe_inits, 3,
+        "concurrent identical probes must coalesce into 1 process"
+    );
 
     // Submit 3 more sessions sequentially: r3, r4, r5 -> all must show visible "queued" state
     let r3 = h.start("a3", "hello-3", None);
@@ -5836,14 +6212,24 @@ fn acp_capacity_queue_orders_cancels_evicts_idle_and_probes_independently() {
         .filter(|e| e["method"] == "session/prompt")
         .filter_map(|e| e["details"]["prompt"].as_array()?.last()?["text"].as_str())
         .collect();
-    assert!(!prompts.iter().any(|p| p.contains("hello-4")), "cancelled r4 must never execute: {prompts:?}");
-    let pos3 = prompts.iter().position(|p| p.contains("hello-3")).expect("r3 ran");
-    let pos5 = prompts.iter().position(|p| p.contains("hello-5")).expect("r5 ran");
+    assert!(
+        !prompts.iter().any(|p| p.contains("hello-4")),
+        "cancelled r4 must never execute: {prompts:?}"
+    );
+    let pos3 = prompts
+        .iter()
+        .position(|p| p.contains("hello-3"))
+        .expect("r3 ran");
+    let pos5 = prompts
+        .iter()
+        .position(|p| p.contains("hello-5"))
+        .expect("r5 ran");
     assert!(pos3 < pos5, "r3 must start before r5: {prompts:?}");
 
     // Probe timeout reaps hung process group cleanly
     let prober_path = h.0.path().join("agents/prober.json");
-    let mut prober_cfg: Value = serde_json::from_slice(&std::fs::read(&prober_path).unwrap()).unwrap();
+    let mut prober_cfg: Value =
+        serde_json::from_slice(&std::fs::read(&prober_path).unwrap()).unwrap();
     prober_cfg["env"]["REIN_FAKE_PROBE_HANG"] = json!("1");
     prober_cfg["timeouts"]["startup_seconds"] = json!(1);
     std::fs::write(&prober_path, prober_cfg.to_string()).unwrap();
@@ -5866,7 +6252,10 @@ fn acp_capacity_queue_orders_cancels_evicts_idle_and_probes_independently() {
     let after = h.get(&q_restart);
     assert_eq!(after["run"]["state"], "cancelled", "{after}");
     let lines_after = std::fs::read_to_string(&trace).unwrap();
-    assert!(!lines_after.contains("never-after-restart"), "queued run must not execute after restart");
+    assert!(
+        !lines_after.contains("never-after-restart"),
+        "queued run must not execute after restart"
+    );
 }
 
 #[test]
@@ -5879,7 +6268,10 @@ fn acp_no_auto_git_or_workspace_scan_and_non_git_checkpoint_handoff_spec_revisio
     let fake_git = trap_bin.join("git");
     std::fs::write(
         &fake_git,
-        format!("#!/bin/sh\necho called > \"{}\"\nexit 99\n", trap_marker.display()),
+        format!(
+            "#!/bin/sh\necho called > \"{}\"\nexit 99\n",
+            trap_marker.display()
+        ),
     )
     .unwrap();
     #[cfg(unix)]
@@ -5919,7 +6311,8 @@ fn acp_no_auto_git_or_workspace_scan_and_non_git_checkpoint_handoff_spec_revisio
     let ckpt_run = h.start("coder", "checkpoint", None);
     let ckpt_done = h.wait(&ckpt_run, &["completed", "failed"]);
     assert_eq!(ckpt_done["run"]["state"], "completed", "{ckpt_done}");
-    let ckpts: Value = serde_json::from_str(&h.ok(&["context", "checkpoint", "list", "--json"])).unwrap();
+    let ckpts: Value =
+        serde_json::from_str(&h.ok(&["context", "checkpoint", "list", "--json"])).unwrap();
     assert_eq!(ckpts["checkpoints"][0]["summary"], "fixture completed");
     assert!(ckpts["checkpoints"][0].get("workspace_snapshot").is_none());
     let ckpt_detail: Value = serde_json::from_str(&h.ok(&[
@@ -5938,7 +6331,11 @@ fn acp_no_auto_git_or_workspace_scan_and_non_git_checkpoint_handoff_spec_revisio
     );
 
     // 2. Context rebuild in non-git directory does not inject workspace_snapshot or invoke git
-    let rebuild = h.start("coder", "after-rebuild", Some(ckpt_run["session_id"].as_str().unwrap()));
+    let rebuild = h.start(
+        "coder",
+        "after-rebuild",
+        Some(ckpt_run["session_id"].as_str().unwrap()),
+    );
     let rebuild_done = h.wait(&rebuild, &["completed", "failed"]);
     assert_eq!(rebuild_done["run"]["state"], "completed", "{rebuild_done}");
 
@@ -5962,13 +6359,27 @@ fn acp_no_auto_git_or_workspace_scan_and_non_git_checkpoint_handoff_spec_revisio
     )["task"]
         .clone();
     let tid = task["id"].as_str().unwrap();
-    h.api("POST", &format!("/api/tasks/{tid}/action"), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{tid}/action"),
+        json!({"action":"start"}),
+    );
     let done = h.wait_workflow(|s| {
-        s["tasks"].as_array().unwrap().iter().any(|t| t["id"] == tid && t["status"] == "done")
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == tid && t["status"] == "done")
     });
-    let done_task = done["tasks"].as_array().unwrap().iter().find(|t| t["id"] == tid).unwrap();
+    let done_task = done["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == tid)
+        .unwrap();
     let handoff_file = done_task["handoffs"][0]["file"].as_str().unwrap();
-    let handoff: Value = serde_json::from_str(&h.ok(&["todo", "handoff", tid, handoff_file, "--json"])).unwrap();
+    let handoff: Value =
+        serde_json::from_str(&h.ok(&["todo", "handoff", tid, handoff_file, "--json"])).unwrap();
     assert!(handoff["content"].as_str().unwrap().contains("CLI Handoff"));
 
     // Assert Rein NEVER called git anywhere during start, checkpoint, rebuild, or handoff!
@@ -5997,12 +6408,27 @@ fn acp_idle_config_notifications_update_session_without_rewriting_finished_runs(
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let config = h.api("GET", &format!("/api/sessions/{sid}/config"), Value::Null);
-            if config["effective"][0]["currentValue"] == "small" { break; }
-            assert!(Instant::now() < deadline, "idle config update not reflected: {config}");
+            if config["effective"][0]["currentValue"] == "small" {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "idle config update not reflected: {config}"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(h.get(&first)["run"]["effective_config"][0]["currentValue"], "large");
-        assert_eq!(h.api("GET", &format!("/api/agents/{agent}/capabilities"), Value::Null)["config_options"], probe["config_options"]);
+        assert_eq!(
+            h.get(&first)["run"]["effective_config"][0]["currentValue"],
+            "large"
+        );
+        assert_eq!(
+            h.api(
+                "GET",
+                &format!("/api/agents/{agent}/capabilities"),
+                Value::Null
+            )["config_options"],
+            probe["config_options"]
+        );
         let next = h.api("POST", "/api/runs", json!({"agent_id":agent,"session_id":sid,"request_id":Uuid::new_v4(),"prompt":"hello","config":{"model":"large","thought_level":"high"}}))["run"].clone();
         let done = h.wait(&next, &["completed", "failed"]);
         assert_eq!(done["run"]["state"], "completed", "{done}");
@@ -6012,7 +6438,8 @@ fn acp_idle_config_notifications_update_session_without_rewriting_finished_runs(
 }
 
 #[test]
-fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_never_complete_task_without_receipt() {
+fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_never_complete_task_without_receipt()
+ {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
 
@@ -6071,12 +6498,25 @@ fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_neve
     let run_id = run_v1["run_id"].as_str().unwrap();
     let attempt_id = run_v1["attempt_id"].as_str().unwrap();
     for (sequence, event) in [
-        (10001, json!({"type":"tool","name":"edit","call_id":"legacy-edit","complete":false,"input":{"path":"example.rs"}})),
-        (10002, json!({"type":"tool","name":"edit","call_id":"legacy-edit","complete":true,"output":{"details":{"diff":"- 2 old\n+ 2 new"}}})),
-        (10003, json!({"type":"error","code":"execution","message":"Codex rejected thread/resume: no rollout found for thread id"})),
+        (
+            10001,
+            json!({"type":"tool","name":"edit","call_id":"legacy-edit","complete":false,"input":{"path":"example.rs"}}),
+        ),
+        (
+            10002,
+            json!({"type":"tool","name":"edit","call_id":"legacy-edit","complete":true,"output":{"details":{"diff":"- 2 old\n+ 2 new"}}}),
+        ),
+        (
+            10003,
+            json!({"type":"error","code":"execution","message":"Codex rejected thread/resume: no rollout found for thread id"}),
+        ),
     ] {
-        let payload = json!({"sequence":sequence,"run_id":run_id,"attempt_id":attempt_id,"event":event});
-        h.sql(&format!("INSERT INTO local_events(run_id,sequence,payload) VALUES('{run_id}',{sequence},'{}')", payload.to_string().replace("\u{27}", "''")));
+        let payload =
+            json!({"sequence":sequence,"run_id":run_id,"attempt_id":attempt_id,"event":event});
+        h.sql(&format!(
+            "INSERT INTO local_events(run_id,sequence,payload) VALUES('{run_id}',{sequence},'{}')",
+            payload.to_string().replace("\u{27}", "''")
+        ));
     }
     let history = h.get(&run_v1);
     let events = history["events"].as_array().unwrap();
@@ -6085,7 +6525,12 @@ fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_neve
     assert_eq!(change["event"]["file_changes"][0]["lines"][1]["next"], 2);
     let error = events.iter().find(|e| e["sequence"] == 10003).unwrap();
     assert_eq!(error["event"]["code"], "session_history_missing");
-    assert!(!error["event"]["message"].as_str().unwrap().contains("Codex"));
+    assert!(
+        !error["event"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Codex")
+    );
 
     let cli_cfg_v2: Value =
         serde_json::from_str(&h.ok(&["session", "config", "get", sid_v2, "--json"])).unwrap();
@@ -6106,7 +6551,10 @@ fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_neve
 
     // 4. Autonomous turn after Idle records origin='autonomous' with empty prompt and NO fabricated user message
     let auto_run = h.start("agent-v2", "autonomous-after-idle", None);
-    assert_eq!(auto_run["state"], "queued", "anomalous background retains the directory lock");
+    assert_eq!(
+        auto_run["state"], "queued",
+        "anomalous background retains the directory lock"
+    );
     h.ok(&["session", "stop", sid_v2, "--json"]);
     let auto_done = h.wait(&auto_run, &["completed", "failed"]);
     assert_eq!(auto_done["run"]["state"], "completed", "{auto_done}");
@@ -6135,9 +6583,18 @@ fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_neve
     );
     let deadline = Instant::now() + Duration::from_secs(5);
     let usage = loop {
-        let usage = h.api("GET", &format!("/api/sessions/{auto_sid}/usage"), Value::Null);
-        if usage["turns"].as_array().unwrap().len() == 2 { break usage; }
-        assert!(Instant::now() < deadline, "autonomous usage must be persisted: {usage}");
+        let usage = h.api(
+            "GET",
+            &format!("/api/sessions/{auto_sid}/usage"),
+            Value::Null,
+        );
+        if usage["turns"].as_array().unwrap().len() == 2 {
+            break usage;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "autonomous usage must be persisted: {usage}"
+        );
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(usage["turns"][1]["model"], "large");
@@ -6181,11 +6638,9 @@ fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_neve
         json!({"action":"start"}),
     );
     let settled = h.wait_workflow(|s| {
-        s["tasks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["id"] == tid && !matches!(t["status"].as_str(), Some("pending" | "in_progress")))
+        s["tasks"].as_array().unwrap().iter().any(|t| {
+            t["id"] == tid && !matches!(t["status"].as_str(), Some("pending" | "in_progress"))
+        })
     });
     let final_task = settled["tasks"]
         .as_array()
@@ -6230,33 +6685,62 @@ fn acp_inbox_dispatch_recovers_and_slow_steer_does_not_lock_workflow() {
         thread::sleep(Duration::from_millis(20));
     }
     thread::scope(|scope| {
-        let pending = scope.spawn(|| h.api("POST", &inbox_path, json!({"delivery_mode":"steer","body":"delayed ack"})));
+        let pending = scope.spawn(|| {
+            h.api(
+                "POST",
+                &inbox_path,
+                json!({"delivery_mode":"steer","body":"delayed ack"}),
+            )
+        });
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !std::fs::read_to_string(&trace).unwrap_or_default().contains("delayed ack") {
+        while !std::fs::read_to_string(&trace)
+            .unwrap_or_default()
+            .contains("delayed ack")
+        {
             assert!(Instant::now() < deadline, "Steer did not reach agent");
             thread::sleep(Duration::from_millis(10));
         }
         let start = Instant::now();
         h.api("GET", "/api/tasks", Value::Null);
-        assert!(start.elapsed() < Duration::from_millis(900), "Workflow blocked by Steer");
+        assert!(
+            start.elapsed() < Duration::from_millis(900),
+            "Workflow blocked by Steer"
+        );
         assert_eq!(pending.join().unwrap()["message"]["state"], "accepted");
     });
-    assert_eq!(h.wait(&run, &["completed", "failed"])["run"]["state"], "completed");
+    assert_eq!(
+        h.wait(&run, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
 
     let auto_run = h.start("recover-v2", "autonomous-after-idle", Some(sid));
-    assert_eq!(h.wait(&auto_run, &["completed", "failed"])["run"]["state"], "completed");
+    assert_eq!(
+        h.wait(&auto_run, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     while h.api("GET", &state_path, Value::Null)["foreground_state"] != "running" {
         assert!(Instant::now() < deadline, "autonomous turn did not start");
         thread::sleep(Duration::from_millis(10));
     }
-    let queued = h.api("POST", &inbox_path, json!({"delivery_mode":"queue","body":"after autonomous"}));
+    let queued = h.api(
+        "POST",
+        &inbox_path,
+        json!({"delivery_mode":"queue","body":"after autonomous"}),
+    );
     let id = queued["message"]["id"].as_str().unwrap();
     let wait_delivered = |id: &str| {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let inbox = h.api("GET", &inbox_path, Value::Null);
-            if inbox["messages"].as_array().unwrap().iter().any(|m| m["id"] == id && m["state"] == "delivered") { break; }
+            if inbox["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["id"] == id && m["state"] == "delivered")
+            {
+                break;
+            }
             assert!(Instant::now() < deadline, "queue stranded: {inbox}");
             thread::sleep(Duration::from_millis(30));
         }
@@ -6265,7 +6749,9 @@ fn acp_inbox_dispatch_recovers_and_slow_steer_does_not_lock_workflow() {
 
     // Simulate persisted state at a crash boundary after the old process is gone.
     h.ok(&["daemon", "stop"]);
-    h.sql(&format!("UPDATE local_sessions SET blocked=1 WHERE id='{sid}'"));
+    h.sql(&format!(
+        "UPDATE local_sessions SET blocked=1 WHERE id='{sid}'"
+    ));
     h.sql(&format!("UPDATE acp_session_state SET foreground_state='unknown',replaying=1 WHERE session_id='{sid}'"));
     h.sql(&format!("INSERT INTO acp_inbox_messages(id,session_id,seq,sender_kind,delivery_mode,body,state) VALUES('restart-queue','{sid}',100,'user','queue','after restart','queued')"));
     h.ok(&["daemon", "start"]);
@@ -6334,10 +6820,9 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
     .unwrap();
     assert_eq!(notify_res["message"]["state"], "unread");
     let notify_id = notify_res["message"]["id"].as_str().unwrap();
-    let read_res: Value = serde_json::from_str(&h.ok(&[
-        "session", "inbox", "read", sid1, notify_id, "--json",
-    ]))
-    .unwrap();
+    let read_res: Value =
+        serde_json::from_str(&h.ok(&["session", "inbox", "read", sid1, notify_id, "--json"]))
+            .unwrap();
     assert_eq!(read_res["message"]["state"], "read");
 
     // Set session config to small, enqueue msg1 with idempotency key, then change config to large
@@ -6399,22 +6884,44 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
 
     // Enqueue q2 (to withdraw) and q3
     let q2: Value = serde_json::from_str(&h.ok(&[
-        "session", "inbox", "send", sid1, "withdraw me", "--mode", "queue", "--json",
+        "session",
+        "inbox",
+        "send",
+        sid1,
+        "withdraw me",
+        "--mode",
+        "queue",
+        "--json",
     ]))
     .unwrap();
     let q2_id = q2["message"]["id"].as_str().unwrap();
     h.ok(&["session", "inbox", "withdraw", sid1, q2_id, "--json"]);
     let q3: Value = serde_json::from_str(&h.ok(&[
-        "session", "inbox", "send", sid1, "third queued", "--mode", "queue", "--json",
+        "session",
+        "inbox",
+        "send",
+        sid1,
+        "third queued",
+        "--mode",
+        "queue",
+        "--json",
     ]))
     .unwrap();
     let q3_id = q3["message"]["id"].as_str().unwrap();
 
     h.ok(&["session", "config", "reset", sid1, "--json"]);
-    let queued_default = h.api("POST", &format!("/api/sessions/{sid1}/inbox"), json!({"delivery_mode":"queue","body":"queued with default model"}));
+    let queued_default = h.api(
+        "POST",
+        &format!("/api/sessions/{sid1}/inbox"),
+        json!({"delivery_mode":"queue","body":"queued with default model"}),
+    );
     let default_id = queued_default["message"]["id"].as_str().unwrap();
     assert!(queued_default["message"]["config_snapshot"]["model"].is_null());
-    h.api("PUT", &format!("/api/sessions/{sid1}/config"), json!({"config":{"model":"small"}}));
+    h.api(
+        "PUT",
+        &format!("/api/sessions/{sid1}/config"),
+        json!({"config":{"model":"small"}}),
+    );
 
     // Explicit Stop: cancels active run, pauses auto-dispatch, preserves q1 & q3 as queued!
     let stopped: Value = serde_json::from_str(&h.ok(&["session", "stop", sid1, "--json"])).unwrap();
@@ -6445,13 +6952,22 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
     loop {
         let list = h.api("GET", &format!("/api/sessions/{sid1}/inbox"), Value::Null);
         let msgs = list["messages"].as_array().unwrap();
-        let m1_done = msgs.iter().any(|m| m["id"] == q1_id && m["state"] == "delivered");
-        let m3_done = msgs.iter().any(|m| m["id"] == q3_id && m["state"] == "delivered");
-        let default_done = msgs.iter().any(|m| m["id"] == default_id && m["state"] == "delivered");
+        let m1_done = msgs
+            .iter()
+            .any(|m| m["id"] == q1_id && m["state"] == "delivered");
+        let m3_done = msgs
+            .iter()
+            .any(|m| m["id"] == q3_id && m["state"] == "delivered");
+        let default_done = msgs
+            .iter()
+            .any(|m| m["id"] == default_id && m["state"] == "delivered");
         if m1_done && m3_done && default_done {
             break;
         }
-        assert!(Instant::now() < deadline, "queued messages did not drain after resume: {list}");
+        assert!(
+            Instant::now() < deadline,
+            "queued messages did not drain after resume: {list}"
+        );
         std::thread::sleep(Duration::from_millis(80));
     }
     let history = h.api(
@@ -6464,14 +6980,23 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
     assert!(prompts.contains(&"first queued edited"), "{prompts:?}");
     assert!(prompts.contains(&"third queued"), "{prompts:?}");
     assert!(!prompts.contains(&"withdraw me"), "{prompts:?}");
-    let q1_run = runs.iter().find(|r| r["prompt"] == "first queued edited").unwrap();
+    let q1_run = runs
+        .iter()
+        .find(|r| r["prompt"] == "first queued edited")
+        .unwrap();
     assert_eq!(
         q1_run["run"]["effective_config"][0]["currentValue"], "small",
         "queued message must honor saved config_snapshot: {q1_run}"
     );
 
-    let default_run = runs.iter().find(|r| r["prompt"] == "queued with default model").unwrap();
-    assert_eq!(default_run["run"]["effective_config"][0]["currentValue"], "large", "an omitted queued override must not acquire a later desired config");
+    let default_run = runs
+        .iter()
+        .find(|r| r["prompt"] == "queued with default model")
+        .unwrap();
+    assert_eq!(
+        default_run["run"]["effective_config"][0]["currentValue"], "large",
+        "an omitted queued override must not acquire a later desired config"
+    );
 
     // 2. v2 Steer: live mid-turn prompt with NO session/cancel, rejects conflicting config, never steals Queue!
     let run2 = h.start("v2-inbox", "steer-window", None);
@@ -6492,7 +7017,10 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
         &format!("/api/sessions/{sid2}/inbox"),
         json!({"delivery_mode":"steer","body":"bad cfg","config_snapshot":{"model":"small"}}),
     );
-    assert_ne!(conflict_status, 200, "conflicting Steer config must be rejected: {conflict_body}");
+    assert_ne!(
+        conflict_status, 200,
+        "conflicting Steer config must be rejected: {conflict_body}"
+    );
 
     // Valid Steer on v2 succeeds with protocol_message_id distinct from Rein message ID!
     let steer_ok = h.api(
@@ -6504,7 +7032,9 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
     assert!(
         steer_ok["message"]["protocol_message_id"]
             .as_str()
-            .is_some_and(|p| p.starts_with("v2-steer-") && p != steer_ok["message"]["id"].as_str().unwrap()),
+            .is_some_and(
+                |p| p.starts_with("v2-steer-") && p != steer_ok["message"]["id"].as_str().unwrap()
+            ),
         "Rein ID and protocol messageId must be tracked separately: {steer_ok}"
     );
 
@@ -6539,17 +7069,41 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
         {
             break;
         }
-        assert!(Instant::now() < deadline, "v2 queued message did not deliver after Steer turn: {list}");
+        assert!(
+            Instant::now() < deadline,
+            "v2 queued message did not deliver after Steer turn: {list}"
+        );
         std::thread::sleep(Duration::from_millis(80));
     }
 
     let v2_inbox = h.api("GET", &format!("/api/sessions/{sid2}/inbox"), Value::Null);
-    let queue_message = v2_inbox["messages"].as_array().unwrap().iter().find(|message| message["id"] == v2_q_id).unwrap();
-    assert!(queue_message["protocol_message_id"].as_str().is_some_and(|mid| mid.starts_with("v2-msg-")));
-    let deliveries: Vec<_> = v2_inbox["deliveries"].as_array().unwrap().iter().filter(|delivery| delivery["message_id"] == v2_q_id).collect();
-    assert_eq!(deliveries.len(), 1, "each queued attempt has exactly one linked delivery");
+    let queue_message = v2_inbox["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["id"] == v2_q_id)
+        .unwrap();
+    assert!(
+        queue_message["protocol_message_id"]
+            .as_str()
+            .is_some_and(|mid| mid.starts_with("v2-msg-"))
+    );
+    let deliveries: Vec<_> = v2_inbox["deliveries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|delivery| delivery["message_id"] == v2_q_id)
+        .collect();
+    assert_eq!(
+        deliveries.len(),
+        1,
+        "each queued attempt has exactly one linked delivery"
+    );
     assert_eq!(deliveries[0]["state"], "acked");
-    assert_eq!(deliveries[0]["protocol_message_id"], queue_message["protocol_message_id"]);
+    assert_eq!(
+        deliveries[0]["protocol_message_id"],
+        queue_message["protocol_message_id"]
+    );
     assert_eq!(deliveries[0]["turn_id"], queue_message["turn_id"]);
     assert!(deliveries[0]["run_id"].is_string());
 
@@ -6575,7 +7129,12 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
     assert_eq!(after_restart["session_state"]["auto_dispatch_paused"], true);
     // Resume blocked until uncertain delivery is explicitly resolved
     assert_ne!(
-        h.http("POST", &format!("/api/sessions/{sid1}/inbox/resume"), Value::Null).0,
+        h.http(
+            "POST",
+            &format!("/api/sessions/{sid1}/inbox/resume"),
+            Value::Null
+        )
+        .0,
         200
     );
     h.ok(&[
@@ -6655,7 +7214,11 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
         .clone();
     let _ = task_a;
     let live_tid = task_live["id"].as_str().unwrap();
-    h.api("POST", &format!("/api/tasks/{live_tid}/action"), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{live_tid}/action"),
+        json!({"action":"start"}),
+    );
     let running_wf = h.wait_workflow(|s| {
         s["tasks"]
             .as_array()
@@ -6691,7 +7254,10 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(!bearer.is_empty(), "expected active scoped bearer token for {live_rid}");
+    assert!(
+        !bearer.is_empty(),
+        "expected active scoped bearer token for {live_rid}"
+    );
     let base = h.url();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let client = reqwest::Client::new();
@@ -6724,16 +7290,23 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
             .status()
             .as_u16()
     });
-    assert_ne!(cross_status, 200, "cross-requirement A2A inbox delivery must be denied");
+    assert_ne!(
+        cross_status, 200,
+        "cross-requirement A2A inbox delivery must be denied"
+    );
 
     // Supplying an in-scope task_id cannot grant access to a foreign target session.
-    let forged_task_status = rt.block_on(async {
-        client.post(format!("{base}/api/sessions/{foreign_sid}/inbox"))
+    let forged_task_status =
+        rt.block_on(async {
+            client.post(format!("{base}/api/sessions/{foreign_sid}/inbox"))
             .header("Authorization", format!("Bearer {bearer}"))
             .json(&json!({"delivery_mode":"notify","body":"forged target task","task_id":live_tid}))
             .send().await.unwrap().status().as_u16()
-    });
-    assert_ne!(forged_task_status, 200, "caller-supplied task_id must not authorize a foreign session");
+        });
+    assert_ne!(
+        forged_task_status, 200,
+        "caller-supplied task_id must not authorize a foreign session"
+    );
 
     // Spoofed sender_id MUST be rejected!
     let spoof_status = rt.block_on(async {
@@ -6765,35 +7338,70 @@ fn acp_final_receipt_preserves_queue_when_handoff_materialization_temporarily_fa
     h.ok(&["daemon", "start"]);
     h.workflow_agent("fixture", "worker");
     let work = h.0.path().join("worker");
-    h.api("POST", "/api/agents/roles", json!({"main_agent":"worker","coding_agents":["worker"],"automatic":false}));
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"worker","coding_agents":["worker"],"automatic":false}),
+    );
     let project = Uuid::new_v4();
-    h.api("POST", "/api/projects", json!({"project":{"id":project,"name":"Receipt Project","directories":[work]}}));
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":project,"name":"Receipt Project","directories":[work]}}),
+    );
     let requirement = h.requirement(project, "Receipt Recovery");
     std::fs::write(work.join("hold-task"), "1").unwrap();
     let task = h.api("POST", "/api/tasks", json!({"requirement_id":requirement,"title":"Receipt","description":"no-receipt-task","role":"coding"}))["task"].clone();
     let tid = task["id"].as_str().unwrap();
-    h.api("POST", &format!("/api/tasks/{tid}/action"), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{tid}/action"),
+        json!({"action":"start"}),
+    );
     let workflow = h.wait_workflow(|s| s["tasks"][0]["run_id"].is_string());
     let rid = workflow["tasks"][0]["run_id"].as_str().unwrap();
     let run = h.api("GET", &format!("/api/runs/{rid}"), Value::Null)["run"].clone();
     let sid = run["session_id"].as_str().unwrap();
-    let queued = h.api("POST", &format!("/api/sessions/{sid}/inbox"), json!({"delivery_mode":"queue","body":"must stay queued"}));
-    let handoff_path = h.0.path().join("tasks").join(task["directory"].as_str().unwrap()).join(format!("task-{tid}-a1-coding-handoff.md"));
+    let queued = h.api(
+        "POST",
+        &format!("/api/sessions/{sid}/inbox"),
+        json!({"delivery_mode":"queue","body":"must stay queued"}),
+    );
+    let handoff_path =
+        h.0.path()
+            .join("tasks")
+            .join(task["directory"].as_str().unwrap())
+            .join(format!("task-{tid}-a1-coding-handoff.md"));
     std::fs::create_dir(&handoff_path).unwrap();
     // Simulate a durable receipt whose artifact is temporarily blocked by a filesystem error.
     h.sql(&format!("INSERT INTO acp_task_reports(run_id,task_id,result,handoff_body) VALUES('{rid}','{tid}','{{\"outcome\":\"passed\",\"summary\":\"done\",\"evidence\":\"verified\",\"responsible_task_id\":null}}','Receipt handoff')"));
     std::fs::remove_file(work.join("hold-task")).unwrap();
     h.wait(&run, &["completed", "failed"]);
-    let pending = h.wait_workflow(|s| s["tasks"][0]["error"].as_str().is_some_and(|error| error.contains("handoff materialization failed")));
+    let pending = h.wait_workflow(|s| {
+        s["tasks"][0]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("handoff materialization failed"))
+    });
     assert_eq!(pending["tasks"][0]["run_id"], rid);
     let inbox = h.api("GET", &format!("/api/sessions/{sid}/inbox"), Value::Null);
     assert_eq!(inbox["messages"][0]["id"], queued["message"]["id"]);
     assert_eq!(inbox["messages"][0]["state"], "queued");
-    assert_ne!(h.http("POST", &format!("/api/sessions/{sid}/inbox"), json!({"delivery_mode":"queue","body":"late"})).0, 200);
+    assert_ne!(
+        h.http(
+            "POST",
+            &format!("/api/sessions/{sid}/inbox"),
+            json!({"delivery_mode":"queue","body":"late"})
+        )
+        .0,
+        200
+    );
     std::fs::remove_dir(&handoff_path).unwrap();
     let settled = h.wait_workflow(|s| s["tasks"][0]["status"] == "done");
     assert_eq!(settled["tasks"][0]["result"]["outcome"], "passed");
-    assert_eq!(std::fs::read_to_string(handoff_path).unwrap(), "Receipt handoff");
+    assert_eq!(
+        std::fs::read_to_string(handoff_path).unwrap(),
+        "Receipt handoff"
+    );
 }
 
 #[test]
@@ -6832,7 +7440,11 @@ fn acp_taskrun_inbox_settlement_matrix_receipt_queue_notify_stop_and_no_cross_at
     )["task"]
         .clone();
     let tid_a = task_a["id"].as_str().unwrap();
-    h.api("POST", &format!("/api/tasks/{tid_a}/action"), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{tid_a}/action"),
+        json!({"action":"start"}),
+    );
     let wf_a = h.wait_workflow(|s| {
         s["tasks"]
             .as_array()
@@ -6874,7 +7486,10 @@ fn acp_taskrun_inbox_settlement_matrix_receipt_queue_notify_stop_and_no_cross_at
         .iter()
         .find(|t| t["id"] == tid_a)
         .unwrap();
-    assert_eq!(done_a["attempt"], 1, "queued follow-up must complete within same attempt a1");
+    assert_eq!(
+        done_a["attempt"], 1,
+        "queued follow-up must complete within same attempt a1"
+    );
     assert_eq!(done_a["result"]["outcome"], "passed");
     assert_eq!(
         done_a["result"]["summary"],
@@ -6892,7 +7507,8 @@ fn acp_taskrun_inbox_settlement_matrix_receipt_queue_notify_stop_and_no_cross_at
     h.ok(&["daemon", "start"]);
     h.wait_workflow(|state| {
         state["tasks"].as_array().unwrap().iter().any(|task| {
-            task["id"] == tid_a && task["status"] == "done"
+            task["id"] == tid_a
+                && task["status"] == "done"
                 && task["last_run_id"] == done_a["last_run_id"]
         })
     });
@@ -6903,7 +7519,10 @@ fn acp_taskrun_inbox_settlement_matrix_receipt_queue_notify_stop_and_no_cross_at
         &format!("/api/sessions/{sid_a}/inbox"),
         json!({"delivery_mode":"queue","body":"too late"}),
     );
-    assert_ne!(closed_status, 200, "closed/settled task attempt must reject new enqueue");
+    assert_ne!(
+        closed_status, 200,
+        "closed/settled task attempt must reject new enqueue"
+    );
 
     // Case B: Receipt arrives first while a queued message is waiting -> settles Done & preserves queued message (NOT dispatched!)
     std::fs::write(work.join("hold-task"), "1").unwrap();
@@ -6914,7 +7533,11 @@ fn acp_taskrun_inbox_settlement_matrix_receipt_queue_notify_stop_and_no_cross_at
     )["task"]
         .clone();
     let tid_b = task_b["id"].as_str().unwrap();
-    h.api("POST", &format!("/api/tasks/{tid_b}/action"), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{tid_b}/action"),
+        json!({"action":"start"}),
+    );
     let wf_b = h.wait_workflow(|s| {
         s["tasks"]
             .as_array()
@@ -6969,7 +7592,11 @@ fn acp_taskrun_inbox_settlement_matrix_receipt_queue_notify_stop_and_no_cross_at
     )["task"]
         .clone();
     let tid_c = task_c["id"].as_str().unwrap();
-    h.api("POST", &format!("/api/tasks/{tid_c}/action"), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{tid_c}/action"),
+        json!({"action":"start"}),
+    );
     let wf_c = h.wait_workflow(|s| {
         s["tasks"]
             .as_array()
@@ -7024,7 +7651,11 @@ fn acp_taskrun_inbox_settlement_matrix_receipt_queue_notify_stop_and_no_cross_at
     )["task"]
         .clone();
     let tid_d = task_d["id"].as_str().unwrap();
-    h.api("POST", &format!("/api/tasks/{tid_d}/action"), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{tid_d}/action"),
+        json!({"action":"start"}),
+    );
     let wf_d = h.wait_workflow(|s| {
         s["tasks"]
             .as_array()
@@ -7051,7 +7682,11 @@ fn acp_taskrun_inbox_settlement_matrix_receipt_queue_notify_stop_and_no_cross_at
     );
     let q_d_id = q_d["message"]["id"].as_str().unwrap().to_owned();
     // Explicitly stop the task
-    h.api("POST", &format!("/api/tasks/{tid_d}/action"), json!({"action":"stop"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{tid_d}/action"),
+        json!({"action":"stop"}),
+    );
     let _ = std::fs::remove_file(work.join("hold-task"));
     h.wait_workflow(|s| {
         s["tasks"]
@@ -7061,13 +7696,15 @@ fn acp_taskrun_inbox_settlement_matrix_receipt_queue_notify_stop_and_no_cross_at
             .any(|t| t["id"] == tid_d && t["status"] == "todo" && t["paused"] == true)
     });
     // Start attempt a2 (which will run without receipt) -> MUST NOT auto-claim a1's preserved message!
-    h.api("POST", &format!("/api/tasks/{tid_d}/action"), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{tid_d}/action"),
+        json!({"action":"start"}),
+    );
     let wf_d2 = h.wait_workflow(|s| {
-        s["tasks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["id"] == tid_d && t["attempt"] == 2 && t["status"] == "todo" && t["paused"] == true)
+        s["tasks"].as_array().unwrap().iter().any(|t| {
+            t["id"] == tid_d && t["attempt"] == 2 && t["status"] == "todo" && t["paused"] == true
+        })
     });
     let task_d2 = wf_d2["tasks"]
         .as_array()
@@ -7084,7 +7721,10 @@ fn acp_taskrun_inbox_settlement_matrix_receipt_queue_notify_stop_and_no_cross_at
         &format!("/api/sessions/{sid_d}/inbox"),
         json!({"delivery_mode":"queue","body":"late input for attempt one"}),
     );
-    assert!(status >= 400, "old attempt accepted as ordinary chat: {error}");
+    assert!(
+        status >= 400,
+        "old attempt accepted as ordinary chat: {error}"
+    );
     let inbox_d = h.api("GET", &format!("/api/sessions/{sid_d}/inbox"), Value::Null);
     assert_eq!(
         inbox_d["messages"]
@@ -7199,7 +7839,11 @@ fn acp_config_removes_legacy_modes_rejects_unsupported_and_silent_swap_and_pause
     let r2_done = h.wait(&r2, &["completed", "failed"]);
     assert_eq!(r2_done["run"]["state"], "completed");
     // Turn 1's finished record MUST still show model=large (never rewritten by Turn 2's ConfigOptionUpdate!)
-    let r1_after = h.api("GET", &format!("/api/runs/{}", r1["run_id"].as_str().unwrap()), Value::Null);
+    let r1_after = h.api(
+        "GET",
+        &format!("/api/runs/{}", r1["run_id"].as_str().unwrap()),
+        Value::Null,
+    );
     assert_eq!(
         r1_after["run"]["effective_config"][0]["currentValue"], "large",
         "ConfigOptionUpdate must never rewrite finished run history: {r1_after}"
@@ -7226,7 +7870,10 @@ fn acp_config_removes_legacy_modes_rejects_unsupported_and_silent_swap_and_pause
         {
             break;
         }
-        assert!(Instant::now() < deadline, "invalid queued config must pause session: {st}");
+        assert!(
+            Instant::now() < deadline,
+            "invalid queued config must pause session: {st}"
+        );
         std::thread::sleep(Duration::from_millis(60));
     }
     let inbox = h.api("GET", &format!("/api/sessions/{sid}/inbox"), Value::Null);
@@ -7284,8 +7931,7 @@ fn acp_quota_context_turn_usage_cost_dedup_fork_exhausted_and_cli() {
     assert_eq!(q_pushed["pools"][0]["meters"][0]["usedPercent"], 80.0);
 
     let sid = r1["session_id"].as_str().unwrap();
-    let s_usage: Value =
-        serde_json::from_str(&h.ok(&["session", "usage", sid, "--json"])).unwrap();
+    let s_usage: Value = serde_json::from_str(&h.ok(&["session", "usage", sid, "--json"])).unwrap();
     assert_eq!(s_usage["context"]["used"], 4096, "{s_usage}");
     assert_eq!(s_usage["context"]["size"], 128000, "{s_usage}");
     assert_eq!(s_usage["totals"]["total_tokens"], 20, "{s_usage}");
@@ -7323,12 +7969,18 @@ fn acp_quota_context_turn_usage_cost_dedup_fork_exhausted_and_cli() {
     );
 
     // 2. Empty snapshot -> unreported; Real zero -> ok; Query failure -> query_failed (normal run still succeeds!); Unsupported -> unsupported (normal run still succeeds!)
-    make_agent("q-empty", json!({"REIN_FAKE_ACP_VERSION": "2", "REIN_FAKE_QUOTA": "empty"}));
+    make_agent(
+        "q-empty",
+        json!({"REIN_FAKE_ACP_VERSION": "2", "REIN_FAKE_QUOTA": "empty"}),
+    );
     let qe: Value =
         serde_json::from_str(&h.ok(&["agent", "quota", "q-empty", "--refresh", "--json"])).unwrap();
     assert_eq!(qe["status"], "unreported", "{qe}");
 
-    make_agent("q-zero", json!({"REIN_FAKE_ACP_VERSION": "2", "REIN_FAKE_QUOTA": "zero"}));
+    make_agent(
+        "q-zero",
+        json!({"REIN_FAKE_ACP_VERSION": "2", "REIN_FAKE_QUOTA": "zero"}),
+    );
     let qz: Value =
         serde_json::from_str(&h.ok(&["agent", "quota", "q-zero", "--refresh", "--json"])).unwrap();
     assert_eq!(qz["status"], "ok", "{qz}");
@@ -7336,7 +7988,8 @@ fn acp_quota_context_turn_usage_cost_dedup_fork_exhausted_and_cli() {
 
     // Changing a credential value while retaining its key invalidates the previous account snapshot.
     let zero_agent_path = h.0.path().join("agents/q-zero.json");
-    let mut zero_agent: Value = serde_json::from_slice(&std::fs::read(&zero_agent_path).unwrap()).unwrap();
+    let mut zero_agent: Value =
+        serde_json::from_slice(&std::fs::read(&zero_agent_path).unwrap()).unwrap();
     zero_agent["env"]["REIN_FAKE_QUOTA"] = json!("multi");
     std::fs::write(&zero_agent_path, zero_agent.to_string()).unwrap();
     let rotated = h.api("GET", "/api/agents/q-zero/quota", Value::Null);
@@ -7346,7 +7999,10 @@ fn acp_quota_context_turn_usage_cost_dedup_fork_exhausted_and_cli() {
     assert_eq!(refreshed["status"], "ok");
     assert_eq!(refreshed["pools"].as_array().unwrap().len(), 2);
 
-    make_agent("q-fail", json!({"REIN_FAKE_ACP_VERSION": "2", "REIN_FAKE_QUOTA": "fail"}));
+    make_agent(
+        "q-fail",
+        json!({"REIN_FAKE_ACP_VERSION": "2", "REIN_FAKE_QUOTA": "fail"}),
+    );
     let qf: Value =
         serde_json::from_str(&h.ok(&["agent", "quota", "q-fail", "--refresh", "--json"])).unwrap();
     assert_eq!(qf["status"], "query_failed", "{qf}");
@@ -7381,10 +8037,16 @@ fn acp_quota_context_turn_usage_cost_dedup_fork_exhausted_and_cli() {
         json!({"REIN_FAKE_ACP_VERSION": "2", "REIN_FAKE_USAGE_MODE": "cost_reset"}),
     );
     let cr1 = h.start("q-reset", "hello", None);
-    assert_eq!(h.wait(&cr1, &["completed", "failed"])["run"]["state"], "completed");
+    assert_eq!(
+        h.wait(&cr1, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
     let cr_sid = cr1["session_id"].as_str().unwrap();
     let cr2 = h.start("q-reset", "hello", Some(cr_sid));
-    assert_eq!(h.wait(&cr2, &["completed", "failed"])["run"]["state"], "completed");
+    assert_eq!(
+        h.wait(&cr2, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
     let cr_usage: Value =
         serde_json::from_str(&h.ok(&["session", "usage", cr_sid, "--json"])).unwrap();
     assert_eq!(cr_usage["turns"].as_array().unwrap().len(), 2, "{cr_usage}");
@@ -7414,7 +8076,11 @@ fn acp_quota_context_turn_usage_cost_dedup_fork_exhausted_and_cli() {
     )["task"]
         .clone();
     let tid = task["id"].as_str().unwrap();
-    h.api("POST", &format!("/api/tasks/{tid}/action"), json!({"action":"start"}));
+    h.api(
+        "POST",
+        &format!("/api/tasks/{tid}/action"),
+        json!({"action":"start"}),
+    );
     h.wait_workflow(|s| {
         s["tasks"]
             .as_array()
@@ -7427,4 +8093,318 @@ fn acp_quota_context_turn_usage_cost_dedup_fork_exhausted_and_cli() {
     assert_eq!(t_usage["totals"]["thought_tokens"], 20, "{t_usage}");
     assert_eq!(t_usage["totals"]["cached_read_tokens"], 30, "{t_usage}");
     assert!((t_usage["cost_by_currency"]["USD"].as_f64().unwrap() - 0.04).abs() < 1e-6);
+}
+
+#[test]
+fn system_one_shadow_confirmed_actions_and_discussion_use_durable_group_routes() {
+    use axum::{Json, Router, routing::post};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    runtime.spawn(async move {
+        let listener=tokio::net::TcpListener::from_std(listener).unwrap();
+        axum::serve(listener, Router::new().route("/systemone",post(move |headers:axum::http::HeaderMap,Json(body):Json<Value>| {
+            let counted=counted.clone();
+            async move {
+                assert_eq!(headers["authorization"],"Bearer mock");
+                assert_eq!(headers["ark-beta-systemone-api"],"true");
+                counted.fetch_add(1,Ordering::SeqCst);
+                let message=body["state"]["message"].as_str().unwrap_or("");
+                if message.contains("slow route") {tokio::time::sleep(Duration::from_millis(800)).await;}
+
+                if message.contains("invalid response") {
+                    return Json(json!({"answers":{}}));
+                }
+                let mut answers=serde_json::Map::new();
+                for (key,question) in body["questions"].as_object().unwrap() {
+                    let criteria=question["criteria"].as_object().unwrap();
+                    let selected=match key.as_str() {
+                        "intent" if message.contains("create login") || message.contains("实现登录") && !message.contains("多久") && !message.contains("先别")=>"create_task",
+                        "intent" if message.contains("status of login")=>"task_status",
+                        "intent" if message.contains("discuss topic")=>"discuss",
+                        "intent"=>"consult",
+                        "atomic" if message.contains("create login") || message.contains("实现登录") && !message.contains("多久") && !message.contains("先别")=>"yes",
+                        "atomic"=>"no",
+                        "interaction" if message.contains("discuss topic")=>"discussion",
+                        "interaction"=>"single",
+                         "continuity" if message.contains("那性能呢")=>"continue",
+                        "continuity"=>"new",
+                        "recipient" if message.contains("那性能呢")=>criteria.iter().find(|(_,value)|**value=="worker").map(|(key,_)|key.as_str()).unwrap_or("none"),
+                        "state"=>"summary",
+                        "discussion_context" if message.contains("补充约束")=>"continue",
+                        _=>"none",
+                    };
+                    assert!(criteria.contains_key(selected),"{key} {selected}");
+                    let probabilities:serde_json::Map<String,Value>=criteria.keys().map(|option|(option.clone(),json!(if option==selected {1.0}else{0.0}))).collect();
+                    let confidence=if key=="intent" && message.contains("那性能呢"){0.82}else{0.99};
+                    answers.insert(key.clone(),json!({"type":"choice","choice":selected,"confidence":confidence,"probabilities":probabilities}));
+                }
+                Json(json!({"answers":answers}))
+            }
+        }))).await.unwrap();
+    });
+
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("fixture", "coordinator");
+    h.workflow_agent("fixture", "worker");
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"coordinator","coding_agents":["worker"],"automatic":false}),
+    );
+    let project = Uuid::new_v4();
+    h.api("POST","/api/projects",json!({"project":{"id":project,"name":"Decision test","directories":[h.0.path().join("worker")]}}));
+    let requirement = h.requirement(project, "Group decisions");
+    let path = format!("/api/requirements/{requirement}/chat");
+    let config = |enabled: bool, shadow: bool| {
+        h.api("PUT","/api/decision/settings",json!({"enabled":enabled,"shadow":shadow,"url":format!("http://{address}/systemone"),"api_key":"mock"}))
+    };
+    let post = |content: &str| {
+        h.api("POST",&path,json!({"request_id":Uuid::new_v4(),"routing":"auto","parts":[{"type":"mention","agent_id":"worker"},{"type":"text","text":content}]}))
+    };
+    let wait_route = |message: &Value, status: &str| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let group = h.api("GET", &path, Value::Null);
+            if let Some(route) = group["routes"].as_array().unwrap().iter().find(|route| {
+                route["message_id"] == message["message_id"] && route["status"] == status
+            }) {
+                break route.clone();
+            }
+            assert!(Instant::now() < deadline, "waiting for {status}: {group}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    config(false, true);
+    let plain = post("create login");
+    h.group_reply(requirement, &plain);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    config(true, true);
+    let shadow = post("create login");
+    wait_route(&shadow, "dispatched");
+    h.group_reply(requirement, &shadow);
+    assert!(h.workflow()["tasks"].as_array().unwrap().is_empty());
+    config(true, false);
+    let create = post("create login");
+    let route = wait_route(&create, "awaiting_confirmation");
+    assert_eq!(route["action"]["agent_id"], "worker");
+    assert!(h.workflow()["tasks"].as_array().unwrap().is_empty());
+    let confirm = format!("{path}/routes/{}", create["message_id"].as_str().unwrap());
+    let receipt = h.api("POST", &confirm, json!({"command":"confirm"}));
+    assert_eq!(receipt["status"], "dispatched");
+    h.api("POST", &confirm, json!({"command":"confirm"}));
+    let workflow = h.workflow();
+    let tasks = workflow["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["preferred_agent"], "worker");
+    let task_id = tasks[0]["id"].as_str().unwrap();
+    let query=h.api("POST",&path,json!({"request_id":Uuid::new_v4(),"routing":"auto","parts":[{"type":"reference","kind":"task","id":task_id,"label":"login"},{"type":"text","text":" status of login"}]}));
+    assert_eq!(
+        wait_route(&query, "dispatched")["action"]["kind"],
+        "task_status"
+    );
+    let fallback = post("invalid response");
+    wait_route(&fallback, "dispatched");
+    h.group_reply(requirement, &fallback);
+    let consult = post("how long would login take?");
+    wait_route(&consult, "dispatched");
+    h.group_reply(requirement, &consult);
+    assert_eq!(h.workflow()["tasks"].as_array().unwrap().len(), 1);
+
+    for text in ["实现登录需要多久？", "先别实现登录"] {
+        let message = post(text);
+        wait_route(&message, "dispatched");
+        h.group_reply(requirement, &message);
+    }
+    assert_eq!(h.workflow()["tasks"].as_array().unwrap().len(), 1);
+    let continued=h.api("POST",&path,json!({"request_id":Uuid::new_v4(),"routing":"auto","parts":[{"type":"text","text":"那性能呢？"}]}));
+    assert_eq!(
+        wait_route(&continued, "dispatched")["action"]["kind"],
+        "continue"
+    );
+    assert_eq!(
+        h.get(&h.group_reply(requirement, &continued))["agent_id"],
+        "worker"
+    );
+    let cancel = post("slow route create login");
+    let endpoint = format!("{path}/routes/{}", cancel["message_id"].as_str().unwrap());
+    h.api("POST", &endpoint, json!({"command":"cancel"}));
+    wait_route(&cancel, "cancelled");
+    let restart = post("slow route consult");
+    h.ok(&["daemon", "stop"]);
+    h.ok(&["daemon", "start"]);
+    wait_route(&restart, "dispatched");
+    h.group_reply(requirement, &restart);
+    let history = h.api("GET", &path, Value::Null);
+    assert_eq!(
+        history["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["reply_to"] == cancel["message_id"])
+            .count(),
+        0
+    );
+    assert_eq!(
+        history["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["reply_to"] == restart["message_id"])
+            .count(),
+        1
+    );
+    config(false, true);
+    let stopped=h.api("POST",&path,json!({"request_id":Uuid::new_v4(),"target":{"type":"discussion"},"parts":[{"type":"mention","agent_id":"worker"},{"type":"mention","agent_id":"coordinator"},{"type":"text","text":" stop this discussion"}]}));
+    let stop_path = format!(
+        "{path}/discussions/{}",
+        stopped["message_id"].as_str().unwrap()
+    );
+    h.api("POST", &stop_path, json!({"command":"stop"}));
+    h.api("POST", &stop_path, json!({"command":"stop"}));
+    assert!(h.api("GET", &path, Value::Null)["discussion"].is_null());
+    let discussed=h.api("POST",&path,json!({"request_id":Uuid::new_v4(),"target":{"type":"discussion"},"parts":[{"type":"mention","agent_id":"worker"},{"type":"mention","agent_id":"coordinator"},{"type":"text","text":" explicit discussion"}]}));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let history = h.api("GET", &path, Value::Null);
+        if history["discussion"].is_null() {
+            let messages = history["messages"].as_array().unwrap();
+            let first = messages
+                .iter()
+                .find(|m| m["reply_to"] == discussed["message_id"] && m["kind"] == "assistant")
+                .unwrap();
+            let second = messages
+                .iter()
+                .find(|m| m["reply_to"] == first["id"] && m["kind"] == "assistant")
+                .unwrap();
+            assert_ne!(first["agent_id"], second["agent_id"]);
+            assert!(
+                messages
+                    .iter()
+                    .any(|m| m["reply_to"] == second["id"] && m["kind"] == "assistant")
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "discussion did not finish: {history}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    config(true, false);
+    let smart=h.api("POST",&path,json!({"request_id":Uuid::new_v4(),"routing":"auto","parts":[{"type":"mention","agent_id":"worker"},{"type":"mention","agent_id":"coordinator"},{"type":"text","text":" discuss topic"}]}));
+    assert_eq!(
+        wait_route(&smart, "dispatched")["action"]["kind"],
+        "discussion"
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let history = h.api("GET", &path, Value::Null);
+        if history["discussion"].is_null() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "smart discussion did not finish: {history}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(h.workflow()["tasks"].as_array().unwrap().len(), 1);
+    let start = post("create login and execute");
+    wait_route(&start, "awaiting_confirmation");
+    let endpoint = format!("{path}/routes/{}", start["message_id"].as_str().unwrap());
+    h.api("POST", &endpoint, json!({"command":"confirm_start"}));
+    h.api("POST", &endpoint, json!({"command":"confirm_start"}));
+    h.wait_workflow(|state| {
+        state["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["id"] == start["message_id"] && task["status"] == "done")
+    });
+    assert_eq!(h.workflow()["tasks"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+#[ignore = "uses the configured live System One API with synthetic messages"]
+fn system_one_live_synthetic_group_smoke() {
+    let source = std::env::var_os("REIN_DECISION_SMOKE_CONFIG")
+        .expect("set REIN_DECISION_SMOKE_CONFIG to a local decision.json");
+    let mut config: Value =
+        serde_json::from_slice(&std::fs::read(source).expect("read decision settings"))
+            .expect("valid decision settings");
+    let url = reqwest::Url::parse(
+        config["url"]
+            .as_str()
+            .unwrap_or("https://ark.cn-beijing.volces.com/api/v1/systemone"),
+    )
+    .unwrap();
+    assert_eq!(url.scheme(), "https");
+    assert_eq!(url.host_str(), Some("ark.cn-beijing.volces.com"));
+    assert_eq!(url.path().trim_end_matches('/'), "/api/v1/systemone");
+    config["enabled"] = json!(true);
+    config["shadow"] = json!(false);
+    let h = Harness::new();
+    let settings = h.0.path().join("decision.json");
+    std::fs::write(&settings, serde_json::to_vec(&config).unwrap()).unwrap();
+    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("fixture", "Chris");
+    h.workflow_agent("fixture", "Peter");
+    h.workflow_agent("fixture", "Alice");
+    h.api("POST","/api/agents/roles",json!({"main_agent":"Chris","coding_agents":["Peter"],"review_agents":["Alice"],"automatic":false}));
+    let project = Uuid::new_v4();
+    h.api("POST","/api/projects",json!({"project":{"id":project,"name":"Synthetic System One test","directories":[h.0.path().join("Peter")]}}));
+    let requirement = h.requirement(project, "Synthetic login example");
+    let path = format!("/api/requirements/{requirement}/chat");
+    let post = |text: &str| {
+        h.api("POST",&path,json!({"request_id":Uuid::new_v4(),"routing":"auto","parts":[{"type":"mention","agent_id":"Peter"},{"type":"text","text":text}]}))
+    };
+    let wait = |message: &Value| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let history = h.api("GET", &path, Value::Null);
+            if let Some(route) = history["routes"].as_array().unwrap().iter().find(|route| {
+                route["message_id"] == message["message_id"] && route["status"] != "pending"
+            }) {
+                break route.clone();
+            }
+            assert!(Instant::now() < deadline, "live route timed out");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let request = post(" 实现登录功能");
+    let route = wait(&request);
+    assert_eq!(
+        route["status"], "awaiting_confirmation",
+        "synthetic route outcome: {route}"
+    );
+    assert_eq!(route["action"]["kind"], "create_task");
+    assert_eq!(route["action"]["agent_id"], "Peter");
+    h.api(
+        "POST",
+        &format!("{path}/routes/{}", request["message_id"].as_str().unwrap()),
+        json!({"command":"confirm"}),
+    );
+    let tasks = h.workflow()["tasks"].as_array().unwrap().clone();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["preferred_agent"], "Peter");
+    let query = post(" 你觉得实现登录功能需要多久？");
+    assert_eq!(wait(&query)["status"], "dispatched");
+    h.group_reply(requirement, &query);
+    assert_eq!(h.workflow()["tasks"].as_array().unwrap().len(), 1);
+    let audit = h.api("GET", &format!("{path}/decision-audit"), Value::Null);
+    assert_eq!(audit["fallback_count"], 0);
+    eprintln!(
+        "live synthetic routes verified, p50={}ms p95={}ms",
+        audit["p50_ms"], audit["p95_ms"]
+    );
 }

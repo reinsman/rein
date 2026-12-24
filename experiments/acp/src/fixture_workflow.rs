@@ -126,9 +126,29 @@ pub fn platform_receipt(prompt: &str) -> Result<Option<Value>> {
             "First repair",
             "--description",
             "fixture-platform-work",
+            "--agent",
+            "coordinator",
             "--request-id",
             "task-1",
         ];
+        let first_result = call(&first)?;
+        let second = c!(
+            "todo",
+            "create",
+            "--title",
+            "Second repair",
+            "--request-id",
+            "task-2"
+        );
+        let second_id = value(&second["task"], "id")?;
+        let reassigned = c!(
+            "todo",
+            "configure",
+            second_id,
+            "--agent",
+            "coordinator",
+            "--full"
+        );
         return Ok(Some(json!({
             "context":context,"projects":c!("project","list"),"project":c!("project","get",value(&context,"project_id")?),
             "requirements":c!("requirement","list"),"other_project":c!("requirement","list","--project",&env("REIN_TEST_OTHER_PROJECT")?),
@@ -136,11 +156,12 @@ pub fn platform_receipt(prompt: &str) -> Result<Option<Value>> {
             "other_spec":c!("spec","get",&env("REIN_TEST_OTHER_SPEC")?),"other_doc":c!("spec","document","get",&env("REIN_TEST_OTHER_SPEC")?,"tasks.md"),
             "other_edit":c!("requirement","update",&env("REIN_TEST_SIBLING_REQUIREMENT")?,"--title","Unexpected"),
             "edit":c!("requirement","update",value(&context,"requirement_id")?,"--description","Revised","--full"),
-            "first":call(&first)?,"retry":call(&first)?,"second":c!("todo","create","--title","Second repair","--request-id","task-2"),
+            "first":first_result,"retry":call(&first)?,"second":second,"reassigned":reassigned,
             "conflict":c!("todo","create","--title","Different content","--request-id","task-1"),
             "other_scope":c!("todo","list","--requirement",&env("REIN_TEST_OTHER_REQUIREMENT")?,"--full","--count"),
             "count":c!("todo","list","--count","--group-by","status"),"full_specs":c!("spec","list","--full"),"system":c!("agent","role","get"),
             "group_post":c!("chat","send","--text","添加任务：仅作说明","--request-id","note"),"group_history":c!("chat","history"),
+            "members":c!("chat","members"),"unseen":c!("chat","history","--unseen"),"again":c!("chat","history","--unseen"),
             "other_history":c!("chat","history","--requirement",&env("REIN_TEST_OTHER_REQUIREMENT")?),
             "approval":c!("spec","approve",&env("REIN_TEST_OWN_SPEC")?,"--revision","invalid")
         })));
@@ -163,7 +184,7 @@ pub fn platform_receipt(prompt: &str) -> Result<Option<Value>> {
             "代码审查输出偏好"
         )));
     }
-    if prompt.ends_with("\nUSER MESSAGE:\nfixture-chat-references")
+    if prompt.contains("\nUSER MESSAGE:\n") && prompt.ends_with("fixture-chat-references")
         || prompt == "fixture-chat-references"
     {
         let directory = std::env::current_dir()?;

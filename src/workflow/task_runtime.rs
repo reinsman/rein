@@ -175,6 +175,28 @@ impl Workflow {
         prompt: String,
         request_id: String,
     ) -> Result<crate::execution::LocalRun> {
+        self.task_chat_with_config(
+            id,
+            run_id,
+            prompt,
+            request_id,
+            None,
+            Default::default(),
+            None,
+        )
+        .await
+    }
+
+    pub(super) async fn task_chat_with_config(
+        &self,
+        id: &str,
+        run_id: &str,
+        prompt: String,
+        request_id: String,
+        expected_session: Option<&str>,
+        config: crate::acp::config::ConfigOverrides,
+        source_message_id: Option<String>,
+    ) -> Result<crate::execution::LocalRun> {
         let state = self.state.lock().await;
         let task = state
             .tasks
@@ -186,6 +208,10 @@ impl Workflow {
             "task session changed or is still executing"
         );
         let record = self.local.get(run_id, 0).await?;
+        ensure!(
+            expected_session.is_none_or(|session| session == record.run.session_id),
+            "task execution session changed"
+        );
         ensure!(
             terminal(&record.run.state),
             "task execution has not stopped"
@@ -204,6 +230,8 @@ impl Workflow {
             }
         };
         let memory_prompt = Some(prompt.clone());
+        let mut context = self.task_run_context(task);
+        context.config.overlay(config);
         self.local
             .start_with_context(
                 record.agent_id,
@@ -214,7 +242,8 @@ impl Workflow {
                     directory: Some(directory),
                     project,
                     memory_prompt,
-                    ..self.task_run_context(task)
+                    source_message_id,
+                    ..context
                 },
             )
             .await
@@ -327,8 +356,11 @@ impl Workflow {
             let has_receipt = self.task_has_receipt(task).await?;
             let receipt_result = self.read_task_result(task).await;
             if has_receipt && let Err(error) = &receipt_result {
-                let reason = format!("result receipt persisted but handoff materialization failed: {error:#}");
-                crate::acp::inbox::pause_session(&self.local.store.pool, &run.session_id, &reason).await?;
+                let reason = format!(
+                    "result receipt persisted but handoff materialization failed: {error:#}"
+                );
+                crate::acp::inbox::pause_session(&self.local.store.pool, &run.session_id, &reason)
+                    .await?;
                 task.error = Some(reason);
                 // Keep the closed run linked so the next tick can retry artifact materialization
                 // without starting a replacement execution or consuming queued messages.
@@ -551,23 +583,24 @@ impl Workflow {
                 continue;
             } else {
                 async {
-                    let (project, _) = self.requirement(&t.requirement_id)?;
+                    let (project, requirement) = self.requirement(&t.requirement_id)?;
                     let cwd = self.local.ensure_project_workspace(&project)?;
+                    let instructions = self.task_prompt(t, &next, &cwd)?;
                     self.local
                         .start_with_context(
                             agent,
                             None,
-                            self.task_prompt(t, &next, &cwd)?,
+                            "Rein: start the assigned task. Follow the task instructions and submit the result.".into(),
                             t.request_id.clone().unwrap(),
                             RunContext {
                                 directory: Some(cwd),
+                                requirement_title: Some(requirement.title),
+                                task_instructions: Some(format!("Attempt: {}\n{instructions}", t.attempt)),
                                 project: Some(project),
                                 spec_revision: t
                                     .spec_id
                                     .as_ref()
-                                    .and_then(|id| {
-                                        next.specs.iter().find(|spec| &spec.id == id)
-                                    })
+                                    .and_then(|id| next.specs.iter().find(|spec| &spec.id == id))
                                     .and_then(|spec| {
                                         spec.execution_revision
                                             .clone()
@@ -659,9 +692,16 @@ impl Workflow {
         }
     }
     async fn task_has_receipt(&self, task: &QueueTask) -> Result<bool> {
-        let Some(run) = task.run_id.as_deref() else { return Ok(false) };
-        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM acp_task_reports WHERE run_id=? AND task_id=?)")
-            .bind(run).bind(&task.id).fetch_one(&self.local.store.pool).await?)
+        let Some(run) = task.run_id.as_deref() else {
+            return Ok(false);
+        };
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM acp_task_reports WHERE run_id=? AND task_id=?)",
+        )
+        .bind(run)
+        .bind(&task.id)
+        .fetch_one(&self.local.store.pool)
+        .await?)
     }
 
     async fn read_task_result(&self, task: &QueueTask) -> Result<(TaskResult, String)> {
@@ -837,16 +877,15 @@ impl Workflow {
     ) -> Result<serde_json::Value> {
         let state = self.state.lock().await;
         // Identify the TaskRun from the target session, independent of caller-supplied IDs.
-        let run_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM local_runs WHERE session_id=?",
-        )
-        .bind(session_id)
-        .fetch_all(&self.local.store.pool)
-        .await?;
+        let run_ids: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM local_runs WHERE session_id=?")
+                .bind(session_id)
+                .fetch_all(&self.local.store.pool)
+                .await?;
         let bound_task = state.tasks.iter().find(|t| {
             t.run_id
-                    .as_deref()
-                    .is_some_and(|rid| run_ids.iter().any(|r| r == rid))
+                .as_deref()
+                .is_some_and(|rid| run_ids.iter().any(|r| r == rid))
                 || t.last_run_id
                     .as_deref()
                     .is_some_and(|rid| run_ids.iter().any(|r| r == rid))
@@ -863,20 +902,33 @@ impl Workflow {
         ).bind(session_id).fetch_optional(&self.local.store.pool).await?.flatten();
         if let Some(owner) = owner {
             ensure!(
-                bound_task.is_some_and(|task| task.id == owner && task.run_id.as_ref().is_some_and(|id| run_ids.contains(id))),
+                bound_task.is_some_and(|task| task.id == owner
+                    && task.run_id.as_ref().is_some_and(|id| run_ids.contains(id))),
                 "task attempt is already closed or settled"
             );
         }
 
         if let Some(requested) = input.task_id.as_deref() {
-            ensure!(bound_task.is_some_and(|task| task.id == requested), "task_id does not belong to target session");
+            ensure!(
+                bound_task.is_some_and(|task| task.id == requested),
+                "task_id does not belong to target session"
+            );
         }
-        ensure!(input.attempt_id.is_none() || bound_task.is_some(), "attempt_id requires a task session");
+        ensure!(
+            input.attempt_id.is_none() || bound_task.is_some(),
+            "attempt_id requires a task session"
+        );
 
-        let target_spec = state.specs.iter().find(|spec| spec.session_id == session_id);
+        let target_spec = state
+            .specs
+            .iter()
+            .find(|spec| spec.session_id == session_id);
         if bound_task.is_none() && target_spec.is_none() {
-            let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM local_sessions WHERE id=?)")
-                .bind(session_id).fetch_one(&self.local.store.pool).await?;
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM local_sessions WHERE id=?)")
+                    .bind(session_id)
+                    .fetch_one(&self.local.store.pool)
+                    .await?;
             ensure!(exists, "session not found");
         }
 
@@ -896,13 +948,12 @@ impl Workflow {
             } else if let Some(spec) = target_spec {
                 Some(spec.requirement_id.clone())
             } else {
-                let chat_ctx: Option<String> = sqlx::query_scalar(
-                    "SELECT chat_context FROM local_sessions WHERE id=?",
-                )
-                .bind(session_id)
-                .fetch_optional(&self.local.store.pool)
-                .await?
-                .flatten();
+                let chat_ctx: Option<String> =
+                    sqlx::query_scalar("SELECT chat_context FROM local_sessions WHERE id=?")
+                        .bind(session_id)
+                        .fetch_optional(&self.local.store.pool)
+                        .await?
+                        .flatten();
                 chat_ctx
                     .as_deref()
                     .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())

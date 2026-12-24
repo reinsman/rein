@@ -35,7 +35,13 @@ const plusGroups: { title: string; items: PlusActionItem[] }[] = [
   },
 ]
 
-export function ComposerPlusMenu({ disabled = false }: { disabled?: boolean }) {
+export function ComposerPlusMenu({
+  disabled = false,
+  onCreateTask,
+}: {
+  disabled?: boolean
+  onCreateTask?: () => void
+}) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const open = Boolean(anchor)
 
@@ -81,7 +87,10 @@ export function ComposerPlusMenu({ disabled = false }: { disabled?: boolean }) {
                     type="button"
                     role="menuitem"
                     className="composer-plus-item"
-                    onClick={() => setAnchor(null)}
+                    onClick={() => {
+                      setAnchor(null)
+                      if (item.id === 'task') onCreateTask?.()
+                    }}
                   >
                     <span className="composer-plus-item-icon">
                       <ItemIcon size={14} aria-hidden="true" />
@@ -90,7 +99,9 @@ export function ComposerPlusMenu({ disabled = false }: { disabled?: boolean }) {
                       <span className="composer-plus-item-label">{item.label}</span>
                       <span className="composer-plus-item-desc">{item.description}</span>
                     </span>
-                    <span className="composer-plus-soon">即将支持</span>
+                    {(item.id !== 'task' || !onCreateTask) && (
+                      <span className="composer-plus-soon">即将支持</span>
+                    )}
                   </button>
                 )
               })}

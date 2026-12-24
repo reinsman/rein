@@ -1225,7 +1225,7 @@ impl Workflow {
         description: String,
         role: Role,
     ) -> Result<QueueTask> {
-        self.create_task_with_receipt(requirement_id, title, description, role, None)
+        self.create_task_with_receipt(requirement_id, title, description, role, None, None)
             .await
     }
     pub(crate) async fn create_task_with_receipt(
@@ -1235,9 +1235,18 @@ impl Workflow {
         description: String,
         role: Role,
         receipt_key: Option<String>,
+        preferred: Option<String>,
     ) -> Result<QueueTask> {
-        self.create_task_with_origin(requirement_id, title, description, role, receipt_key, None)
-            .await
+        self.create_task_with_origin(
+            requirement_id,
+            title,
+            description,
+            role,
+            receipt_key,
+            None,
+            preferred,
+        )
+        .await
     }
     pub(crate) async fn create_task_with_origin(
         &self,
@@ -1247,13 +1256,18 @@ impl Workflow {
         role: Role,
         receipt_key: Option<String>,
         delegation: Option<CoordinationOrigin>,
+        preferred: Option<String>,
     ) -> Result<QueueTask> {
         self.requirement(&requirement_id)?;
         bounded(&title, 240)?;
         ensure!(description.len() <= 12000, "description too long");
         let mut guard = self.state.lock().await;
         let mut tx = self.local.store.pool.begin().await?;
-        let payload = serde_json::to_string(&(&requirement_id, &title, &description, role))?;
+        let payload = if preferred.is_some() {
+            serde_json::to_string(&(&requirement_id, &title, &description, role, &preferred))?
+        } else {
+            serde_json::to_string(&(&requirement_id, &title, &description, role))?
+        };
         if let Some(key) = &receipt_key
             && let Some((before, response)) = sqlx::query_as::<_, (String, String)>(
                 "SELECT payload, response FROM task_creation_receipts WHERE key=?",
@@ -1284,6 +1298,18 @@ impl Workflow {
             role,
             Uuid::new_v4().to_string(),
         );
+        if let Some(name) = &preferred {
+            self.local.agents.get(name)?.validate()?;
+            let pool = match role {
+                Role::Coding => &guard.settings.coding_agents,
+                Role::Review => &guard.settings.review_agents,
+            };
+            ensure!(
+                pool.contains(name),
+                "Agent is not assigned to the task role"
+            );
+        }
+        task.preferred_agent = preferred;
         task.delegation = delegation;
         let dir = self.task_dir(&task);
         fs::create_dir_all(&dir)?;
@@ -1819,7 +1845,8 @@ impl Workflow {
     }
     async fn cancel_run(&self, run: &crate::execution::LocalRun, command_id: String) -> Result<()> {
         if !crate::local::terminal(&run.state) && !run.cancel_requested {
-            let result = self.local
+            let result = self
+                .local
                 .command(
                     &run.run_id,
                     run.attempt_id.clone(),

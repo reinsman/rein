@@ -14,11 +14,27 @@ import { reinService } from '../services/reinService'
 import { Action, Icon } from './shared'
 import { WorkflowSettings } from './WorkflowSettings'
 import { OpenVikingSettings } from './OpenVikingSettings'
+import { DecisionSettings } from './DecisionSettings'
 
 const memoryCategory = {
   name: '记忆',
   icon: 'flow',
   description: '管理所有 Agent 共用的记忆存储连接。',
+}
+const decisionCategory = {
+  name: '决策',
+  icon: 'decision',
+  description: '配置系统决策判定服务连接。',
+}
+const notificationCategory = {
+  name: '通知',
+  icon: 'notify',
+  description: '选择希望收到提醒的任务事件。',
+}
+const dataCategory = {
+  name: '数据与隐私',
+  icon: 'shield',
+  description: '管理本机记录与 Agent 记忆。',
 }
 const categories = [
   { name: '通用', icon: 'tune', description: '偏好设置适用于此设备。' },
@@ -29,8 +45,9 @@ const categories = [
   },
   { name: 'Agent 角色', icon: 'computer', description: '分配 Agent 角色并设置 Todo 自动领取。' },
   memoryCategory,
-  { name: '通知', icon: 'notify', description: '选择希望收到提醒的任务事件。' },
-  { name: '数据与隐私', icon: 'shield', description: '管理本机记录与 Agent 记忆。' },
+  decisionCategory,
+  notificationCategory,
+  dataCategory,
 ]
 export function Row({
   label,
@@ -74,8 +91,9 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
   const [pruning, setPruning] = useState(false)
   const activeCategory = categories[category]
   const memorySettings = activeCategory === memoryCategory
+  const decisionSettings = activeCategory === decisionCategory
   useEffect(() => {
-    if (!open || category !== 5) return
+    if (!open || activeCategory !== dataCategory) return
     let active = true
     void reinService
       .maintenanceInfo()
@@ -86,7 +104,7 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
     return () => {
       active = false
     }
-  }, [open, category])
+  }, [open, activeCategory])
   function updateDraft(dirty: boolean) {
     setHasDraft(dirty)
     if (!dirty) setShowDraftWarning(false)
@@ -217,7 +235,7 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
             <small>Rein · 本机配置</small>
           </nav>
           <section
-            className={`settings-content${memorySettings ? ' agent-memory-settings openviking-settings' : ''}`}
+            className={`settings-content${memorySettings || decisionSettings ? ' agent-memory-settings openviking-settings' : ''}`}
             aria-label={activeCategory.name}
           >
             <h2>{activeCategory.name}</h2>
@@ -243,7 +261,8 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
               {category === 1 && <p>通过侧栏中的 Agent 设置配置启动命令、默认模型和审批策略。</p>}
               {category === 2 && <WorkflowSettings notify={notify} />}
               {memorySettings && <OpenVikingSettings notify={notify} onDirty={updateDraft} />}
-              {category === 4 && (
+              {decisionSettings && <DecisionSettings notify={notify} onDirty={updateDraft} />}
+              {activeCategory === notificationCategory && (
                 <>
                   <Row label="需要你回复" description="Agent 等待确认或补充信息时提醒。">
                     {toggle('replyNotification', '需要你回复')}
@@ -281,7 +300,7 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
                   </Row>
                 </>
               )}
-              {category === 5 && (
+              {activeCategory === dataCategory && (
                 <>
                   <Row
                     label="操作日志保留时间"
@@ -321,7 +340,7 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
                 </>
               )}
             </div>
-            {!memorySettings && (
+            {!memorySettings && !decisionSettings && (
               <div className="settings-status" role="status">
                 <Icon name="save" size={14} />
                 <span>

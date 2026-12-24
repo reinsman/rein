@@ -93,6 +93,7 @@ impl AgentContext {
                 "spec.create",
                 "spec.start",
                 "todo.create",
+                "todo.configure",
                 "todo.update",
                 "todo.start",
                 "todo.stop",
@@ -110,6 +111,12 @@ impl AgentContext {
                 "chat.mentions",
             ]),
             _ => {}
+        }
+        if matches!(self.role, RunRole::Coding | RunRole::Review) && self.requirement_id.is_some() {
+            actions.push("chat.history");
+        }
+        if actions.contains(&"chat.history") {
+            actions.push("chat.members");
         }
         if self.role != RunRole::Chat {
             actions.extend(["todo.artifacts", "doctor.todo", "doctor.blockers"]);
@@ -192,6 +199,7 @@ impl AgentContext {
             TaskList { .. } => "todo.list",
             TaskGet { .. } => "todo.get",
             TaskCreate { .. } => "todo.create",
+            TaskConfigure { .. } => "todo.configure",
             WorkflowSettings => "agent.role.get",
             SetWorkflowSettings { .. } => "agent.role.set",
             _ => {
@@ -434,19 +442,57 @@ pub(crate) async fn workflow_command(
     view: &crate::output::View,
 ) -> Result<Value> {
     let response = match request {
-        Request::Context => agent.map_or_else(
-            || {
-                json!({
-                    "role":"local_user","agent_id":null,"run_id":null,"project_id":null,
-                    "requirement_id":null,"spec_id":null,"task_id":null,"source_message_id":null
-                })
-            },
-            |agent| {
-                let mut view = json!(agent);
-                view["allowed_actions"] = json!(agent.allowed_actions());
-                view
-            },
-        ),
+        Request::Context => {
+            let mut result = agent.map_or_else(
+                || {
+                    json!({
+                        "role":"local_user","agent_id":null,"run_id":null,"project_id":null,
+                        "requirement_id":null,"spec_id":null,"task_id":null,"source_message_id":null
+                    })
+                },
+                |agent| {
+                    let mut view = json!(agent);
+                    view["allowed_actions"] = json!(agent.allowed_actions());
+                    view
+                },
+            );
+            if let Some(agent) = agent {
+                let pool = &workflow.local.store.pool;
+                result["session_id"] =
+                    sqlx::query_scalar::<_, String>("SELECT session_id FROM local_runs WHERE id=?")
+                        .bind(&agent.run_id)
+                        .fetch_optional(pool)
+                        .await?
+                        .into();
+                if let (Some(requirement), Some(source)) =
+                    (&agent.requirement_id, &agent.source_message_id)
+                {
+                    let message: Option<String> = sqlx::query_scalar(
+                        "SELECT json_object('id',m.id,'sequence',m.sequence,'sender',m.kind,'agent_id',m.agent_id,
+                            'reply_to',m.reply_to_message_id,'quoted_author',q.agent_id,
+                            'quoted_task_id',COALESCE(w.task_id,d.target_task_id),
+                            'recipients',json((SELECT json_group_array(agent_id) FROM group_dispatches WHERE message_id=m.id)),
+                            'references',json((SELECT json_group_array(json(value)) FROM json_each(m.parts) WHERE value->>'$.type'!='text')))
+                         FROM group_messages m
+                         LEFT JOIN group_messages q ON q.id=m.reply_to_message_id AND q.requirement_id=m.requirement_id
+                         LEFT JOIN workflow_messages w ON w.id=q.id AND w.requirement_id=m.requirement_id
+                         LEFT JOIN group_dispatches d ON d.request_id=q.id
+                         WHERE m.requirement_id=? AND m.id=?")
+                        .bind(requirement).bind(source).fetch_optional(pool).await?;
+                    if let Some(message) = message {
+                        result["message"] = serde_json::from_str(&message)?;
+                    }
+                    let discussion: Option<String> = sqlx::query_scalar("SELECT t.discussion_id FROM group_discussion_turns t JOIN group_dispatches d ON d.request_id=t.dispatch_id JOIN local_runs r ON r.request_id=d.request_id WHERE r.id=?").bind(&agent.run_id).fetch_optional(pool).await?;
+                    if let Some(id) = discussion {
+                        result["discussion_id"] = json!(id);
+                        if result["message"]["id"] != id {
+                            result["message"]["sender"] = json!("rein");
+                        }
+                    }
+                }
+            }
+            result
+        }
         Request::ProjectCreate {
             name,
             description,
@@ -667,12 +713,13 @@ pub(crate) async fn workflow_command(
             agent: preferred,
             config,
         } => {
+            visible_task(workflow, agent, &id).await?;
             ensure!(
-                agent.is_none(),
-                "only the user can configure task execution"
+                agent.is_none() || config.is_empty(),
+                "Agent coordination may change task assignment only"
             );
             workflow.configure_task(&id, preferred, config).await?;
-            json!({"task":visible_task(workflow, None, &id).await?})
+            json!({"task":visible_task(workflow, agent, &id).await?})
         }
         Request::TaskAction { id, action } => {
             visible_task(workflow, agent, &id).await?;
@@ -690,6 +737,7 @@ pub(crate) async fn workflow_command(
             title,
             description,
             role,
+            agent: preferred,
             request_id,
         } => {
             let requirement = requirement_id(agent, explicit.as_deref())?;
@@ -716,7 +764,14 @@ pub(crate) async fn workflow_command(
                 })
                 .transpose()?;
             let task = workflow
-                .create_task_with_receipt(requirement.into(), title, description, role, receipt)
+                .create_task_with_receipt(
+                    requirement.into(),
+                    title,
+                    description,
+                    role,
+                    receipt,
+                    preferred,
+                )
                 .await?;
             json!({"task":task})
         }

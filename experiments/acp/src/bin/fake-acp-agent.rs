@@ -358,6 +358,12 @@ async fn main() -> Result<()> {
                         .next_back()
                         .unwrap_or_default()
                         .to_owned();
+                    let prompt = if prompt.starts_with("Rein: start the assigned task.") {
+                        request.prompt.iter().find_map(|block| match block {
+                            ContentBlock::Text(text) => text.text.split_once("REIN TASK RUNTIME").map(|(_, body)| format!("REIN TASK RUNTIME{body}")),
+                            _ => None,
+                        }).unwrap_or(prompt)
+                    } else {prompt};
                     let (task_directory,ready)=fixture_workflow::prepare(&prompt,cancelled.clone()).await.map_err(|error|agent_client_protocol::Error::internal_error().data(serde_json::json!({"message":error.to_string()})))?;
                     if !ready {cancelled.store(false,Ordering::SeqCst);return responder.respond(PromptResponse::new(StopReason::Cancelled));}
                     let task_approval=task_directory.as_ref().is_some_and(|directory|directory.join("require-approval").exists());

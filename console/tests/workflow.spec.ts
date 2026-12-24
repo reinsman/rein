@@ -1,5 +1,7 @@
 import { createProject } from './resources'
 import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
@@ -451,7 +453,9 @@ test('Spec build and verification use the shared queue and real handoff artifact
   await page.setViewportSize({ width: 1440, height: 900 })
   await handoffButton.click()
   const handoff = page.getByRole('dialog', { name: 'Task Handoff · 实现首选目录回退' })
-  await expect(handoff.locator('.sdd-markdown')).toContainText(/CLI Handoff|本次按照任务范围完成实现检查/)
+  await expect(handoff.locator('.sdd-markdown')).toContainText(
+    /CLI Handoff|本次按照任务范围完成实现检查/,
+  )
   await handoff.getByText('查看完整任务报告').click()
   await expect(handoff.getByText(/验证证据：Deterministic fixture assertion/)).toBeVisible()
   await handoff.getByRole('button', { name: '关闭交接文件', exact: true }).click()
@@ -1519,6 +1523,260 @@ test('a failed Spec task in Todo warns both nodes and clears after retry', async
   await expect(specStatus.and(page.locator('[data-state="failed"]'))).toHaveCount(0)
 })
 
+test('group mentions and quotes stay in group sessions', async ({ page, request }) => {
+  const { project, requirement } = await projectWithSpec(request, '群聊会话路由')
+  expect(
+    (
+      await request.post('/api/agents/roles', {
+        data: {
+          main_agent: 'codex',
+          coding_agents: ['pi'],
+          review_agents: ['codex'],
+          automatic: false,
+        },
+      })
+    ).ok(),
+  ).toBe(true)
+  const { task } = await (
+    await request.post('/api/tasks', {
+      data: { requirement_id: requirement.id, title: '验证指定会话', role: 'coding', agent: 'pi' },
+    })
+  ).json()
+  expect(
+    (await request.post(`/api/tasks/${task.id}/action`, { data: { action: 'start' } })).ok(),
+  ).toBe(true)
+  await expect
+    .poll(async () => (await (await request.get(`/api/tasks/${task.id}`)).json()).task.status)
+    .toBe('done')
+  const path = `/api/requirements/${requirement.id}/chat`
+  const history = async () => (await request.get(path)).json()
+  await select(page, project.name, requirement.title)
+  const group = page.getByRole('region', { name: '需求群聊' })
+  const reply = group.getByRole('button', { name: '取消引用' })
+  const composer = group.getByRole('textbox', { name: '发送消息', exact: true })
+  const send = group.getByRole('button', { name: '发送消息按钮' })
+  await expect(group.getByLabel('对话对象', { exact: true })).toHaveCount(0)
+  await composer.fill('@pi')
+  await group
+    .getByRole('listbox', { name: '选择要 @ 的 Agent' })
+    .getByRole('option', { name: /pi/ })
+    .click()
+  await page.keyboard.insertText('@验证指定')
+  await group
+    .getByRole('listbox', { name: '选择要 @ 的 Agent' })
+    .getByRole('option', { name: /验证指定会话/ })
+    .click()
+  await page.keyboard.insertText('安排任务')
+  await send.click()
+  await expect
+    .poll(async () =>
+      (await history()).messages.some(
+        (item: { coordinator?: boolean; kind: string; agent_id?: string }) =>
+          item.kind === 'assistant' && !item.coordinator && item.agent_id === 'pi',
+      ),
+    )
+    .toBe(true)
+  expect(
+    (await history()).messages.some((item: { parts?: { type: string; id?: string }[] }) =>
+      item.parts?.some((part) => part.type === 'reference' && part.id === task.id),
+    ),
+  ).toBe(true)
+  await composer.fill('直接讨论')
+  await send.click()
+  await expect
+    .poll(async () =>
+      (await history()).messages.some(
+        (item: { kind: string; agent_id?: string }) =>
+          item.kind === 'assistant' && item.agent_id === 'codex',
+      ),
+    )
+    .toBe(true)
+  const original = (await history()).messages.find(
+    (item: { kind: string; agent_id?: string }) =>
+      item.kind === 'assistant' && item.agent_id === 'pi',
+  )
+  const originalMessage = group.locator(`[data-message-anchor="${original.id}"]`)
+  await originalMessage.hover()
+  await originalMessage.getByRole('button', { name: '引用消息' }).click()
+  await expect(reply).toBeVisible()
+  await composer.fill('解释这次任务的结果')
+  await send.click()
+  await expect
+    .poll(async () => {
+      const items = (await history()).messages
+      const user = items.find((item: { content: string }) => item.content === '解释这次任务的结果')
+      return (
+        user?.reply_to === original.id &&
+        items.some(
+          (item: { reply_to: string; agent_id: string; target_task_id?: string }) =>
+            item.reply_to === user.id && item.agent_id === 'pi' && !item.target_task_id,
+        )
+      )
+    })
+    .toBe(true)
+  await expect(reply).toHaveCount(0)
+  await page.reload()
+  const quoted = group.locator('.own').filter({ hasText: '解释这次任务的结果' })
+  await quoted.getByRole('button', { name: /pi/ }).click()
+  await expect(originalMessage).toHaveClass(/is-quote-highlighted/)
+  const decision = await (await request.get('/api/decision/settings')).json()
+  expect(decision.enabled).toBe(false)
+  expect(
+    (
+      await request.put('/api/decision/settings', {
+        data: {
+          enabled: false,
+          url: decision.url,
+          model: decision.model,
+          headers: decision.headers,
+        },
+      })
+    ).ok(),
+  ).toBe(true)
+  await composer.fill('新的群聊话题')
+  await send.click()
+  await expect
+    .poll(async () => {
+      const items = (await history()).messages
+      const user = items.find((item: { content: string }) => item.content === '新的群聊话题')
+      return items.some(
+        (item: { reply_to: string; agent_id: string }) =>
+          item.reply_to === user?.id && item.agent_id === 'codex',
+      )
+    })
+    .toBe(true)
+  await composer.fill('通过菜单创建任务')
+  await group.getByRole('button', { name: '添加或创建' }).click()
+  await page.getByRole('menuitem', { name: /创建任务/ }).click()
+  await expect(group.getByLabel('任务标题')).toHaveValue('通过菜单创建任务')
+  await group.getByRole('combobox', { name: '执行人' }).click()
+  await page.getByRole('option', { name: 'pi', exact: true }).click()
+  await group.getByRole('button', { name: '仅创建', exact: true }).click()
+  await expect
+    .poll(async () => {
+      const data = await (await request.get(`/api/tasks?requirement_id=${requirement.id}`)).json()
+      return data.tasks.some(
+        (item: { title: string; preferred_agent: string }) =>
+          item.title === '通过菜单创建任务' && item.preferred_agent === 'pi',
+      )
+    })
+    .toBe(true)
+})
+
+test('System One route confirmation creates one task without coordinator dispatch', async ({
+  page,
+  request,
+}) => {
+  const { project, requirement } = await projectWithSpec(request, '决策群聊')
+  expect(
+    (
+      await request.post('/api/agents/roles', {
+        data: {
+          main_agent: 'codex',
+          coding_agents: ['pi'],
+          review_agents: ['codex'],
+          automatic: false,
+        },
+      })
+    ).ok(),
+  ).toBe(true)
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(Buffer.from(chunk))
+    const body = JSON.parse(Buffer.concat(chunks).toString())
+    const answers = Object.fromEntries(
+      Object.entries(body.questions as Record<string, { criteria: Record<string, string> }>).map(
+        ([key, question]) => {
+          const choice =
+            key === 'intent'
+              ? 'create_task'
+              : key === 'atomic'
+                ? 'yes'
+                : key === 'interaction'
+                  ? 'single'
+                  : key === 'continuity'
+                    ? 'new'
+                    : 'none'
+          return [
+            key,
+            {
+              type: 'choice',
+              choice,
+              confidence: 0.99,
+              probabilities: Object.fromEntries(
+                Object.keys(question.criteria).map((option) => [option, option === choice ? 1 : 0]),
+              ),
+            },
+          ]
+        },
+      ),
+    )
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ answers }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('mock System One server unavailable')
+  const saved = await (await request.get('/api/decision/settings')).json()
+  try {
+    expect(
+      (
+        await request.put('/api/decision/settings', {
+          data: {
+            enabled: true,
+            shadow: false,
+            url: `http://127.0.0.1:${address.port}/systemone`,
+            api_key: 'mock',
+          },
+        })
+      ).ok(),
+    ).toBe(true)
+    await select(page, project.name, requirement.title)
+    const group = page.getByRole('region', { name: '需求群聊' })
+    const composer = group.getByRole('textbox', { name: '发送消息', exact: true })
+    await composer.fill('@pi')
+    await group
+      .getByRole('listbox', { name: '选择要 @ 的 Agent' })
+      .getByRole('option', { name: /pi/ })
+      .click()
+    await page.keyboard.insertText('实现登录')
+    await group.getByRole('button', { name: '发送消息按钮' }).click()
+    await expect(group.getByRole('button', { name: '仅创建', exact: true })).toBeVisible()
+    await group.getByRole('button', { name: '仅创建', exact: true }).click()
+    await expect(group.getByText('已创建任务，首选执行人 pi', { exact: true })).toBeVisible()
+    await expect
+      .poll(async () => {
+        const data = await (await request.get(`/api/tasks?requirement_id=${requirement.id}`)).json()
+        return data.tasks.filter(
+          (task: { preferred_agent: string; title: string }) =>
+            task.preferred_agent === 'pi' && task.title.includes('实现登录'),
+        ).length
+      })
+      .toBe(1)
+    const history = await (await request.get(`/api/requirements/${requirement.id}/chat`)).json()
+    expect(
+      history.messages.filter((message: { kind: string }) => message.kind === 'assistant'),
+    ).toHaveLength(0)
+    const audit = await (
+      await request.get(`/api/requirements/${requirement.id}/chat/decision-audit`)
+    ).json()
+    expect(audit.entries[0].decision.answers.intent.choice).toBe('create_task')
+  } finally {
+    await request.put('/api/decision/settings', {
+      data: {
+        enabled: false,
+        shadow: true,
+        url: saved.url,
+        model: saved.model,
+        headers: saved.headers,
+      },
+    })
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
 test('requirement group dispatches selected mentions and records one public OpenViking session', async ({
   page,
   request,
@@ -1584,8 +1842,7 @@ test('requirement group dispatches selected mentions and records one public Open
   await composer.fill('@Chris')
   await expect(pick.getByRole('option', { name: /Chris/ })).toBeVisible()
   await composer.press('Escape')
-  await send.click()
-  await expect(timeline.getByText('@Chris', { exact: true })).toBeVisible()
+  await expect(send).toBeDisabled()
   await expect(timeline.locator('.group-mention')).toHaveCount(0)
   expect((await history()).executions).toEqual([])
   for (let index = 0; index < 11; index++) {
@@ -1600,10 +1857,8 @@ test('requirement group dispatches selected mentions and records one public Open
       ).ok(),
     ).toBe(true)
   }
-  const recent = (await history()).messages
-    .slice(-10)
-    .map((message: { content: string }) => message.content)
-
+  // Escape intentionally dismisses completion until a new edit occurs.
+  await composer.fill('')
   await composer.fill('@Chris')
   await pick.getByRole('option', { name: /Chris/ }).click()
   await page.keyboard.insertText('@Mina')
@@ -1631,11 +1886,7 @@ test('requirement group dispatches selected mentions and records one public Open
   ])
   for (const reply of initial) {
     const { prompt } = await (await request.get(`/api/runs/${reply.record.run.run_id}`)).json()
-    const context = JSON.parse(
-      prompt.split('RECENT GROUP MESSAGES (oldest first):\n')[1].split('\nUSER MESSAGE:\n')[0],
-    )
-    expect(context.map((message: { 内容: string }) => message.内容)).toEqual(recent)
-    expect(prompt.split('\nUSER MESSAGE:\n').at(-1)).toBe('请分别回复')
+    expect(prompt).toBe('@Chris @Mina 请分别回复')
   }
   const resend = await request.post(path, {
     data: {
@@ -1697,7 +1948,7 @@ test('requirement group dispatches selected mentions and records one public Open
     ),
   ).toBe(false)
   await page.reload()
-  await expect(timeline.locator('.group-mention')).toHaveText(['@Chris', '@Mina', '@Chris'])
+  await expect(timeline.locator('.own .group-mention')).toHaveText(['@Chris', '@Mina', '@Chris'])
 })
 
 test('a new Spec conversation starts empty after task activity', async ({ page, request }) => {
@@ -1968,12 +2219,14 @@ test('open group chat and Spec request data only when their SSE revision changes
   expect(reads.chat).toBe(1)
 
   expect(
-    (await request.post(chatPath, {
-      data: {
-        request_id: randomUUID(),
-        parts: [{ type: 'text', text: '来自另一位用户的群消息' }],
-      },
-    })).ok(),
+    (
+      await request.post(chatPath, {
+        data: {
+          request_id: randomUUID(),
+          parts: [{ type: 'text', text: '来自另一位用户的群消息' }],
+        },
+      })
+    ).ok(),
   ).toBeTruthy()
   await expect(page.getByText('来自另一位用户的群消息', { exact: true })).toBeVisible()
 

@@ -6,6 +6,7 @@ import {
   FilePlus2,
   Files,
   HandHelping,
+  Scale,
   type LucideIcon,
 } from 'lucide-react'
 import type { Agent, ExecutionState } from '../types'
@@ -66,6 +67,7 @@ const outlineIcons = new Map<string, LucideIcon>([
   ['project', Blocks],
   ['artifacts', Files],
   ['handoff', HandHelping],
+  ['decision', Scale],
 ])
 
 export function Icon({

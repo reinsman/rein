@@ -454,7 +454,7 @@ mod tests {
 
     #[test]
     fn directory_locks_allow_shared_concurrency_and_block_exclusive_overlaps() {
-        let manager = ExecutionManager::default();
+        let manager = ExecutionManager::new(4);
         let repo = PathBuf::from("/workspace/repo");
         let sub = PathBuf::from("/workspace/repo/sub");
         let other = PathBuf::from("/workspace/other");

@@ -211,7 +211,21 @@ export const planningConfirmations: Record<string, string> = {
   approve_design: '确认设计，拆分任务',
   build: '确认任务，开始构建',
 }
-export type GroupPart = { type: 'text'; text: string } | { type: 'mention'; agent_id: string }
+export type GroupPart =
+  | { type: 'text'; text: string }
+  | { type: 'mention'; agent_id: string; label?: string }
+  | { type: 'reference'; kind: 'task' | 'spec'; id: string; label: string }
+export type GroupTarget =
+  { type: 'coordinator' } | { type: 'discussion' } | { type: 'agent'; agent_id: string }
+export type GroupTaskTarget = {
+  task_id: string
+  run_id: string
+  session_id: string
+  agent_id: string
+  title: string
+  status: QueueTask['status']
+}
+export type GroupConversation = { id: string; author: string; snippet: string; agent_id?: string }
 
 export type GroupMessage = {
   id: string
@@ -222,15 +236,49 @@ export type GroupMessage = {
   parts?: GroupPart[]
   created_at: number
   record?: RunUpdate
+  recipients?: string[]
+  route?: GroupRoute | null
+  reply_to?: string | null
+  quote_text?: string | null
+  quote_author?: string | null
+  target_agent_id?: string | null
+  target_task_id?: string | null
+  target_session_id?: string | null
+  coordinator?: boolean
 }
 
-export type GroupExecution = { id: string; agent_id: string; record?: RunUpdate }
+export type GroupExecution = {
+  id: string
+  agent_id: string
+  record?: RunUpdate
+  target_task_id?: string | null
+  target_session_id?: string | null
+}
 
+export type GroupRoute = {
+  message_id: string
+  status: string
+  fallback?: boolean
+  recipients?: string[]
+  action?: { kind: string; title?: string; agent_id?: string; task_id?: string } | null
+}
+export type GroupDiscussion = {
+  id: string
+  state: string
+  members: string[]
+  turns: number
+  budget: number
+}
 type GroupPage = {
   context: ChatContext
   messages: GroupMessage[]
   executions: GroupExecution[]
   next_cursor: number | null
+  main_agent?: string | null
+  task_targets?: GroupTaskTarget[]
+  routes?: GroupRoute[]
+  discussion?: GroupDiscussion | null
+  decision_enabled?: boolean
 }
 
 export const workflowService = {
@@ -258,11 +306,35 @@ export const workflowService = {
       })),
     }
   },
-  postGroupMessage: (id: string, parts: GroupPart[], request_id: string, config?: ConfigOverrides) =>
+  postGroupMessage: (
+    id: string,
+    parts: GroupPart[],
+    request_id: string,
+    config?: ConfigOverrides,
+    target?: GroupTarget,
+    reply_to_message_id?: string,
+  ) =>
     request<{ message_id: string }>(`/api/requirements/${encodeURIComponent(id)}/chat`, {
       method: 'POST',
-      body: JSON.stringify({ parts, request_id, config }),
+      body: JSON.stringify({
+        parts,
+        request_id,
+        config,
+        target,
+        reply_to_message_id,
+        routing: target ? undefined : 'auto',
+      }),
     }),
+  controlGroupRoute: (id: string, message: string, command: string) =>
+    request(
+      `/api/requirements/${encodeURIComponent(id)}/chat/routes/${encodeURIComponent(message)}`,
+      { method: 'POST', body: JSON.stringify({ command }) },
+    ),
+  controlGroupDiscussion: (id: string, discussion: string, command: string) =>
+    request(
+      `/api/requirements/${encodeURIComponent(id)}/chat/discussions/${encodeURIComponent(discussion)}`,
+      { method: 'POST', body: JSON.stringify({ command }) },
+    ),
   specs: (query: string) => request<{ specs: Spec[] }>(`/api/specs?${query}`),
   tasks: (query: string) =>
     request<Pick<WorkflowState, 'tasks' | 'messages' | 'conversations'>>(`/api/tasks?${query}`),
@@ -290,7 +362,8 @@ export const workflowService = {
       method: 'POST',
       body: JSON.stringify({ action }),
     }),
-  plan: (id: string, signal?: AbortSignal) => request<Spec['plan']>(`/api/specs/${id}/plan`, { signal }),
+  plan: (id: string, signal?: AbortSignal) =>
+    request<Spec['plan']>(`/api/specs/${id}/plan`, { signal }),
   planChanges: (id: string) => request<SpecPlanChange | null>(`/api/specs/${id}/plan-changes`),
   applyPlanChanges: (id: string, token: string, stop_running: boolean) =>
     request<{ ok: boolean }>(`/api/specs/${id}/plan-changes`, {
@@ -315,13 +388,15 @@ export const workflowService = {
     title: string,
     description = '',
     role: QueueRole = 'coding',
+    agent?: string,
   ) =>
-    request('/api/tasks', {
+    request<{ task: QueueTask }>('/api/tasks', {
       method: 'POST',
-      body: JSON.stringify({ requirement_id, title, description, role }),
+      body: JSON.stringify({ requirement_id, title, description, role, agent }),
     }),
   deleteTask: (id: string) => request<{ ok: boolean }>(`/api/tasks/${id}`, { method: 'DELETE' }),
-  configureTask: (id: string, agent: string | null, config: ConfigOverrides) => request(`/api/tasks/${id}/config`, { method: 'PUT', body: JSON.stringify({ agent, config }) }),
+  configureTask: (id: string, agent: string | null, config: ConfigOverrides) =>
+    request(`/api/tasks/${id}/config`, { method: 'PUT', body: JSON.stringify({ agent, config }) }),
   taskAction: (
     id: string,
     action: string,
@@ -335,7 +410,12 @@ export const workflowService = {
     id: string,
     prompt: string,
     request_id: string,
-    options?: { edited_document?: string; next_document?: 'modify' | 'keep'; session_config?: ConfigOverrides; config?: ConfigOverrides },
+    options?: {
+      edited_document?: string
+      next_document?: 'modify' | 'keep'
+      session_config?: ConfigOverrides
+      config?: ConfigOverrides
+    },
     session_id?: string,
   ) {
     const response = await request<{ run: Parameters<typeof toUpdate>[0]['run'] }>(

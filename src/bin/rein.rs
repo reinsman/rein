@@ -290,6 +290,8 @@ enum TodoCommand {
         #[arg(long, value_enum, default_value = "coding")]
         role: rein::workflow::Role,
         #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
         request_id: Option<String>,
     },
 }
@@ -773,6 +775,7 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                 description,
                 description_stdin,
                 role,
+                agent,
                 request_id,
             } => {
                 let mut description = description.unwrap_or_default();
@@ -789,6 +792,7 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                     title,
                     description,
                     role,
+                    agent,
                     request_id,
                 }
             }

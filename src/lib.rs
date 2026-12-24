@@ -6,6 +6,7 @@ pub mod agents;
 mod audit;
 mod chat;
 pub mod daemon;
+mod decision;
 pub mod execution;
 mod http_cli;
 pub mod local;
@@ -220,6 +221,8 @@ pub enum Request {
         title: String,
         description: String,
         role: workflow::Role,
+        #[serde(default)]
+        agent: Option<String>,
         request_id: Option<String>,
     },
     WorkflowSettings,
