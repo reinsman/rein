@@ -1,7 +1,16 @@
 import { ComposerConfig } from './ComposerConfig'
 import { ComposerPlusMenu } from './ComposerPlusMenu'
 import { acpConfig, snapshotConfig, type ConfigOverrides } from '../services/acpConfig'
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   Alert,
   Button,
@@ -191,6 +200,7 @@ export function AgentChat({
     sending,
     setSending,
     finishSend,
+    handleHistoryKeyDown,
     queued,
     queueFollowup,
     withdrawFollowup,
@@ -912,96 +922,106 @@ export function AgentChat({
             {loadingOlder ? '正在加载更早记录…' : '加载更早记录'}
           </Button>
         )}
-        {timeline.map((item) =>
-          item.kind === 'run' ? (
-            <RunMessages
-              key={item.record.run.id}
-              record={
-                contextId
-                  ? {
-                      ...item.record,
-                      prompt: visiblePrompt(item.record.prompt),
-                    }
-                  : item.record
-              }
-              agent={
-                item.record.run.agentId === agent.id
-                  ? agent
-                  : (members.find(({ id }) => id === item.record.run.agentId) ?? {
-                      ...agent,
-                      id: item.record.run.agentId,
-                      name: item.record.run.agentId,
-                    })
-              }
-              userName={userName}
-              sideChat={forks.find((entry) => entry.source_run_id === item.record.run.id)}
-              sideChatSelected={openedFork?.source_run_id === item.record.run.id}
-              createSideChat={
-                onForkVisibilityChange &&
-                item.record.run.canFork && !readOnly
-                  ? (button) => openFork(item.record, button)
-                  : undefined
-              }
-            />
-          ) : (
-            <Fragment key={item.message.id}>
-              <article
-                className="message agent-message"
-                key={item.message.id}
-                data-task-message={item.message.kind}
-              >
-                <AgentAvatar
-                  agent={members.find((agent) => agent.id === item.message.agent_id)}
-                  runtime
-                />
-                <div className="message-content">
-                  <div className="message-author">
-                    <strong>
-                      {members.find((agent) => agent.id === item.message.agent_id)?.name ||
-                        item.message.agent_id}
-                    </strong>
-                    <time dateTime={new Date(item.message.created_at).toISOString()}>
-                      {formatChatTime(item.message.created_at)}
-                    </time>
-                  </div>
-                  <Paper elevation={0} className="message-bubble">
-                    <span>
-                      <ChatText text={item.content} receipt={taskMentionKey(item.message.id)} />
-                    </span>
-                  </Paper>
-                  {(item.preview || onTask) && (
-                    <div className="message-task-actions">
-                      {item.preview && <HandoffLinks {...item.preview} />}
-                      {onTask && (
-                        <Button onClick={() => onTask(item.message.task_id)}>
-                          {item.message.kind === 'waiting' ? '查看任务交互' : '查看任务'}
+        {(() => {
+          const lastModelByAgent = new Map<string, string>()
+          return timeline.map((item) => {
+            if (item.kind !== 'run')
+              return (
+                <Fragment key={item.message.id}>
+                  <article
+                    className="message agent-message"
+                    key={item.message.id}
+                    data-task-message={item.message.kind}
+                  >
+                    <AgentAvatar
+                      agent={members.find((agent) => agent.id === item.message.agent_id)}
+                      runtime
+                    />
+                    <div className="message-content">
+                      <div className="message-author">
+                        <strong>
+                          {members.find((agent) => agent.id === item.message.agent_id)?.name ||
+                            item.message.agent_id}
+                        </strong>
+                        <time dateTime={new Date(item.message.created_at).toISOString()}>
+                          {formatChatTime(item.message.created_at)}
+                        </time>
+                      </div>
+                      <Paper elevation={0} className="message-bubble">
+                        <span>
+                          <ChatText text={item.content} receipt={taskMentionKey(item.message.id)} />
+                        </span>
+                      </Paper>
+                      {(item.preview || onTask) && (
+                        <div className="message-task-actions">
+                          {item.preview && <HandoffLinks {...item.preview} />}
+                          {onTask && (
+                            <Button onClick={() => onTask(item.message.task_id)}>
+                              {item.message.kind === 'waiting' ? '查看任务交互' : '查看任务'}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                      {item.message.update_error && (
+                        <Button
+                          onClick={() =>
+                            void workflowService
+                              .retryTaskUpdate(item.message.id)
+                              .then(() => reinService.refreshWorkflow())
+                              .catch((failure) => setError(String(failure)))
+                          }
+                        >
+                          重试文档同步
                         </Button>
                       )}
                     </div>
-                  )}
-                  {item.message.update_error && (
-                    <Button
-                      onClick={() =>
-                        void workflowService
-                          .retryTaskUpdate(item.message.id)
-                          .then(() => reinService.refreshWorkflow())
-                          .catch((failure) => setError(String(failure)))
+                  </article>
+                  {item.message.kind === 'update_waiting' &&
+                    item.message.run_id &&
+                    sessionMessages.findLast(
+                      (message) =>
+                        message.kind === 'update_waiting' &&
+                        message.run_id === item.message.run_id,
+                    )?.id === item.message.id && <RunInteraction id={item.message.run_id} />}
+                </Fragment>
+              )
+            const currentModel = runModelId(item.record.run)
+            const previousModel = lastModelByAgent.get(item.record.run.agentId)
+            const modelChanged = !!currentModel && !!previousModel && previousModel !== currentModel
+            if (currentModel) lastModelByAgent.set(item.record.run.agentId, currentModel)
+            return (
+              <RunMessages
+                key={item.record.run.id}
+                modelChanged={modelChanged}
+                record={
+                  contextId
+                    ? {
+                        ...item.record,
+                        prompt: visiblePrompt(item.record.prompt),
                       }
-                    >
-                      重试文档同步
-                    </Button>
-                  )}
-                </div>
-              </article>
-              {item.message.kind === 'update_waiting' &&
-                item.message.run_id &&
-                sessionMessages.findLast(
-                  (message) =>
-                    message.kind === 'update_waiting' && message.run_id === item.message.run_id,
-                )?.id === item.message.id && <RunInteraction id={item.message.run_id} />}
-            </Fragment>
-          ),
-        )}
+                    : item.record
+                }
+                agent={
+                  item.record.run.agentId === agent.id
+                    ? agent
+                    : (members.find(({ id }) => id === item.record.run.agentId) ?? {
+                        ...agent,
+                        id: item.record.run.agentId,
+                        name: item.record.run.agentId,
+                      })
+                }
+                userName={userName}
+                sideChat={forks.find((entry) => entry.source_run_id === item.record.run.id)}
+                sideChatSelected={openedFork?.source_run_id === item.record.run.id}
+                createSideChat={
+                  onForkVisibilityChange && item.record.run.canFork && !readOnly
+                    ? (button) => openFork(item.record, button)
+                    : undefined
+                }
+              />
+            )
+          })
+        })()}
         {useBackendInbox &&
           inbox.steerMessages.map((msg) => (
             <article key={msg.id} className="message message-user message-steer">
@@ -1113,6 +1133,7 @@ export function AgentChat({
               placeholder={fork ? '发送给侧边对话…' : `发送给 ${agent.name}…`}
               inputProps={{ 'aria-label': fork ? '发送侧边对话消息' : '发送消息' }}
               onKeyDown={(event) => {
+                if (handleHistoryKeyDown(event)) return
                 const action = chatEnter(event, !!active, sendMode)
                 if (action) void send(action === 'steer')
               }}
@@ -1572,6 +1593,19 @@ function SessionHistory({
   )
 }
 
+export function runModelSummary(run: AgentRun) {
+  const options = run.effectiveConfig ?? []
+  return ['model', 'thought_level']
+    .map((category) => options.find((option) => option.category === category)?.currentValue)
+    .filter((value): value is string => value !== undefined && value !== '')
+    .join(' · ')
+}
+
+export function runModelId(run: AgentRun) {
+  const value = run.effectiveConfig?.find((option) => option.category === 'model')?.currentValue
+  return value !== undefined && value !== '' ? String(value) : undefined
+}
+
 export function RunMessages({
   record,
   agent,
@@ -1582,6 +1616,10 @@ export function RunMessages({
   sideChatSelected,
   createSideChat,
   onStop,
+  extraActions,
+  modelChanged = false,
+  replyHeader,
+  anchorId,
 }: {
   record: LoadedRun
   agent: Agent
@@ -1592,7 +1630,12 @@ export function RunMessages({
   sideChatSelected?: boolean
   createSideChat?: (button: HTMLElement) => void
   onStop?: () => void
+  extraActions?: ReactNode
+  modelChanged?: boolean
+  replyHeader?: ReactNode
+  anchorId?: string
 }) {
+  const modelSummary = runModelSummary(record.run)
   const changeRecords = useMemo(() => [record], [record])
   const [now, setNow] = useState(Date.now)
   const [infoAnchor, setInfoAnchor] = useState<HTMLElement | null>(null)
@@ -1609,7 +1652,6 @@ export function RunMessages({
     | { kind: 'tool'; tool: NonNullable<AgentEvent['tool']> }
   >()
   const errors: string[] = []
-  let interaction: Interaction | undefined
   const legacySegments = new Map<string, string[]>()
   let activeLegacyText: string | undefined
   for (const event of record.events) {
@@ -1676,7 +1718,6 @@ export function RunMessages({
     }
     if (event.interaction) {
       activeLegacyText = undefined
-      interaction = event.interaction
     }
     if (event.error) {
       const message = event.error.message
@@ -1686,6 +1727,7 @@ export function RunMessages({
   const waiting = ['RUN_STATE_WAITING_APPROVAL', 'RUN_STATE_WAITING_INPUT'].includes(
     record.run.state,
   )
+  const pendingInteractions = waiting ? unresolvedInteractions(record.events) : []
   const when = formatChatTime(record.created_at)
   const lastItem = Array.from(items.values()).at(-1)
   const answer = done && lastItem?.kind === 'text' && !lastItem.reasoning ? lastItem.text : ''
@@ -1884,7 +1926,6 @@ export function RunMessages({
             <div className="message-author">
               <strong>{userName}</strong>
               <time dateTime={record.created_at}>{when}</time>
-              {record.run.effectiveConfig?.length ? <small title="实际执行配置">{record.run.effectiveConfig.filter((option) => ['model', 'thought_level', 'mode'].includes(option.category ?? '')).map((option) => String(option.currentValue)).join(' · ')}</small> : null}
             </div>
             <div className="message-bubble-row">
               <Paper elevation={0} className="message-bubble">
@@ -1927,12 +1968,26 @@ export function RunMessages({
       <article
         className="message agent-message"
         data-run-anchor={`${record.run.id}-agent`}
+        data-message-anchor={anchorId}
         tabIndex={createSideChat ? -1 : undefined}
       >
-        <AgentAvatar agent={agent} />
+        {modelSummary ? (
+          <Tooltip title={modelSummary} placement="top" arrow>
+            <span className="agent-avatar-hover">
+              <AgentAvatar agent={agent} />
+            </span>
+          </Tooltip>
+        ) : (
+          <AgentAvatar agent={agent} />
+        )}
         <div className="message-content">
           <div className="message-author">
             <strong>{agent.name}</strong>
+            {modelChanged && modelSummary && (
+              <small className="hub-model-change" title="模型已变更">
+                {modelSummary}
+              </small>
+            )}
             {record.run.finishedAt ? (
               <time
                 dateTime={new Date(record.run.finishedAt).toISOString()}
@@ -1957,6 +2012,7 @@ export function RunMessages({
               </Tooltip>
             ) : null}
           </div>
+          {replyHeader}
           {progress.length > 0 ? (
             <details className="hub-progress">
               <summary className="hub-activity-summary">
@@ -1999,6 +2055,7 @@ export function RunMessages({
                 icon="info"
                 onClick={(event) => setInfoAnchor(event.currentTarget)}
               />
+              {extraActions}
             </div>
             {answer && createSideChat && (
               <Tooltip
@@ -2046,15 +2103,16 @@ export function RunMessages({
           </Popover>
         </div>
       </article>
-      {waiting && interaction && (
-        <InteractionForm
-          key={`${record.run.attemptId}:${interaction.interactionId}`}
-          run={record.run}
-          interaction={interaction}
-          events={record.events}
-          acknowledgments={record.command_acks || []}
-        />
-      )}
+      {waiting &&
+        pendingInteractions.map((item) => (
+          <InteractionForm
+            key={`${record.run.attemptId}:${item.interactionId}`}
+            run={record.run}
+            interaction={item}
+            events={record.events}
+            acknowledgments={record.command_acks || []}
+          />
+        ))}
     </>
   )
 }
@@ -2091,23 +2149,53 @@ export function RunInteraction({ id }: { id: string }) {
       window.clearTimeout(timer)
     }
   }, [id])
-  const interaction = record?.events.findLast((event) => event.interaction)?.interaction
+  const pendingInteractions =
+    record &&
+    ['RUN_STATE_WAITING_INPUT', 'RUN_STATE_WAITING_APPROVAL'].includes(record.run.state)
+      ? unresolvedInteractions(record.events)
+      : []
   return (
     <>
       {error && <Alert severity="error">{error}</Alert>}
       {record &&
-        interaction &&
-        ['RUN_STATE_WAITING_INPUT', 'RUN_STATE_WAITING_APPROVAL'].includes(record.run.state) && (
+        pendingInteractions.map((item) => (
           <InteractionForm
-            key={`${record.run.attemptId}:${interaction.interactionId}`}
+            key={`${record.run.attemptId}:${item.interactionId}`}
             run={record.run}
-            interaction={interaction}
+            interaction={item}
             events={record.events}
             acknowledgments={record.command_acks || []}
           />
-        )}
+        ))}
     </>
   )
+}
+
+function interactionToolCallId(interaction: Interaction): string | undefined {
+  try {
+    const parsed = JSON.parse(interaction.parametersJson || '{}') as {
+      toolCall?: { toolCallId?: unknown }
+    }
+    return typeof parsed.toolCall?.toolCallId === 'string'
+      ? parsed.toolCall.toolCallId
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function unresolvedInteractions(events: AgentEvent[]): Interaction[] {
+  const completedCalls = new Set<string>()
+  const all: Interaction[] = []
+  for (const event of events) {
+    if (event.tool?.complete && event.tool.callId) completedCalls.add(event.tool.callId)
+    if (event.interaction) all.push(event.interaction)
+  }
+  const pending = all.filter((item) => {
+    const callId = interactionToolCallId(item)
+    return !callId || !completedCalls.has(callId)
+  })
+  return pending.length ? pending : all.slice(-1)
 }
 
 type QuestionOption = { label: string; description?: string }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
+import { ChevronRight } from 'lucide-react'
 import {
   Alert,
   Button,
@@ -8,8 +9,9 @@ import {
   DialogContent,
   DialogTitle,
   Drawer,
-  Menu,
   MenuItem,
+  MenuList,
+  Popover,
   Snackbar,
   TextField,
   useMediaQuery,
@@ -541,7 +543,7 @@ export default function App() {
         onClose={closeTask}
         notify={notify}
       />
-      <Menu
+      <Popover
         anchorEl={accountAnchor}
         open={!!accountAnchor}
         onClose={() => setAccountAnchor(null)}
@@ -551,40 +553,63 @@ export default function App() {
           paper: {
             className: 'account-menu',
             sx: {
-              width: 264,
-              padding: '6px',
-              border: '1px solid #e5e8ef',
-              borderRadius: '6px',
-              boxShadow: '0 6px 18px #1726401f',
-              marginTop: compact ? '8px' : '-10px',
+              marginTop: compact ? '8px' : '-8px',
             },
           },
         }}
       >
-        {[
-          {
-            label: '个人',
-            icon: 'person',
-            action: () => {
-              setNameDraft(userName)
-              setInfo('profile')
-            },
-          },
-          { label: '设置', icon: 'settings', action: () => setSettings(true) },
-          { label: '帮助', icon: 'help', action: () => setInfo('help') },
-        ].map((item) => (
+        <div className="account-menu-header">
+          <AgentAvatar size={28} />
+          <div className="account-menu-identity">
+            <strong title={userName}>{userName}</strong>
+            <span>本机用户</span>
+          </div>
+        </div>
+        <div className="account-menu-divider" aria-hidden="true" />
+        <MenuList
+          className="account-menu-list"
+          aria-label="个人菜单"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setAccountAnchor(null)
+          }}
+        >
           <MenuItem
-            key={item.label}
+            className="account-menu-item"
             onClick={() => {
               setAccountAnchor(null)
-              item.action()
+              setNameDraft(userName)
+              setInfo('profile')
             }}
           >
-            <Icon name={item.icon} />
-            {item.label}
+            <Icon name="person" size={15} />
+            <span>个人</span>
+            <ChevronRight className="account-menu-chevron" size={13} strokeWidth={1.75} aria-hidden="true" />
           </MenuItem>
-        ))}
-      </Menu>
+          <MenuItem
+            className="account-menu-item"
+            onClick={() => {
+              setAccountAnchor(null)
+              setSettings(true)
+            }}
+          >
+            <Icon name="settings" size={15} />
+            <span>设置</span>
+            <ChevronRight className="account-menu-chevron" size={13} strokeWidth={1.75} aria-hidden="true" />
+          </MenuItem>
+          <li className="account-menu-divider account-menu-divider-inner" role="separator" />
+          <MenuItem
+            className="account-menu-item"
+            onClick={() => {
+              setAccountAnchor(null)
+              setInfo('help')
+            }}
+          >
+            <Icon name="help" size={15} />
+            <span>帮助</span>
+            <ChevronRight className="account-menu-chevron" size={13} strokeWidth={1.75} aria-hidden="true" />
+          </MenuItem>
+        </MenuList>
+      </Popover>
       <Settings
         open={settings}
         onClose={() => setSettings(false)}

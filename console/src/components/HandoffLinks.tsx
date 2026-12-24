@@ -1,8 +1,10 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Dialog, DialogContent, DialogTitle } from '@mui/material'
+import { ChevronDown, FileCode } from 'lucide-react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Action, Icon } from './shared'
+import { request, toUpdate } from '../services/localService'
 import {
   workflowService,
   type Handoff,
@@ -32,6 +34,211 @@ function taskHandoffs(task: QueueTask, workflow?: WorkflowState, file?: string):
     ) ?? []
   return [...ownHandoffs(task), ...reviews.flatMap(ownHandoffs)]
 }
+type ChangedFileSummary = {
+  path: string
+  fullPath: string
+  added: number
+  deleted: number
+  known: boolean
+}
+const runChangesCache = new Map<string, ChangedFileSummary[]>()
+
+function splitMiddlePath(path: string) {
+  if (path.length <= 24) return { head: path, tail: '' }
+  const slash = path.lastIndexOf('/')
+  const tailStart = slash > 0 && path.length - slash <= 22 ? slash : path.length - 14
+  return { head: path.slice(0, tailStart), tail: path.slice(tailStart) }
+}
+
+function MiddleEllipsisPath({ path, title }: { path: string; title?: string }) {
+  const { head, tail } = splitMiddlePath(path)
+  return (
+    <span className="task-artifact-path" title={title ?? path}>
+      <span className="task-artifact-path-head">{head}</span>
+      {tail && <span className="task-artifact-path-tail">{tail}</span>}
+    </span>
+  )
+}
+
+function relativeFilePath(path: string, directory?: string) {
+  const prefix = directory && directory.replace(/\/+$/, '') + '/'
+  if (prefix && path.startsWith(prefix)) {
+    const relative = path.slice(prefix.length)
+    if (!relative.split('/').includes('..')) return relative
+  }
+  return path.replace(/^(\.\/)+/, '')
+}
+
+export function TaskArtifactSummary({
+  task,
+  file,
+  report,
+  runId,
+}: {
+  task: QueueTask
+  file?: string
+  report?: string
+  runId?: string | null
+}) {
+  const [opened, setOpened] = useState<TaskHandoff>()
+  const [content, setContent] = useState<string>()
+  const [error, setError] = useState('')
+  const [changedFiles, setChangedFiles] = useState<ChangedFileSummary[]>(() =>
+    runId ? (runChangesCache.get(runId) ?? []) : [],
+  )
+  const requestId = useRef(0)
+  const handoffs = useMemo(() => taskHandoffs(task, undefined, file), [task, file])
+
+  useEffect(() => {
+    if (!runId || runChangesCache.has(runId)) return
+    const controller = new AbortController()
+    request<Parameters<typeof toUpdate>[0]>(`/api/runs/${encodeURIComponent(runId)}`, {
+      signal: controller.signal,
+    })
+      .then((raw) => {
+        const record = toUpdate(raw)
+        const workspace = record.run.workingDirectory ?? task.directory
+        const tools = new Map<string, NonNullable<(typeof record.events)[number]['tool']>>()
+        for (const event of record.events) {
+          if (event.tool) tools.set(event.tool.callId, event.tool)
+        }
+        const map = new Map<string, ChangedFileSummary>()
+        for (const tool of tools.values()) {
+          for (const change of tool.fileChanges ?? []) {
+            const path = relativeFilePath(change.path, workspace)
+            const entry = map.get(path) ?? {
+              path,
+              fullPath: change.path,
+              added: 0,
+              deleted: 0,
+              known: false,
+            }
+            const lines = change.lines ?? []
+            entry.known ||= change.format !== 'write' && lines.length > 0
+            for (const line of lines) {
+              if (line.kind === 'add') entry.added++
+              if (line.kind === 'delete') entry.deleted++
+            }
+            map.set(path, entry)
+          }
+        }
+        const list = [...map.values()]
+        runChangesCache.set(runId, list)
+        if (!controller.signal.aborted) setChangedFiles(list)
+      })
+      .catch(() => {
+        // Ignore missing/unauthorized run records; handoff link still works.
+      })
+    return () => controller.abort()
+  }, [runId, task.directory])
+
+  function close() {
+    requestId.current++
+    setOpened(undefined)
+  }
+
+  async function open(handoff: TaskHandoff) {
+    const req = ++requestId.current
+    setOpened(handoff)
+    setContent(undefined)
+    setError('')
+    try {
+      const loaded = await workflowService.file(task.spec_id ?? task.id, handoff.file)
+      if (req === requestId.current) setContent(loaded.content)
+    } catch (failure) {
+      if (req === requestId.current)
+        setError(failure instanceof Error ? failure.message : '无法读取交接文件')
+    }
+  }
+
+  if (!handoffs.length && !changedFiles.length) return null
+
+  const summaryParts = [
+    handoffs.length ? 'Handoff' : '',
+    changedFiles.length ? `${changedFiles.length} 个文件 changed` : '',
+  ].filter(Boolean)
+
+  return (
+    <>
+      <details className="task-artifact-strip">
+        <summary className="task-artifact-summary">
+          <Icon name="handoff" size={14} />
+          <span className="task-artifact-label">{summaryParts.join(' · ')}</span>
+          <ChevronDown size={14} className="task-artifact-chevron" aria-hidden="true" />
+        </summary>
+        <ul className="task-artifact-list" aria-label="任务产物与文件变更">
+          {handoffs.map((handoff) => (
+            <li key={`handoff:${handoff.file}`}>
+              <button
+                type="button"
+                className="task-artifact-row"
+                aria-haspopup="dialog"
+                onClick={() => void open(handoff)}
+              >
+                <Icon name="handoff" size={13} />
+                <MiddleEllipsisPath
+                  path={handoff.file.split('/').at(-1) || 'Handoff'}
+                  title={handoff.file}
+                />
+                <span className="task-artifact-tag">Handoff</span>
+              </button>
+            </li>
+          ))}
+          {changedFiles.map((item) => (
+            <li key={`file:${item.path}`} className="task-artifact-row is-static">
+              <FileCode size={13} aria-hidden="true" />
+              <MiddleEllipsisPath path={item.path} title={item.fullPath} />
+              {item.known ? (
+                <span
+                  className="hub-change-count"
+                  aria-label={`增加 ${item.added} 行，删除 ${item.deleted} 行`}
+                >
+                  <span className="hub-count-add">+{item.added}</span>
+                  <span className="hub-count-delete">-{item.deleted}</span>
+                </span>
+              ) : (
+                <span className="hub-change-count muted" title="未记录可统计的差异">
+                  —
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      </details>
+      <Dialog open={!!opened} onClose={close} fullWidth maxWidth="md">
+        <DialogTitle className="dialog-title">
+          <span className="handoff-dialog-title">
+            <Icon name="handoff" size={16} />
+            <span>Task Handoff · {opened?.title}</span>
+          </span>
+          <Action label="关闭交接文件" icon="close" onClick={close} />
+        </DialogTitle>
+        <DialogContent>
+          <p className="muted handoff-filename">{opened?.file}</p>
+          {error ? (
+            <Alert severity="error">{error}</Alert>
+          ) : content === undefined ? (
+            <p role="status">正在读取…</p>
+          ) : content.trim() ? (
+            <div className="sdd-markdown">
+              <Markdown remarkPlugins={[remarkGfm]}>{content}</Markdown>
+            </div>
+          ) : (
+            <p className="muted">交接文件为空。</p>
+          )}
+          {report && (
+            <details className="handoff-full-report">
+              <summary>查看完整任务报告</summary>
+              <p>{report}</p>
+            </details>
+          )}
+          <Button onClick={close}>关闭</Button>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
 export function HandoffLinks({
   task,
   workflow,
