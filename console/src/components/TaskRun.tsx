@@ -12,7 +12,7 @@ import {
 } from '../services/localService'
 import type { Agent } from '../types'
 import { type QueueTask } from '../services/workflow'
-import { RunMessages } from './AgentChat'
+import { RunMessages, runModelId } from './AgentChat'
 import { RunChanges } from './RunChanges'
 import { AgentAvatar, ChatSendButton } from './shared'
 import { preferencesService } from '../services/preferences'
@@ -40,6 +40,7 @@ export function TaskRun({
     sending,
     setSending,
     finishSend,
+    handleHistoryKeyDown,
     queued,
     withdrawFollowup,
   } = useChatDraft(`task:${task.id}`)
@@ -186,8 +187,8 @@ export function TaskRun({
   }
   async function send(steer = false) {
     if (!current || sending || stopping || (steer ? !canGuide : !canSend)) return
-    const text = draft.trim()
-    if (!text) return
+    const text = draft
+    if (!text.trim()) return
     if (new TextEncoder().encode(text).length > 48 * 1024) {
       setSendError('消息不能超过 48 KiB，请缩短后重试。')
       return
@@ -324,18 +325,25 @@ export function TaskRun({
         {current && agent ? (
           <>
             {older}
-            {records.map((record) => {
-              const execution = record.run.id === id
-              return (
-                <RunMessages
-                  key={record.run.id}
-                  record={execution ? { ...record, prompt: task.title } : record}
-                  agent={agent}
-                  userName={execution ? '任务运行时' : '你'}
-                  directory={directory}
-                />
-              )
-            })}
+            {(() => {
+              let previousModel: string | undefined
+              return records.map((record) => {
+                const execution = record.run.id === id
+                const currentModel = runModelId(record.run)
+                const modelChanged = !!currentModel && !!previousModel && previousModel !== currentModel
+                if (currentModel) previousModel = currentModel
+                return (
+                  <RunMessages
+                    key={record.run.id}
+                    modelChanged={modelChanged}
+                    record={execution ? { ...record, prompt: task.title } : record}
+                    agent={agent}
+                    userName={execution ? '任务运行时' : '你'}
+                    directory={directory}
+                  />
+                )
+              })
+            })()}
             {inbox.steerMessages.map((msg) => (
               <div key={msg.id} className="message message-user message-steer">
                 <div className="message-content">
@@ -409,6 +417,7 @@ export function TaskRun({
             inputProps={{ 'aria-label': '给任务 Agent 发消息' }}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
+              if (handleHistoryKeyDown(event)) return
               const action = chatEnter(event, active, sendMode)
               if (action) void send(action === 'steer')
             }}

@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react'
 import type { Dispatch, KeyboardEvent, SetStateAction } from 'react'
 import { localService, waitUntil } from '../services/localService'
+import { pushInputHistory, textareaCaretOnEdge, useInputHistory } from './inputHistory'
 
 export type QueuedFollowup = {
   text: string
@@ -25,6 +26,7 @@ export function useChatDraft(key: string) {
   if (!context) throw new Error('ChatDraftContext provider is missing')
   const [drafts, setDrafts] = context
   const { text: draft, sending, queued } = drafts.get(key) ?? emptyDraft
+  const history = useInputHistory(`chat:${key}`)
   function update(patch: Partial<Draft>) {
     setDrafts((previous) => {
       const next = new Map(previous)
@@ -32,7 +34,33 @@ export function useChatDraft(key: string) {
       return next
     })
   }
+  function handleHistoryKeyDown(
+    event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
+  ): boolean {
+    if (
+      (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') ||
+      event.nativeEvent.isComposing ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    )
+      return false
+    const target = event.currentTarget
+    const direction = event.key === 'ArrowUp' ? 'up' : 'down'
+    if (!textareaCaretOnEdge(target, direction === 'up' ? 'first' : 'last')) return false
+    const handled = history.handleArrow(direction, draft, (text) => {
+      update({ text })
+      window.requestAnimationFrame(() => {
+        target.setSelectionRange(text.length, text.length)
+      })
+    })
+    if (handled) event.preventDefault()
+    return handled
+  }
   function finishSend(nextKey = key) {
+    if (draft.trim()) pushInputHistory(`chat:${key}`, draft)
+    history.reset()
     setDrafts((previous) => {
       const current = previous.get(key)
       const destination = previous.get(nextKey) ?? emptyDraft
@@ -51,6 +79,8 @@ export function useChatDraft(key: string) {
     ready?: (signal: AbortSignal) => Promise<boolean>,
   ) {
     if (queued || !draft.trim()) return
+    pushInputHistory(`chat:${key}`, draft)
+    history.reset()
     const controller = new AbortController()
     const { signal } = controller
     let posting = false
@@ -92,10 +122,14 @@ export function useChatDraft(key: string) {
   }
   return {
     draft,
-    setDraft: (text: string) => update({ text }),
+    setDraft: (text: string) => {
+      history.reset()
+      update({ text })
+    },
     sending,
     setSending: (sending: boolean) => update({ sending }),
     finishSend,
+    handleHistoryKeyDown,
     queued,
     queueFollowup,
     withdrawFollowup,
