@@ -1333,6 +1333,39 @@ impl Workflow {
         self.touch();
         Ok(task)
     }
+    pub async fn update_spec(
+        &self,
+        id: &str,
+        title: String,
+        description: Option<String>,
+    ) -> Result<Spec> {
+        bounded(&title, 240)?;
+        if let Some(desc) = &description {
+            ensure!(desc.len() <= 12000, "description too long");
+        }
+        let title = title.trim().to_owned();
+        self.edit(|state| {
+            let index = state
+                .specs
+                .iter()
+                .position(|spec| spec.id == id)
+                .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "Spec not found"))?;
+            let requirement_id = state.specs[index].requirement_id.clone();
+            ensure!(
+                !state
+                    .specs
+                    .iter()
+                    .any(|s| s.id != id && s.requirement_id == requirement_id && s.title == title),
+                "Spec name already exists in this requirement"
+            );
+            state.specs[index].title = title;
+            if let Some(desc) = description {
+                state.specs[index].description = desc;
+            }
+            Ok(state.specs[index].clone())
+        })
+        .await
+    }
     pub async fn delete_spec(&self, id: &str) -> Result<()> {
         let mut guard = self.state.lock().await;
         ensure!(

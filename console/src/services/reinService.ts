@@ -381,6 +381,11 @@ export const reinService = {
     if (projectRefresh) await projectRefresh
     await refreshProjects()
   },
+  async updateSpec(id: string, title: string, description?: string) {
+    const { spec } = await workflowService.updateSpec(id, title, description)
+    await loadResource('specs')
+    return spec
+  },
   async deleteSpec(id: string) {
     await localService.deleteSpec(id)
     await loadResource('specs')

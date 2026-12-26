@@ -298,6 +298,27 @@ export default function App() {
       setEntityEditor({ kind: 'requirement', projectId, requirement }),
     onSpec: (requirement: Requirement) =>
       setEntityEditor({ kind: 'spec', projectId: requirement.projectId, requirement }),
+    onEditSpec: (requirement: Requirement, spec: NonNullable<EntityEditor['spec']>) =>
+      setEntityEditor({ kind: 'spec', projectId: requirement.projectId, requirement, spec }),
+    onDeleteSpec: async (requirement: Requirement, spec: NonNullable<EntityEditor['spec']>) => {
+      if (!window.confirm(`确定删除 Spec「${spec.title}」及其关联任务和文档吗？`)) return
+      try {
+        await reinService.deleteSpec(spec.id)
+        if (dirtySpec.current === spec.id) dirtySpec.current = undefined
+        if (scope.specId === spec.id) {
+          changeScope({
+            id: requirement.id,
+            title: requirement.title,
+            label: '当前需求',
+            projectId: requirement.projectId,
+            requirementId: requirement.id,
+          })
+        }
+        notify('Spec 已删除')
+      } catch (failure) {
+        notify(failure instanceof Error ? failure.message : '删除 Spec 失败')
+      }
+    },
     onAgentSettings: (agent: Agent) => setConfiguredAgent(agent),
     onCreateAgent: () => setConfiguredAgent('new'),
     notify,
@@ -382,15 +403,12 @@ export default function App() {
                 canSplitChat={canSplitChat}
                 onSessionsDeleted={refreshHistoryIndex}
                 onForkVisibilityChange={setForkOpen}
-                onSettings={() => setSettings(true)}
               />
             ) : (
               <section className="chat-panel">
                 <header className="panel-header">
                   <Icon name="spec" />
                   <h1>{scope.title}</h1>
-                  <span className="spacer" />
-                  <Action label="Spec 配置" icon="settings" onClick={() => setSettings(true)} />
                 </header>
                 <div className="empty-message">
                   <Icon name="agents" />
@@ -475,20 +493,6 @@ export default function App() {
               onDirtyChange={(dirty) => {
                 if (dirty) dirtySpec.current = selectedSpec.id
                 else if (dirtySpec.current === selectedSpec.id) dirtySpec.current = undefined
-              }}
-              onDeleted={() => {
-                const req = data.requirements.find((r) => r.id === selectedSpec.requirement_id)
-                if (req) {
-                  changeScope({
-                    id: req.id,
-                    title: req.title,
-                    label: '当前需求',
-                    projectId: req.projectId,
-                    requirementId: req.id,
-                  })
-                } else {
-                  changeScope(defaultScope)
-                }
               }}
             />
           ) : (
@@ -785,21 +789,25 @@ export default function App() {
       </Dialog>
       {entityEditor && (
         <EntityDialog
-          key={`${entityEditor.kind}-${entityEditor.project?.id ?? entityEditor.requirement?.id ?? entityEditor.projectId ?? 'new'}`}
+          key={`${entityEditor.kind}-${entityEditor.spec?.id ?? entityEditor.project?.id ?? entityEditor.requirement?.id ?? entityEditor.projectId ?? 'new'}`}
           editor={entityEditor}
           onClose={() => setEntityEditor(null)}
           onSaved={(result) => {
-            const editing =
-              entityEditor.kind !== 'spec' && !!(entityEditor.project || entityEditor.requirement)
-            if (result.kind === 'spec')
-              changeScope({
-                id: result.id,
-                title: `${entityEditor.requirement!.title} - ${result.name}`,
-                label: 'Spec',
-                projectId: result.projectId,
-                requirementId: entityEditor.requirement!.id,
-                specId: result.id,
-              })
+            const editing = Boolean(
+              entityEditor.spec || entityEditor.project || entityEditor.requirement && entityEditor.kind !== 'spec',
+            )
+            if (result.kind === 'spec') {
+              if (!editing || scope.specId === result.id) {
+                changeScope({
+                  id: result.id,
+                  title: `${entityEditor.requirement!.title} - ${result.name}`,
+                  label: 'Spec',
+                  projectId: result.projectId,
+                  requirementId: entityEditor.requirement!.id,
+                  specId: result.id,
+                })
+              }
+            }
             setEntityEditor(null)
             if (result.kind === 'requirement' && (!editing || scope.id === result.id))
               changeScope({
@@ -816,9 +824,6 @@ export default function App() {
                 label: '当前项目',
                 projectId: result.id,
               })
-            notify(
-              `${result.kind === 'project' ? '项目' : result.kind === 'spec' ? 'Spec' : '需求'}已${editing ? '更新' : '创建'}`,
-            )
           }}
           onDeleted={(result) => {
             if (

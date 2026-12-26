@@ -297,7 +297,7 @@ test('Spec build and verification use the shared queue and real handoff artifact
     page.locator('.spec-panel').getByRole('button', { name: 'tasks.md', exact: true }),
   ).toHaveCount(0)
   await expect(
-    page.locator('.spec-panel').getByRole('button', { name: '源码', exact: true }),
+    page.locator('.spec-panel').getByRole('button', { name: '编辑', exact: true }),
   ).toBeVisible()
   await expect(
     page.locator('.spec-panel').getByRole('button', { name: '预览', exact: true }),
@@ -627,11 +627,11 @@ test('Spec document edits share phase review and next-document choices with chat
   const original = (await (await request.get(`/api/artifacts/${spec.id}/requirements.md`)).json())
     .content
   const stateBefore = await progress()
-  const source = panel.getByRole('button', { name: '源码', exact: true })
+  const source = panel.getByRole('button', { name: '编辑', exact: true })
   const preview = panel.getByRole('button', { name: '预览', exact: true })
   const markdown = panel.getByRole('region', { name: 'Markdown 预览' })
   await expect(preview).toHaveAttribute('aria-pressed', 'true')
-  await panel.getByRole('button', { name: '源码', exact: true }).click()
+  await panel.getByRole('button', { name: '编辑', exact: true }).click()
   const editor = panel.getByRole('textbox', { name: 'Spec 文档' })
   await replaceMarkdown(page, editor, '未保存的修改\nalpha beta gamma')
   await preview.click()
@@ -672,7 +672,7 @@ test('Spec document edits share phase review and next-document choices with chat
     (await (await request.get(`/api/artifacts/${spec.id}/requirements.md`)).json()).content,
   ).toBe(original)
   expect(await progress()).toEqual(stateBefore)
-  await panel.getByRole('button', { name: '源码', exact: true }).click()
+  await panel.getByRole('button', { name: '编辑', exact: true }).click()
   await replaceMarkdown(
     page,
     editor,
@@ -723,7 +723,7 @@ test('Spec document edits share phase review and next-document choices with chat
     originalDesign,
   )
   await page.getByRole('tab', { name: '需求', exact: true }).click()
-  await panel.getByRole('button', { name: '源码', exact: true }).click()
+  await panel.getByRole('button', { name: '编辑', exact: true }).click()
   await replaceMarkdown(
     page,
     editor,
@@ -817,7 +817,7 @@ test('Spec document edits share phase review and next-document choices with chat
     .content
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('button', { name: 'Spec', exact: true }).click()
-  await panel.getByRole('button', { name: '源码', exact: true }).click()
+  await panel.getByRole('button', { name: '编辑', exact: true }).click()
   await replaceMarkdown(page, editor, savedTasks + '\n未保存的任务备注。')
   await expect(editor).toContainText('未保存的任务备注。')
   await page.screenshot({
@@ -976,7 +976,7 @@ test('Spec Builder starts a typed conversation and chat approval matches the pan
   await builder.getByRole('button', { name: '开始对话', exact: true }).click()
   await expect(builder).toBeHidden()
   const log = page.getByRole('log', { name: 'pi的聊天记录', exact: true })
-  await expect(log).toContainText('请创建 Spec「修复导出崩溃」')
+  await expect(log).toContainText('导出大文件时崩溃，需要保留现有格式。')
   await expect(log).toContainText('工作类型：修复 bug')
   await expect(log).not.toContainText('REIN_SPEC_USER_MESSAGE')
   await expect(page.locator('.spec-panel')).toContainText('大文件导出不会崩溃', { timeout: 8000 })
@@ -994,6 +994,16 @@ test('Spec Builder starts a typed conversation and chat approval matches the pan
     blocking: 'User review of requirements.md',
     context: { template: 'bugfix' },
   })
+  await expect(page.getByRole('button', { name: '直接做 Demo', exact: true })).toHaveCount(0)
+  const input = page.getByRole('textbox', { name: '发送消息', exact: true })
+  const text = '  我是要你做出个demo html。独立的todo list里的卡片。\n'
+  await input.fill(text)
+  await page.getByRole('button', { name: '发送消息按钮', exact: true }).click()
+  const history = async () => (await (await request.get(`/api/specs/${spec.id}/sessions`)).json()).runs[0]
+  await expect.poll(async () => (await history()).prompt).toBe(text)
+  await expect.poll(async () => (await history()).run.state).toBe('completed')
+  expect((await history()).prompt).toBe(text)
+  expect((await stateFile()).phase).toBe('requirements')
   await expect(page.locator('.MuiSnackbar-root')).toHaveCount(0)
   await page.screenshot({
     path: 'test-results/spec-conversation-desktop.png',
@@ -1013,7 +1023,7 @@ test('Spec Builder starts a typed conversation and chat approval matches the pan
     animations: 'disabled',
   })
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.locator('.spec-panel').getByRole('button', { name: '源码', exact: true }).click()
+  await page.locator('.spec-panel').getByRole('button', { name: '编辑', exact: true }).click()
   await replaceMarkdown(
     page,
     page.locator('.spec-panel').getByRole('textbox', { name: 'Spec 文档' }),
@@ -1068,7 +1078,7 @@ test('Spec Builder starts a typed conversation and chat approval matches the pan
   await page.reload()
   await page.getByRole('textbox', { name: '搜索项目和需求', exact: true }).fill(project.name)
   await page.getByRole('button', { name: '打开 Spec 修复导出崩溃', exact: true }).click()
-  await expect(log).toContainText('请创建 Spec「修复导出崩溃」')
+  await expect(log).toContainText('导出大文件时崩溃，需要保留现有格式。')
   await expect(page.locator('.spec-phase-status')).toContainText('构建中')
 })
 
@@ -1092,7 +1102,7 @@ test('a failed initial Spec conversation can retry after the main Agent comes on
     await request.post('/api/agents/pi/availability', { data: { enabled: true } })
     await expect(retry).toBeEnabled()
     await retry.click()
-    await expect(page.getByRole('log')).toContainText('请创建 Spec「离线后恢复」')
+    await expect(page.getByRole('log')).toContainText('为导出功能增加进度提示。')
     await expect(page.getByRole('log')).toContainText('工作类型：构建新东西')
     const state = await (await request.get('/api/specs')).json()
     expect(
@@ -1400,7 +1410,7 @@ test('sidebar follows Spec generation, interaction and failure away from the Spe
   )
   const artifact = `/api/artifacts/${spec.id}/requirements.md`
   const { content } = await (await request.get(artifact)).json()
-  await specWorkspace.getByRole('button', { name: '源码', exact: true }).click()
+  await specWorkspace.getByRole('button', { name: '编辑', exact: true }).click()
   await replaceMarkdown(
     page,
     specWorkspace.getByRole('textbox', { name: 'Spec 文档' }),
@@ -2001,7 +2011,7 @@ test('a new Spec conversation starts empty after task activity', async ({ page, 
   await expect(chat.getByText('与 pi 开始对话', { exact: true })).toBeVisible()
   await expect(notices).toHaveCount(0)
   await chat.getByRole('button', { name: '会话历史', exact: true }).click()
-  await chat.getByText('请创建 Spec「计算器功能」。', { exact: true }).click()
+  await chat.getByText('实现基础计算器', { exact: true }).click()
   await expect(notices).toHaveCount(1)
 })
 
@@ -2109,7 +2119,7 @@ test('Chinese Spec titles use ASCII OpenViking sessions for new and historical c
   expect(await ovSession(newRun)).not.toBe(await ovSession(oldRun))
   await page.getByRole('button', { name: '会话历史', exact: true }).click()
   const panel = page.getByRole('region', { name: '会话历史', exact: true })
-  const title = '请创建 Spec「计算器功能」。'
+  const title = '验收历史'
   await panel.getByText(title, { exact: true }).hover()
   await panel.getByRole('button', { name: `删除会话 ${title}`, exact: true }).click()
   await panel.getByRole('checkbox', { name: '同时删除 OpenViking 会话' }).check()

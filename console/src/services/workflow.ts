@@ -356,6 +356,11 @@ export const workflowService = {
       method: 'POST',
       body: JSON.stringify({ requirement_id, title, description, kind, start: true }),
     }),
+  updateSpec: (id: string, title: string, description?: string) =>
+    request<{ spec: Spec }>(`/api/specs/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(description === undefined ? { title } : { title, description }),
+    }),
   beginSpec: (id: string) => request(`/api/specs/${id}/start`, { method: 'POST' }),
   specAction: (id: string, action: string) =>
     request<{ ok: boolean }>(`/api/specs/${id}/action`, {

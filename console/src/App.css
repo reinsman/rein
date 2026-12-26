@@ -2858,6 +2858,7 @@ button.memory-card-title:hover {
   border: 0;
   border-radius: 5px;
   color: #52637a;
+  white-space: nowrap;
 }
 .markdown-view-switch .MuiToggleButton-root.Mui-selected,
 .markdown-view-switch .MuiToggleButton-root.Mui-selected:hover {
@@ -3123,6 +3124,8 @@ button.memory-card-title:hover {
 @media (hover: none) {
   .project-edit,
   .requirement-edit,
+  .spec-edit,
+  .spec-delete,
   .agent-settings-action {
     opacity: 0.5;
   }
@@ -5534,11 +5537,45 @@ button.memory-card-title:hover {
 .spec-tree:empty {
   display: none;
 }
+.spec-row {
+  position: relative;
+  min-width: 0;
+}
+.spec-row .spec-edit,
+.spec-row .spec-delete {
+  position: absolute !important;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+}
+.spec-row .spec-edit {
+  right: 30px;
+}
+.spec-row .spec-delete {
+  right: 2px;
+}
+.spec-row:hover .spec-edit,
+.spec-row:focus-within .spec-edit,
+.spec-row:hover .spec-delete,
+.spec-row:focus-within .spec-delete {
+  opacity: 0.6;
+}
+.spec-row .spec-edit:hover,
+.spec-row .spec-edit:focus-visible,
+.spec-row .spec-delete:hover,
+.spec-row .spec-delete:focus-visible {
+  opacity: 1;
+}
+.spec-row .spec-delete:hover {
+  color: #d94a4e;
+}
 .spec-tree .MuiListItemButton-root {
   gap: 8px;
   font-size: 12px;
   min-height: 34px;
   border-radius: 6px;
+  width: 100%;
+  padding-right: 58px;
 }
 .spec-tree .Mui-selected {
   color: #0866ff;
@@ -5581,7 +5618,7 @@ button.memory-card-title:hover {
   width: 13px;
   height: 13px;
 }
-.spec-document-state:is(.current, .stopped, .generated)::before {
+.spec-document-state:is(.current, .waiting, .stopped, .generated)::before {
   content: '';
   width: 6px;
   height: 6px;
@@ -5591,6 +5628,9 @@ button.memory-card-title:hover {
 .spec-document-state.current,
 .spec-document-state.running {
   color: var(--primary);
+}
+.spec-document-state.waiting {
+  color: #f59b00;
 }
 .spec-document-state.stopped {
   color: var(--secondary);

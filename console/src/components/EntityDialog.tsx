@@ -15,13 +15,14 @@ import type { Project, Requirement } from '../types'
 import { reinService } from '../services/reinService'
 import { Action, Icon } from './shared'
 import { workflowService } from '../services/workflow'
-import type { SpecKind } from '../services/workflow'
+import type { SpecKind, SpecNode } from '../services/workflow'
 import { Sparkles, Wrench } from 'lucide-react'
 
 export interface EntityEditor {
   kind: 'project' | 'requirement' | 'spec'
   project?: Project
   requirement?: Requirement
+  spec?: SpecNode
   projectId?: string
 }
 export function EntityDialog({
@@ -41,7 +42,9 @@ export function EntityDialog({
   onDeleted?: (result: { kind: 'project' | 'requirement'; id: string }) => void
 }) {
   const [name, setName] = useState(
-    editor.kind === 'spec' ? '' : (editor.project?.name ?? editor.requirement?.title ?? ''),
+    editor.kind === 'spec'
+      ? (editor.spec?.title ?? '')
+      : (editor.project?.name ?? editor.requirement?.title ?? ''),
   )
   const [description, setDescription] = useState(
     editor.kind === 'spec'
@@ -64,8 +67,12 @@ export function EntityDialog({
   const [category, setCategory] = useState<'basic' | 'directories' | 'instructions'>('basic')
   const fieldId = useId()
   const project = editor.kind === 'project'
-  const editing = editor.kind !== 'spec' && !!(editor.project || editor.requirement)
-  const title = `${editing ? '编辑' : '新建'}${project ? '项目' : editor.kind === 'spec' ? 'Spec' : '需求'}`
+  const editingSpec = editor.kind === 'spec' && !!editor.spec
+  const creatingSpec = editor.kind === 'spec' && !editor.spec
+  const editing = editingSpec || (editor.kind !== 'spec' && !!(editor.project || editor.requirement))
+  const title = editingSpec
+    ? '重命名 Spec'
+    : `${editing ? '编辑' : '新建'}${project ? '项目' : editor.kind === 'spec' ? 'Spec' : '需求'}`
   const projectCategories = {
     basic: {
       label: '基本设置',
@@ -89,11 +96,11 @@ export function EntityDialog({
       open
       onClose={saving ? undefined : onClose}
       fullWidth
-      maxWidth={project ? false : editor.kind === 'spec' ? 'sm' : 'xs'}
+      maxWidth={project ? false : creatingSpec ? 'sm' : 'xs'}
       className={
         project
           ? 'settings-dialog project-config-dialog'
-          : `entity-dialog ${editor.kind === 'spec' ? 'spec-builder-dialog' : ''}`
+          : `entity-dialog ${creatingSpec ? 'spec-builder-dialog' : ''}`
       }
       slotProps={
         project
@@ -125,7 +132,15 @@ export function EntityDialog({
           setSaving(true)
           setError('')
           try {
-            if (editor.kind === 'spec') {
+            if (editingSpec) {
+              const updated = await reinService.updateSpec(editor.spec!.id, name.trim())
+              onSaved({
+                kind: 'spec',
+                id: updated.id,
+                projectId: editor.projectId!,
+                name: updated.title,
+              })
+            } else if (editor.kind === 'spec') {
               const { spec } = await workflowService.createSpec(
                 editor.requirement!.id,
                 name,
@@ -200,7 +215,7 @@ export function EntityDialog({
                 </p>
               </>
             )}
-            {editor.kind === 'spec' && (
+            {creatingSpec && (
               <p className="spec-builder-intro">
                 描述你想做的事，与主 Agent 一起确认需求、设计和任务计划。
               </p>
@@ -236,37 +251,39 @@ export function EntityDialog({
                   />
                 </div>
               </div>
-              <div className={project ? 'setting-row' : 'entity-field'}>
-                <div>
-                  <label htmlFor={`${fieldId}-description`}>
-                    {editor.kind === 'spec' ? '你想做什么？' : '描述'}
-                  </label>
-                  {project && <p>简要说明项目目标，帮助明确需求范围。</p>}
+              {!editingSpec && (
+                <div className={project ? 'setting-row' : 'entity-field'}>
+                  <div>
+                    <label htmlFor={`${fieldId}-description`}>
+                      {creatingSpec ? '你想做什么？' : '描述'}
+                    </label>
+                    {project && <p>简要说明项目目标，帮助明确需求范围。</p>}
+                  </div>
+                  <div className={project ? 'setting-control' : undefined}>
+                    <TextField
+                      id={`${fieldId}-description`}
+                      placeholder={
+                        project
+                          ? '简要描述项目目标…'
+                          : creatingSpec
+                            ? '例如：添加 Google 登录，或修复导出大文件时崩溃的问题。'
+                            : '简要描述需求目标…'
+                      }
+                      multiline
+                      minRows={creatingSpec ? 4 : 3}
+                      maxRows={project ? 6 : undefined}
+                      required={creatingSpec}
+                      disabled={saving}
+                      fullWidth
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      slotProps={{ htmlInput: { maxLength: creatingSpec ? 12000 : 1000 } }}
+                    />
+                  </div>
                 </div>
-                <div className={project ? 'setting-control' : undefined}>
-                  <TextField
-                    id={`${fieldId}-description`}
-                    placeholder={
-                      project
-                        ? '简要描述项目目标…'
-                        : editor.kind === 'spec'
-                          ? '例如：添加 Google 登录，或修复导出大文件时崩溃的问题。'
-                          : '简要描述需求目标…'
-                    }
-                    multiline
-                    minRows={editor.kind === 'spec' ? 4 : 3}
-                    maxRows={project ? 6 : undefined}
-                    required={editor.kind === 'spec'}
-                    disabled={saving}
-                    fullWidth
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    slotProps={{ htmlInput: { maxLength: editor.kind === 'spec' ? 12000 : 1000 } }}
-                  />
-                </div>
-              </div>
+              )}
             </div>
-            {editor.kind === 'spec' && (
+            {creatingSpec && (
               <fieldset className="spec-kind-options" disabled={saving}>
                 <legend>这属于哪类工作？</legend>
                 {(
@@ -439,13 +456,13 @@ export function EntityDialog({
           <Button
             type="submit"
             variant="contained"
-            disabled={saving || !name.trim() || (editor.kind === 'spec' && !description.trim())}
+            disabled={saving || !name.trim() || (creatingSpec && !description.trim())}
           >
             {saving
-              ? editor.kind === 'spec'
+              ? creatingSpec
                 ? '正在开始…'
                 : '正在保存…'
-              : editor.kind === 'spec'
+              : creatingSpec
                 ? '开始对话'
                 : editing
                   ? '保存'

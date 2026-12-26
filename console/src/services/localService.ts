@@ -179,6 +179,7 @@ export type TaskUsageSummary = {
   turns: TurnUsageRecord[]
 }
 export type AgentRun = {
+  specTurn?: { initial: boolean; kind: string }
   id: string
   attemptId: string
   sessionId: string
@@ -264,6 +265,7 @@ export type ChatFork = {
 }
 
 interface LocalRun {
+  spec_turn?: AgentRun['specTurn']
   run_id: string
   attempt_id: string
   session_id: string
@@ -294,6 +296,7 @@ const stateName = (state: string) => `RUN_STATE_${state.toUpperCase()}`
 function toRun(run: LocalRun, agentId: string): AgentRun {
   return {
     id: run.run_id,
+    specTurn: run.spec_turn,
     attemptId: run.attempt_id,
     sessionId: run.session_id,
     agentId,

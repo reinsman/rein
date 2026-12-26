@@ -1,6 +1,7 @@
 import { useId, useState, type ReactNode } from 'react'
 import { Divider, IconButton, ListItemButton, OutlinedInput, Tooltip } from '@mui/material'
 import type { Agent, AppData, ChatScope, Project, Requirement } from '../types'
+import type { SpecNode } from '../services/workflow'
 import { Action, AgentAvatar, Icon, StatusDot } from './shared'
 import { AgentLabels } from './AgentLabels'
 import { NodeMention, NodeStatus } from './NodeStatus'
@@ -18,6 +19,8 @@ interface Props {
   onProject: (project?: Project) => void
   onRequirement: (projectId: string, requirement?: Requirement) => void
   onSpec: (requirement: Requirement) => void
+  onEditSpec: (requirement: Requirement, spec: SpecNode) => void
+  onDeleteSpec: (requirement: Requirement, spec: SpecNode) => void
   onAgentSettings: (agent: Agent) => void
   onCreateAgent: () => void
   notify: (text: string) => void
@@ -76,6 +79,8 @@ export function Sidebar({
   onProject,
   onRequirement,
   onSpec,
+  onEditSpec,
+  onDeleteSpec,
   onAgentSettings,
   onCreateAgent,
   notify,
@@ -213,27 +218,41 @@ export function Sidebar({
                                 {data.workflow?.spec_index
                                   ?.filter((spec) => spec.requirement_id === requirement.id)
                                   .map((spec) => (
-                                    <ListItemButton
-                                      component="button"
-                                      key={spec.id}
-                                      selected={scope.specId === spec.id}
-                                      aria-label={`打开 Spec ${spec.title}`}
-                                      onClick={() =>
-                                        onScope({
-                                          id: spec.id,
-                                          title: `${requirement.title} - ${spec.title}`,
-                                          label: 'Spec',
-                                          projectId: project.id,
-                                          requirementId: requirement.id,
-                                          specId: spec.id,
-                                        })
-                                      }
-                                    >
-                                      <Icon name="spec" />
-                                      <span className="nav-text">{spec.title}</span>
-                                      <NodeStatus specId={spec.id} />
-                                      <NodeMention id={spec.id} />
-                                    </ListItemButton>
+                                    <div className="spec-row" key={spec.id}>
+                                      <ListItemButton
+                                        component="button"
+                                        className="spec-item"
+                                        selected={scope.specId === spec.id}
+                                        aria-label={`打开 Spec ${spec.title}`}
+                                        onClick={() =>
+                                          onScope({
+                                            id: spec.id,
+                                            title: `${requirement.title} - ${spec.title}`,
+                                            label: 'Spec',
+                                            projectId: project.id,
+                                            requirementId: requirement.id,
+                                            specId: spec.id,
+                                          })
+                                        }
+                                      >
+                                        <Icon name="spec" />
+                                        <span className="nav-text">{spec.title}</span>
+                                        <NodeStatus specId={spec.id} />
+                                        <NodeMention id={spec.id} />
+                                      </ListItemButton>
+                                      <Action
+                                        label={`重命名 Spec ${spec.title}`}
+                                        icon="edit"
+                                        className="spec-edit quiet-action"
+                                        onClick={() => onEditSpec(requirement, spec)}
+                                      />
+                                      <Action
+                                        label={`删除 Spec ${spec.title}`}
+                                        icon="delete"
+                                        className="spec-delete quiet-action"
+                                        onClick={() => onDeleteSpec(requirement, spec)}
+                                      />
+                                    </div>
                                   ))}
                               </div>
                             </div>

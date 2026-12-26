@@ -1,10 +1,20 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material'
-import { Check, LoaderCircle } from 'lucide-react'
+import {
+  Alert,
+  Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  ToggleButton,
+  ToggleButtonGroup,
+} from '@mui/material'
+import { Check, Eye, ListChecks, LoaderCircle, Pencil } from 'lucide-react'
 import type { AppData } from '../types'
 import {
   phaseLabels,
   planningConfirmations,
+  taskExecution,
   workflowService,
   type Spec,
   type SpecPlanChange,
@@ -13,7 +23,7 @@ import { reinService } from '../services/reinService'
 import { preferencesService } from '../services/preferences'
 import { request } from '../services/localService'
 import { sseHub } from '../services/sseHub'
-import { Action, Icon } from './shared'
+import { Icon } from './shared'
 import { HandoffLinks } from './HandoffLinks'
 import { MarkdownViewSwitch, MarkdownWorkspace, type MarkdownView } from './MarkdownWorkspace'
 import { NodeStatus } from './NodeStatus'
@@ -36,7 +46,6 @@ export function SpecPanel({
   onSettings,
   notify,
   onDirtyChange,
-  onDeleted,
 }: {
   spec: Spec
   agentRunning: boolean
@@ -45,7 +54,6 @@ export function SpecPanel({
   onSettings: () => void
   notify: (message: string) => void
   onDirtyChange: (dirty: boolean) => void
-  onDeleted?: (id: string) => void
 }) {
   const [progress, setProgress] = useState<{
     phase: Spec['phase']
@@ -136,11 +144,6 @@ export function SpecPanel({
             : progress.blocking
               ? '等待补充信息'
               : '编写中'
-  const currentStage = agentRunning
-    ? 'running'
-    : spec.paused || planningStatus === '已中断'
-      ? 'stopped'
-      : 'current'
   const editable = tab < 3 && (!planning || tab <= phaseTab(phase))
   const queue =
     data.workflow?.tasks.filter((task) => task.spec_id === spec.id && !task.superseded) ?? []
@@ -394,29 +397,6 @@ export function SpecPanel({
           {planning ? ` · ${planningStatus}` : ''}
           {spec.paused ? ' · 已暂停' : ''}
         </span>
-        <Button
-          size="small"
-          color="error"
-          disabled={saving || agentRunning}
-          onClick={async () => {
-            if (!window.confirm(`确定删除 Spec「${spec.title}」及其关联任务和文档吗？`)) return
-            setSaving(true)
-            setError('')
-            try {
-              await reinService.deleteSpec(spec.id)
-              onDirtyChange(false)
-              onDeleted?.(spec.id)
-              notify('Spec 已删除')
-            } catch (failure) {
-              setError(failure instanceof Error ? failure.message : '删除 Spec 失败')
-            } finally {
-              setSaving(false)
-            }
-          }}
-        >
-          删除
-        </Button>
-        <Action label="Agent 角色配置" icon="settings" onClick={onSettings} />
       </header>
       {pendingPlan && (
         <Alert
@@ -437,23 +417,93 @@ export function SpecPanel({
       {planError && !planChange && <Alert severity="error">{planError}</Alert>}
       <div className="spec-stage-tabs" role="tablist" aria-label="Spec 阶段">
         {['需求', '设计', '任务', '验证'].map((label, index) => {
-          const current = phase !== 'complete' && index === phaseTab(phase)
-          const state = current
-            ? currentStage
-            : documents[index]?.generated
-              ? documents[index].confirmed
-                ? 'confirmed'
-                : 'generated'
-              : undefined
+          const codingRunning = coding.some((task) => task.status === 'running')
+          const codingWaiting = coding.some((task) => taskExecution(task) === 'waiting')
+          const reviewRunning = reviews.some((task) => task.status === 'running')
+          const reviewWaiting = reviews.some((task) => taskExecution(task) === 'waiting')
+          const isTaskTabDone = [
+            'ready_verification',
+            'verifying',
+            'ready_complete',
+            'complete',
+          ].includes(phase)
+          const current =
+            phase === 'ready_verification'
+              ? index === 3
+              : phase !== 'complete' && index === phaseTab(phase)
+          let state:
+            | 'running'
+            | 'current'
+            | 'waiting'
+            | 'stopped'
+            | 'confirmed'
+            | 'generated'
+            | undefined
+          if (index < 2) {
+            if (current) {
+              state = agentRunning
+                ? 'running'
+                : spec.paused || planningStatus === '已中断'
+                  ? 'stopped'
+                  : awaitingReview || Boolean(progress?.blocking)
+                    ? 'waiting'
+                    : 'current'
+            } else if (documents[index]?.generated) {
+              state = documents[index].confirmed ? 'confirmed' : 'generated'
+            }
+          } else if (index === 2) {
+            if (isTaskTabDone) {
+              state = 'confirmed'
+            } else if (phase === 'tasks') {
+              state = agentRunning
+                ? 'running'
+                : spec.paused || planningStatus === '已中断'
+                  ? 'stopped'
+                  : awaitingReview || Boolean(progress?.blocking)
+                    ? 'waiting'
+                    : 'current'
+            } else if (phase === 'building' || phase === 'repairing') {
+              state =
+                codingRunning || agentRunning
+                  ? 'running'
+                  : codingWaiting
+                    ? 'waiting'
+                    : spec.paused || coding.some((task) => task.paused || Boolean(task.error))
+                      ? 'stopped'
+                      : 'current'
+            } else if (documents[2]?.generated) {
+              state = documents[2].confirmed ? 'confirmed' : 'generated'
+            }
+          } else if (phase === 'complete') {
+            state = 'confirmed'
+          } else if (phase === 'ready_verification' || phase === 'ready_complete') {
+            state = 'waiting'
+          } else if (phase === 'verifying') {
+            state = reviewRunning
+              ? 'running'
+              : reviewWaiting
+                ? 'waiting'
+                : spec.paused || reviews.some((task) => task.paused || Boolean(task.error))
+                  ? 'stopped'
+                  : 'current'
+          }
           const status =
             state &&
-            {
-              running: '进行中',
-              current: '当前阶段',
-              stopped: '已停止，未完成',
-              confirmed: '已确认',
-              generated: '已生成',
-            }[state]
+            (state === 'waiting'
+              ? index === 3 && phase === 'ready_verification'
+                ? '待提交验证'
+                : index === 3 && phase === 'ready_complete'
+                  ? '待完成验证'
+                  : '等待确认'
+              : state === 'confirmed' && index >= 2
+                ? '已完成'
+                : {
+                    running: '进行中',
+                    current: '当前阶段',
+                    stopped: '已停止，未完成',
+                    confirmed: '已确认',
+                    generated: '已生成',
+                  }[state])
           return (
             <button
               key={label}
@@ -481,22 +531,40 @@ export function SpecPanel({
       <div className="spec-document-toolbar">
         <span>{tab === 3 ? '验收记录' : files[tab]}</span>
         <span className="spacer" />
-        {tab === 2 && (
-          <Button
+        {tab === 2 ? (
+          <ToggleButtonGroup
+            className="markdown-view-switch"
+            exclusive
             size="small"
-            variant={view === 'progress' ? 'contained' : 'text'}
-            aria-pressed={view === 'progress'}
-            onClick={() => changeView('progress')}
+            value={view}
+            aria-label="任务文档视图"
+            onChange={(_, next: SpecDocumentView | null) => {
+              if (next) changeView(next)
+            }}
           >
-            任务进度
-          </Button>
-        )}
-        {tab < 3 && (
-          <MarkdownViewSwitch
-            view={view === 'progress' ? null : view}
-            disabled={loadingDocument || saving}
-            onChange={changeView}
-          />
+            <ToggleButton value="progress">
+              <ListChecks size={15} aria-hidden />
+              任务进度
+            </ToggleButton>
+            <ToggleButton value="source" disabled={loadingDocument || saving}>
+              <Pencil size={14} aria-hidden />
+              编辑
+            </ToggleButton>
+            <ToggleButton value="preview" disabled={loadingDocument || saving}>
+              <Eye size={15} aria-hidden />
+              预览
+            </ToggleButton>
+          </ToggleButtonGroup>
+        ) : (
+          tab < 3 && (
+            <MarkdownViewSwitch
+              view={view === 'progress' ? null : view}
+              disabled={loadingDocument || saving}
+              sourceLabel="编辑"
+              sourceIcon={<Pencil size={14} aria-hidden />}
+              onChange={changeView}
+            />
+          )
         )}
         {dirty && (
           <>
@@ -726,7 +794,7 @@ export function SpecPanel({
                       : '文档保存在本机 Spec 目录'}
         </span>
         <div className="detail-controls">
-          {!planning && phase !== 'complete' && (
+          {(spec.paused || ['building', 'verifying', 'repairing'].includes(phase)) && (
             <Button disabled={saving} onClick={() => void action(spec.paused ? 'resume' : 'pause')}>
               {spec.paused ? '继续自动执行' : '暂停流程'}
             </Button>

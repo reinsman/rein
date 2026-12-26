@@ -87,7 +87,7 @@ import { minimumPaneWidth } from '../constants'
 function visiblePrompt(prompt: string) {
   const marker = '\nREIN_SPEC_USER_MESSAGE:\n'
   const index = prompt.lastIndexOf(marker)
-  if (index >= 0) {
+  if (index >= 0 && prompt.startsWith('Use the installed rein-spec skill.')) {
     try {
       const message = JSON.parse(prompt.slice(index + marker.length)) as { text?: string }
       if (typeof message.text === 'string') return message.text
@@ -130,7 +130,6 @@ export function AgentChat({
   sendMode,
   spec,
   title,
-  onSettings,
   hasUnsavedSpec,
   onActiveChange,
   messages = [],
@@ -613,9 +612,9 @@ export function AgentChat({
       : draftKey
   }
   async function send(steer = false) {
-    const text = draft.trim()
+    const text = spec ? draft : draft.trim()
     if (
-      !text ||
+      !text.trim() ||
       readOnly ||
       switching ||
       loading ||
@@ -829,7 +828,6 @@ export function AgentChat({
           >
             新对话
           </Button>
-          {contextId && <Action label="Spec 配置" icon="settings" onClick={() => onSettings?.()} />}
         </header>
       )}
       {scopeLabel && contextId && (
@@ -999,7 +997,7 @@ export function AgentChat({
                 key={item.record.run.id}
                 modelChanged={modelChanged}
                 record={
-                  contextId
+                  contextId && !item.record.run.specTurn
                     ? {
                         ...item.record,
                         prompt: visiblePrompt(item.record.prompt),
@@ -1917,6 +1915,9 @@ export function RunMessages({
           <div className="message-content">
             <div className="message-author">
               <strong>{userName}</strong>
+              {record.run.specTurn?.initial && (
+                <span>工作类型：{record.run.specTurn.kind === 'bugfix' ? '修复 bug' : '构建新东西'}</span>
+              )}
               <time dateTime={record.created_at}>{when}</time>
             </div>
             <div className="message-bubble-row">

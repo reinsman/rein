@@ -286,7 +286,10 @@ pub fn router(
             get(requirement_mentions),
         )
         .route("/api/specs", get(specs).post(create_spec))
-        .route("/api/specs/{id}", get(get_spec).delete(delete_spec))
+        .route(
+            "/api/specs/{id}",
+            get(get_spec).patch(update_spec).delete(delete_spec),
+        )
         .route("/api/specs/{id}/events", get(spec_events))
         .route("/api/specs/{id}/action", post(spec_action))
         .route("/api/specs/{id}/chat", post(spec_chat))
@@ -931,6 +934,24 @@ struct TaskAction {
 async fn delete_task(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
     s.workflow.delete_task(&id).await?;
     Ok(Json(json!({"ok":true})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateSpecRequest {
+    title: String,
+    #[serde(default)]
+    description: Option<String>,
+}
+async fn update_spec(
+    State(s): State<WebState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateSpecRequest>,
+) -> ApiResult {
+    let spec = s
+        .workflow
+        .update_spec(&id, body.title, body.description)
+        .await?;
+    Ok(Json(json!({"spec":spec})))
 }
 async fn delete_spec(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
     s.workflow.delete_spec(&id).await?;

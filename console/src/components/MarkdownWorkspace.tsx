@@ -22,10 +22,14 @@ export function MarkdownViewSwitch({
   view,
   disabled,
   onChange,
+  sourceLabel = '源码',
+  sourceIcon,
 }: {
   view: MarkdownView | null
   disabled?: boolean
   onChange: (view: MarkdownView) => void
+  sourceLabel?: string
+  sourceIcon?: ReactNode
 }) {
   return (
     <ToggleButtonGroup
@@ -40,8 +44,8 @@ export function MarkdownViewSwitch({
       }}
     >
       <ToggleButton value="source">
-        <Code size={15} aria-hidden />
-        源码
+        {sourceIcon ?? <Code size={15} aria-hidden />}
+        {sourceLabel}
       </ToggleButton>
       <ToggleButton value="preview">
         <Eye size={15} aria-hidden />
