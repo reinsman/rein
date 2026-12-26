@@ -118,7 +118,7 @@ impl AgentContext {
         if actions.contains(&"chat.history") {
             actions.push("chat.members");
         }
-        if self.role != RunRole::Chat {
+        if self.role != RunRole::Chat || self.requirement_id.is_some() {
             actions.extend(["todo.artifacts", "doctor.todo", "doctor.blockers"]);
             actions.extend([
                 "todo.list",
@@ -223,11 +223,6 @@ impl AgentContext {
         self.requirement_id
             .as_ref()
             .is_none_or(|id| id == &task.requirement_id)
-            && self.task_id.as_ref().is_none_or(|id| id == &task.id)
-            && self
-                .spec_id
-                .as_ref()
-                .is_none_or(|id| task.spec_id.as_ref() == Some(id))
     }
     fn sees_spec(&self, spec: &Spec) -> bool {
         self.project_id
@@ -786,4 +781,93 @@ pub(crate) async fn workflow_command(
         _ => anyhow::bail!("unsupported workflow command"),
     };
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local::TaskStatus;
+    use crate::workflow::{QueueTask, Role};
+
+    fn sample_task(id: &str, requirement_id: &str, spec_id: Option<&str>) -> QueueTask {
+        QueueTask {
+            id: id.into(),
+            requirement_id: requirement_id.into(),
+            spec_id: spec_id.map(Into::into),
+            title: id.into(),
+            description: String::new(),
+            role: Role::Coding,
+            status: TaskStatus::Todo,
+            superseded: false,
+            plan_id: None,
+            criterion_id: None,
+            round: 0,
+            paused: false,
+            manual: true,
+            agent_id: None,
+            preferred_agent: None,
+            config: Default::default(),
+            request_id: None,
+            run_id: None,
+            last_run_id: None,
+            execution_state: None,
+            attempt: 0,
+            error: None,
+            result: None,
+            handoffs: vec![],
+            directory: String::new(),
+            delegation: None,
+        }
+    }
+
+    #[test]
+    fn same_requirement_agents_can_read_all_tasks_in_requirement() {
+        let own = sample_task("task-1", "req-a", None);
+        let sibling = sample_task("task-2", "req-a", None);
+        let spec_task = sample_task("task-3", "req-a", Some("spec-1"));
+        let other_req = sample_task("task-4", "req-b", None);
+
+        for role in [
+            RunRole::Coding,
+            RunRole::Review,
+            RunRole::Group,
+            RunRole::GroupCoordinator,
+            RunRole::Spec,
+            RunRole::Chat,
+        ] {
+            let ctx = AgentContext {
+                role,
+                agent_id: "Annie".into(),
+                run_id: "run-1".into(),
+                project_id: Some("proj-1".into()),
+                requirement_id: Some("req-a".into()),
+                spec_id: (role == RunRole::Spec).then(|| "spec-1".into()),
+                task_id: matches!(role, RunRole::Coding | RunRole::Review).then(|| "task-1".into()),
+                ..Default::default()
+            };
+            let actions = ctx.allowed_actions();
+            assert!(actions.contains(&"todo.list"), "{role:?} should allow todo.list");
+            assert!(actions.contains(&"todo.get"), "{role:?} should allow todo.get");
+            assert!(actions.contains(&"todo.handoff"), "{role:?} should allow todo.handoff");
+            assert!(actions.contains(&"todo.artifacts"), "{role:?} should allow todo.artifacts");
+            assert!(ctx.sees_task(&own), "{role:?} should see own task");
+            assert!(ctx.sees_task(&sibling), "{role:?} should see sibling task in same requirement");
+            assert!(ctx.sees_task(&spec_task), "{role:?} should see spec task in same requirement");
+            assert!(!ctx.sees_task(&other_req), "{role:?} must not see task in other requirement");
+            if !matches!(role, RunRole::GroupCoordinator) {
+                assert!(
+                    !actions.contains(&"todo.create") && !actions.contains(&"todo.start"),
+                    "{role:?} must not gain task write permissions"
+                );
+            }
+        }
+
+        let plain_chat = AgentContext {
+            role: RunRole::Chat,
+            agent_id: "Annie".into(),
+            run_id: "run-2".into(),
+            ..Default::default()
+        };
+        assert!(!plain_chat.allowed_actions().contains(&"todo.get"));
+    }
 }

@@ -3297,7 +3297,7 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
         assert_eq!(worker["requirements"], group["requirements"]);
         assert_eq!(worker["sibling"]["error"]["code"], "NOT_FOUND");
         assert_eq!(worker["specs"]["error"]["code"], "ACCESS_DENIED");
-        assert_eq!(worker["own_tasks"]["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(worker["own_tasks"]["tasks"].as_array().unwrap().len(), 2);
         assert_eq!(worker["system"]["error"]["code"], "ACCESS_DENIED");
         assert_eq!(worker["new_task"]["error"]["code"], "ACCESS_DENIED");
         assert_eq!(worker["edit"]["error"]["code"], "ACCESS_DENIED");
