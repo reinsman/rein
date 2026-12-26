@@ -191,6 +191,7 @@ export type AgentRun = {
   cancelRequested: boolean
   finishedAt?: number | null
   usage?: RunUsage
+  requestedConfig?: ConfigOverrides
   effectiveConfig?: ConfigOption[]
 }
 export type FileChange = { path: string; kind: string; format: string; destination?: string | null; text: string; lines: { text: string; old?: number; next?: number; kind?: "add" | "delete" | "hunk" }[] }
@@ -275,6 +276,7 @@ interface LocalRun {
   last_sequence: number
   finished_at?: number | null
   error?: string
+  requested_config?: ConfigOverrides
   effective_config?: ConfigOption[]
   usage?: RunUsage
 }
@@ -304,6 +306,10 @@ function toRun(run: LocalRun, agentId: string): AgentRun {
     cancelRequested: run.cancel_requested,
     finishedAt: run.finished_at,
     usage: run.usage,
+    requestedConfig:
+      run.requested_config && !Array.isArray(run.requested_config)
+        ? run.requested_config
+        : undefined,
     effectiveConfig: run.effective_config,
   }
 }
@@ -367,9 +373,17 @@ export function toUpdate(record: LocalRecord): RunUpdate {
     })
   return { ...record, run, events }
 }
+const PERMISSION_LABELS: Record<string, string> = {
+  workspace_write: '请求审批',
+  approve_for_me: '自动审批',
+  full_access: '允许全部',
+  read_only: '仅只读',
+}
+
 export function formatConfigOptions(
   options: ConfigOption[] | undefined,
   includeMode: boolean,
+  fallbackPermission?: string | null,
 ) {
   const list = options ?? []
   const categories = includeMode ? ['model', 'thought_level', 'mode'] : ['model', 'thought_level']
@@ -382,7 +396,11 @@ export function formatConfigOptions(
     if (['read-only', 'readonly', 'plan'].includes(low)) return '仅只读'
     return val
   }
-  return categories
+  const hasMode = list.some(
+    (option) =>
+      option.category === 'mode' && option.currentValue !== undefined && option.currentValue !== '',
+  )
+  const parts = categories
     .map((category) => {
       const val = list.find((option) => option.category === category)?.currentValue
       if (val === undefined || val === '') return ''
@@ -390,15 +408,20 @@ export function formatConfigOptions(
       return category === 'mode' ? modeLabel(str) : str
     })
     .filter(Boolean)
-    .join(' · ')
+  if (includeMode && !hasMode && parts.length > 0 && fallbackPermission) {
+    const label = PERMISSION_LABELS[fallbackPermission]
+    if (label) parts.push(label)
+  }
+  return parts.join(' · ')
 }
 
 export function runModelSummary(run: AgentRun) {
   return formatConfigOptions(run.effectiveConfig, false)
 }
 
-export function runConfigSummary(run: AgentRun) {
-  return formatConfigOptions(run.effectiveConfig, true)
+export function runConfigSummary(run: AgentRun, agent?: Agent) {
+  const fallbackPerm = run.requestedConfig?.permissions ?? agent?.permissions ?? 'full_access'
+  return formatConfigOptions(run.effectiveConfig, true, fallbackPerm)
 }
 
 export function runModelId(run: AgentRun) {
@@ -412,7 +435,13 @@ export function fetchRunCached(runId: string, signal?: AbortSignal): Promise<Run
   let pending = cachedRuns.get(runId)
   if (!pending) {
     pending = request<LocalRecord>(`/api/runs/${encodeURIComponent(runId)}`, { signal }).then(
-      (raw) => toUpdate(raw),
+      (raw) => {
+        const update = toUpdate(raw)
+        if (!terminalRun(update.run) || !update.run.effectiveConfig?.length) {
+          cachedRuns.delete(runId)
+        }
+        return update
+      },
       (err) => {
         cachedRuns.delete(runId)
         throw err

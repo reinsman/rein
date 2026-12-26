@@ -4,7 +4,7 @@ import { ChevronDown, FileCode } from 'lucide-react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Action, Icon } from './shared'
-import { fetchRunCached } from '../services/localService'
+import { fetchRunCached, terminalRun } from '../services/localService'
 import {
   workflowService,
   type Handoff,
@@ -120,7 +120,7 @@ export function TaskArtifactSummary({
           }
         }
         const list = [...map.values()]
-        runChangesCache.set(runId, list)
+        if (terminalRun(record.run)) runChangesCache.set(runId, list)
         if (!cancelled) setChangedFiles(list)
       })
       .catch(() => {
