@@ -15,6 +15,7 @@ import { Action, Icon } from './shared'
 import { WorkflowSettings } from './WorkflowSettings'
 import { OpenVikingSettings } from './OpenVikingSettings'
 import { DecisionSettings } from './DecisionSettings'
+import { AgentTypeDefaultsSettings } from './AgentTypeDefaultsSettings'
 
 const memoryCategory = {
   name: '记忆',
@@ -41,7 +42,7 @@ const categories = [
   {
     name: 'Agent 配置',
     icon: 'flow',
-    description: '在各 Agent 设置中管理 ACP 启动配置。',
+    description: '配置每种 Agent 类型新建会话时的默认模型、权限模式与绕过沙箱策略。',
   },
   { name: 'Agent 角色', icon: 'computer', description: '分配 Agent 角色并设置 Todo 自动领取。' },
   memoryCategory,
@@ -90,6 +91,7 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
   } | null>(null)
   const [pruning, setPruning] = useState(false)
   const activeCategory = categories[category]
+  const agentTypeSettings = category === 1
   const memorySettings = activeCategory === memoryCategory
   const decisionSettings = activeCategory === decisionCategory
   useEffect(() => {
@@ -235,7 +237,7 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
             <small>Rein · 本机配置</small>
           </nav>
           <section
-            className={`settings-content${memorySettings || decisionSettings ? ' agent-memory-settings openviking-settings' : ''}`}
+            className={`settings-content${agentTypeSettings || memorySettings || decisionSettings ? ' agent-memory-settings openviking-settings' : ''}`}
             aria-label={activeCategory.name}
           >
             <h2>{activeCategory.name}</h2>
@@ -258,7 +260,9 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
                   </Row>
                 </>
               )}
-              {category === 1 && <p>通过侧栏中的 Agent 设置配置启动命令、默认模型和审批策略。</p>}
+              {agentTypeSettings && (
+                <AgentTypeDefaultsSettings notify={notify} onDirty={updateDraft} />
+              )}
               {category === 2 && <WorkflowSettings notify={notify} />}
               {memorySettings && <OpenVikingSettings notify={notify} onDirty={updateDraft} />}
               {decisionSettings && <DecisionSettings notify={notify} onDirty={updateDraft} />}
@@ -340,15 +344,11 @@ export function Settings({ open, onClose, value, onChange, notify }: Props) {
                 </>
               )}
             </div>
-            {!memorySettings && !decisionSettings && (
+            {!agentTypeSettings && !memorySettings && !decisionSettings && (
               <div className="settings-status" role="status">
                 <Icon name="save" size={14} />
                 <span>
-                  {category === 1
-                    ? '下次启动原生 Agent 时读取配置'
-                    : category === 2
-                      ? '角色配置需点击保存'
-                      : status}
+                  {category === 2 ? '角色配置需点击保存' : status}
                 </span>
               </div>
             )}

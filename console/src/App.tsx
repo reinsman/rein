@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, CircleUserRound, LifeBuoy, Settings as SettingsIcon } from 'lucide-react'
 import {
   Alert,
   Button,
@@ -86,7 +86,7 @@ export default function App() {
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
   // Normalize against the expanded sidebar so collapsing it gives all released space to Todo.
   const referenceWidth = Math.max(1, viewportWidth - 296 - 1)
-  const workspaceWidth = viewportWidth - (!compact && sidebarVisible ? 296 : 56) - 1
+  const workspaceWidth = viewportWidth - (!compact && sidebarVisible ? 296 : 48) - 1
   const canSplitChat = !mobile && workspaceWidth >= 3 * minimumPaneWidth + 1
   const forkWidth = forkOpen && canSplitChat ? minimumPaneWidth + 1 : 0
   const minChatWidth = minimumPaneWidth + forkWidth
@@ -538,7 +538,7 @@ export default function App() {
           setDetailWidthRatio(ratio)
           preferencesService.setDetailRatio(ratio)
         }}
-        availableLeft={!compact && sidebarVisible ? 296 : 56}
+        availableLeft={!compact && sidebarVisible ? 296 : 48}
         onExpand={() => setExpanded((v) => !v)}
         onClose={closeTask}
         notify={notify}
@@ -547,24 +547,49 @@ export default function App() {
         anchorEl={accountAnchor}
         open={!!accountAnchor}
         onClose={() => setAccountAnchor(null)}
-        anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
-        transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+        anchorOrigin={
+          accountAnchor?.classList.contains('rail-account')
+            ? { vertical: 'bottom', horizontal: 'right' }
+            : { vertical: 'top', horizontal: 'left' }
+        }
+        transformOrigin={
+          accountAnchor?.classList.contains('rail-account')
+            ? { vertical: 'bottom', horizontal: 'left' }
+            : { vertical: 'bottom', horizontal: 'left' }
+        }
         slotProps={{
           paper: {
             className: 'account-menu',
-            sx: {
-              marginTop: compact ? '8px' : '-8px',
-            },
+            sx: accountAnchor?.classList.contains('rail-account')
+              ? { marginLeft: '10px', width: 248 }
+              : {
+                  marginTop: '-8px',
+                  width: accountAnchor ? `${accountAnchor.offsetWidth}px` : 264,
+                },
           },
         }}
       >
-        <div className="account-menu-header">
+        <button
+          type="button"
+          className="account-menu-header"
+          onClick={() => {
+            setAccountAnchor(null)
+            setNameDraft(userName)
+            setInfo('profile')
+          }}
+        >
           <AgentAvatar size={28} />
           <div className="account-menu-identity">
             <strong title={userName}>{userName}</strong>
             <span>本机用户</span>
           </div>
-        </div>
+          <ChevronRight
+            className="account-menu-chevron"
+            size={15}
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+        </button>
         <div className="account-menu-divider" aria-hidden="true" />
         <MenuList
           className="account-menu-list"
@@ -581,9 +606,13 @@ export default function App() {
               setInfo('profile')
             }}
           >
-            <Icon name="person" size={15} />
-            <span>个人</span>
-            <ChevronRight className="account-menu-chevron" size={13} strokeWidth={1.75} aria-hidden="true" />
+            <CircleUserRound
+              className="account-menu-icon"
+              size={17}
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <span>个人资料</span>
           </MenuItem>
           <MenuItem
             className="account-menu-item"
@@ -592,9 +621,13 @@ export default function App() {
               setSettings(true)
             }}
           >
-            <Icon name="settings" size={15} />
+            <SettingsIcon
+              className="account-menu-icon"
+              size={17}
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
             <span>设置</span>
-            <ChevronRight className="account-menu-chevron" size={13} strokeWidth={1.75} aria-hidden="true" />
           </MenuItem>
           <li className="account-menu-divider account-menu-divider-inner" role="separator" />
           <MenuItem
@@ -604,9 +637,19 @@ export default function App() {
               setInfo('help')
             }}
           >
-            <Icon name="help" size={15} />
+            <LifeBuoy
+              className="account-menu-icon"
+              size={17}
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
             <span>帮助</span>
-            <ChevronRight className="account-menu-chevron" size={13} strokeWidth={1.75} aria-hidden="true" />
+            <ChevronRight
+              className="account-menu-chevron"
+              size={15}
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
           </MenuItem>
         </MenuList>
       </Popover>

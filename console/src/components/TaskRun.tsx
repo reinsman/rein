@@ -5,6 +5,7 @@ import { Alert, Button, InputBase, Paper } from '@mui/material'
 import {
   localService,
   request,
+  runModelId,
   toUpdate,
   terminalRun,
   runStateLabel,
@@ -12,7 +13,7 @@ import {
 } from '../services/localService'
 import type { Agent } from '../types'
 import { type QueueTask } from '../services/workflow'
-import { RunMessages, runModelId } from './AgentChat'
+import { RunMessages } from './AgentChat'
 import { RunChanges } from './RunChanges'
 import { AgentAvatar, ChatSendButton } from './shared'
 import { preferencesService } from '../services/preferences'

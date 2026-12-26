@@ -4,7 +4,7 @@ import { ChevronDown, FileCode } from 'lucide-react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Action, Icon } from './shared'
-import { request, toUpdate } from '../services/localService'
+import { fetchRunCached } from '../services/localService'
 import {
   workflowService,
   type Handoff,
@@ -91,12 +91,9 @@ export function TaskArtifactSummary({
 
   useEffect(() => {
     if (!runId || runChangesCache.has(runId)) return
-    const controller = new AbortController()
-    request<Parameters<typeof toUpdate>[0]>(`/api/runs/${encodeURIComponent(runId)}`, {
-      signal: controller.signal,
-    })
-      .then((raw) => {
-        const record = toUpdate(raw)
+    let cancelled = false
+    void fetchRunCached(runId)
+      .then((record) => {
         const workspace = record.run.workingDirectory ?? task.directory
         const tools = new Map<string, NonNullable<(typeof record.events)[number]['tool']>>()
         for (const event of record.events) {
@@ -124,12 +121,14 @@ export function TaskArtifactSummary({
         }
         const list = [...map.values()]
         runChangesCache.set(runId, list)
-        if (!controller.signal.aborted) setChangedFiles(list)
+        if (!cancelled) setChangedFiles(list)
       })
       .catch(() => {
         // Ignore missing/unauthorized run records; handoff link still works.
       })
-    return () => controller.abort()
+    return () => {
+      cancelled = true
+    }
   }, [runId, task.directory])
 
   function close() {

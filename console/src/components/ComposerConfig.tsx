@@ -84,6 +84,7 @@ function flatChoices(option: ConfigOption) {
 type LoadState = {
   scope: string
   options: ConfigOption[]
+  baseline?: ConfigOverrides
   agentPermissions?: AgentPermissions
   agentReadOnlyMode?: string | null
   state?: SessionConfiguration
@@ -98,12 +99,14 @@ export function ComposerConfig({
   active,
   draft,
   onDraft,
+  onUpdated,
 }: {
   agent: string
   session: string
   active: boolean
   draft: ConfigOverrides
   onDraft: (value: ConfigOverrides) => void
+  onUpdated?: (state: SessionConfiguration) => void
 }) {
   const scope = `${agent}:${session}:${active}`
   const emptyState = (loading: boolean): LoadState => ({
@@ -125,7 +128,7 @@ export function ComposerConfig({
   const probedScopes = useRef(new Set<string>())
 
   const current = loaded.scope === scope ? loaded : emptyState(true)
-  const { options, agentPermissions, agentReadOnlyMode, state, loading, error, uncreated } = current
+  const { options, baseline, agentPermissions, agentReadOnlyMode, state, loading, error, uncreated } = current
 
   const setError = useCallback(
     (message: string) =>
@@ -151,6 +154,7 @@ export function ComposerConfig({
         setLoaded({
           scope,
           options: result.config_options,
+          baseline: result.baseline,
           agentPermissions: result.permissions,
           agentReadOnlyMode: result.read_only_mode,
           loading: true,
@@ -164,6 +168,7 @@ export function ComposerConfig({
           setLoaded({
             scope,
             options: probed.config_options,
+            baseline: probed.baseline ?? result.baseline,
             agentPermissions: probed.permissions ?? result.permissions,
             agentReadOnlyMode: probed.read_only_mode ?? result.read_only_mode,
             loading: false,
@@ -175,6 +180,7 @@ export function ComposerConfig({
           setLoaded({
             scope,
             options: result.config_options,
+            baseline: result.baseline,
             agentPermissions: result.permissions,
             agentReadOnlyMode: result.read_only_mode,
             loading: false,
@@ -187,6 +193,7 @@ export function ComposerConfig({
       setLoaded({
         scope,
         options: result.config_options,
+        baseline: result.baseline,
         agentPermissions: result.permissions,
         agentReadOnlyMode: result.read_only_mode,
         loading: false,
@@ -296,6 +303,7 @@ export function ComposerConfig({
         error: '',
         uncreated: false,
       })
+      onUpdated?.(result)
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure))
     } finally {
@@ -303,7 +311,16 @@ export function ComposerConfig({
     }
   }
 
-  const desired = session && !uncreated ? (state?.desired ?? {}) : draft
+  const isExistingSession = Boolean(session && !uncreated)
+  const newSessionDesired: ConfigOverrides = {
+    ...baseline,
+    ...draft,
+    options: { ...baseline?.options, ...draft.options },
+  }
+  if (draft.model && draft.model !== baseline?.model && !draft.thought_level) {
+    delete newSessionDesired.thought_level
+  }
+  const desired = isExistingSession ? (state?.desired ?? {}) : newSessionDesired
   const modelOption = options.find((o) => o.category === 'model')
   const thoughtOption = options.find((o) => o.category === 'thought_level')
   const modeOption = options.find((o) => o.category === 'mode')
@@ -320,7 +337,9 @@ export function ComposerConfig({
     })
     .map((option) => `${optionLabel(option)}=${String(explicitDesired(option, desired))}`)
 
-  const waiting = toolbarOptions.some((option) => selected(option, desired) !== option.currentValue)
+  const waiting =
+    isExistingSession &&
+    toolbarOptions.some((option) => selected(option, desired) !== option.currentValue)
   const disabled = busy || (!!session && !state && !uncreated)
 
   function renderNativePill(option: ConfigOption) {

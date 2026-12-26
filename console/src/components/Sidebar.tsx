@@ -335,8 +335,11 @@ export function Sidebar({
           aria-label="个人菜单"
           onClick={(e) => onAccount(e.currentTarget)}
         >
-          <AgentAvatar size={24} />
-          <span>{userName}</span>
+          <AgentAvatar size={28} />
+          <span className="account-button-identity">
+            <strong>{userName}</strong>
+            <small>本机用户</small>
+          </span>
           <Icon name="more" />
         </button>
       </div>
@@ -395,7 +398,7 @@ export function SidebarRail({
         aria-label="个人菜单"
         onClick={(e) => onAccount(e.currentTarget)}
       >
-        <AgentAvatar size={24} />
+        <AgentAvatar size={28} />
       </button>
     </aside>
   )

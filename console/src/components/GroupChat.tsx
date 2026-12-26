@@ -3,6 +3,7 @@ import { Alert, Button, Paper, Tooltip } from '@mui/material'
 import { CornerUpLeft, ListPlus, ListTodo, MessagesSquare, RotateCcw, Square } from 'lucide-react'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
+  taskExecution,
   taskMessagePreview,
   workflowService,
   type GroupExecution,
@@ -15,66 +16,18 @@ import {
   type GroupTaskTarget,
   type WorkflowState,
 } from '../services/workflow'
-import {
-  localService,
-  request,
-  terminalRun,
-  toUpdate,
-  type ChatContext,
-} from '../services/localService'
+import { localService, runModelId, terminalRun, type ChatContext } from '../services/localService'
 import { sseHub } from '../services/sseHub'
 import { preferencesService } from '../services/preferences'
 import type { Agent } from '../types'
-import { RunInteraction, RunMessages, runModelId, runModelSummary } from './AgentChat'
+import { RunInteraction, RunMessages } from './AgentChat'
+import { AgentAvatarConfig } from './AgentAvatarConfig'
 import { TaskArtifactSummary } from './HandoffLinks'
 import { ChatText } from './ChatContent'
 import { formatChatTime } from './chatTime'
 import { taskMentionKey } from './chatMentions'
 import { GroupComposer } from './GroupComposer'
 import { Action, AgentAvatar, Icon, StatusDot } from './shared'
-
-const taskRunModelCache = new Map<string, string>()
-
-function TaskNoteAvatar({
-  agent,
-  runId,
-  runtime,
-}: {
-  agent?: Agent
-  runId?: string | null
-  runtime?: boolean
-}) {
-  const fallback = [agent?.model, agent?.reasoning_effort]
-    .filter((value): value is string => !!value?.trim())
-    .join(' · ')
-  const [summary, setSummary] = useState<string>(() =>
-    runId ? (taskRunModelCache.get(runId) ?? '') : '',
-  )
-  useEffect(() => {
-    if (!runId || taskRunModelCache.has(runId)) return
-    const controller = new AbortController()
-    request<Parameters<typeof toUpdate>[0]>(`/api/runs/${encodeURIComponent(runId)}`, {
-      signal: controller.signal,
-    })
-      .then((raw) => {
-        const modelText = runModelSummary(toUpdate(raw).run)
-        taskRunModelCache.set(runId, modelText)
-        if (!controller.signal.aborted) setSummary(modelText)
-      })
-      .catch(() => {
-        // Ignore unavailable run records; fall back to agent defaults if present.
-      })
-    return () => controller.abort()
-  }, [runId])
-  const title = summary || fallback
-  const avatar = <AgentAvatar agent={agent} runtime={runtime} />
-  if (!title) return avatar
-  return (
-    <Tooltip title={title} placement="top" arrow>
-      <span className="agent-avatar-hover">{avatar}</span>
-    </Tooltip>
-  )
-}
 
 export function GroupChat({
   requirementId,
@@ -264,6 +217,7 @@ export function GroupChat({
   function taskChipStatus(id: string) {
     const taskItem = workflow?.tasks.find((item) => item.id === id)
     if (!taskItem) return undefined
+    if (taskExecution(taskItem) === 'waiting') return 'waiting'
     if (taskItem.error) return 'error'
     if (taskItem.status === 'running') return 'running'
     if (taskItem.status === 'done') return 'done'
@@ -628,9 +582,16 @@ export function GroupChat({
                   }
                 >
                   {note ? (
-                    <TaskNoteAvatar
+                    <AgentAvatarConfig
                       agent={agent}
                       runId={note.run_id ?? currentTask?.run_id ?? currentTask?.last_run_id}
+                      runtime={system || message.kind === 'notice'}
+                      active={currentTask?.status === 'running'}
+                      sourceLabel="任务会话"
+                    />
+                  ) : agent ? (
+                    <AgentAvatarConfig
+                      agent={agent}
                       runtime={system || message.kind === 'notice'}
                     />
                   ) : (

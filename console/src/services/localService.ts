@@ -350,6 +350,9 @@ export function toUpdate(record: LocalRecord): RunUpdate {
           parametersJson: encode(item.parameters),
         }
         break
+      case 'state':
+        event.state = { state: String(item.state) }
+        break
       case 'error':
         event.error = { code: String(item.code), message: String(item.message) }
         break
@@ -364,6 +367,62 @@ export function toUpdate(record: LocalRecord): RunUpdate {
     })
   return { ...record, run, events }
 }
+export function formatConfigOptions(
+  options: ConfigOption[] | undefined,
+  includeMode: boolean,
+) {
+  const list = options ?? []
+  const categories = includeMode ? ['model', 'thought_level', 'mode'] : ['model', 'thought_level']
+  const modeLabel = (val: string) => {
+    const low = val.toLowerCase()
+    if (['agent-full-access', 'full-access', 'bypasspermissions', 'auto'].includes(low))
+      return '允许全部'
+    if (['agent', 'accept-edits'].includes(low)) return '自动审批'
+    if (['workspace-write', 'default'].includes(low)) return '请求审批'
+    if (['read-only', 'readonly', 'plan'].includes(low)) return '仅只读'
+    return val
+  }
+  return categories
+    .map((category) => {
+      const val = list.find((option) => option.category === category)?.currentValue
+      if (val === undefined || val === '') return ''
+      const str = String(val)
+      return category === 'mode' ? modeLabel(str) : str
+    })
+    .filter(Boolean)
+    .join(' · ')
+}
+
+export function runModelSummary(run: AgentRun) {
+  return formatConfigOptions(run.effectiveConfig, false)
+}
+
+export function runConfigSummary(run: AgentRun) {
+  return formatConfigOptions(run.effectiveConfig, true)
+}
+
+export function runModelId(run: AgentRun) {
+  const value = run.effectiveConfig?.find((option) => option.category === 'model')?.currentValue
+  return value !== undefined && value !== '' ? String(value) : undefined
+}
+
+const cachedRuns = new Map<string, Promise<RunUpdate>>()
+
+export function fetchRunCached(runId: string, signal?: AbortSignal): Promise<RunUpdate> {
+  let pending = cachedRuns.get(runId)
+  if (!pending) {
+    pending = request<LocalRecord>(`/api/runs/${encodeURIComponent(runId)}`, { signal }).then(
+      (raw) => toUpdate(raw),
+      (err) => {
+        cachedRuns.delete(runId)
+        throw err
+      },
+    )
+    cachedRuns.set(runId, pending)
+  }
+  return pending
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,

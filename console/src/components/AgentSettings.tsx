@@ -17,6 +17,10 @@ import {
   agentConfigService,
   permissionLabels,
 } from '../services/agentConfigService'
+import {
+  agentTypeDefaultsService,
+  type AgentTypeDefault,
+} from '../services/agentTypeDefaults'
 import { reinService } from '../services/reinService'
 import { AgentQuotaPanel } from './UsageIndicator'
 import { localService } from '../services/localService'
@@ -88,7 +92,19 @@ export function AgentSettings({
   const [skillError, setSkillError] = useState('')
   const [loadingSkills, setLoadingSkills] = useState(false)
   const [installing, setInstalling] = useState(false)
+  const [typeDefaults, setTypeDefaults] = useState<Record<string, AgentTypeDefault>>({})
   const navRef = useRef<HTMLElement>(null)
+  const typeDefault = typeDefaults[value.provider.trim().toLowerCase()]
+  useEffect(() => {
+    const controller = new AbortController()
+    void agentTypeDefaultsService
+      .get(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setTypeDefaults(res.defaults)
+      })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [])
   const openViking = value.memory?.provider === 'openviking' ? value.memory : undefined
   const defaultMemoryPath = `viking://user/default/peers/${value.name.trim() || '{Agent 名称}'}`
   const savedMemory = agent?.memory?.provider === 'openviking' ? agent.memory : undefined
@@ -176,17 +192,17 @@ export function AgentSettings({
   ) {
     return (
       <Select
-        native
         fullWidth
+        displayEmpty
         value={current}
         disabled={saving}
         inputProps={{ 'aria-label': label }}
-        onChange={(e) => change(e.target.value)}
+        onChange={(e) => change(String(e.target.value))}
       >
         {options.map(([id, name]) => (
-          <option key={id} value={id}>
+          <MenuItem key={id} value={id}>
             {name}
-          </option>
+          </MenuItem>
         ))}
       </Select>
     )
@@ -332,19 +348,74 @@ export function AgentSettings({
             )}
             {category === 1 && (
               <>
-                <Row label="审批策略" description="处理 ACP Agent 发出的权限请求。">
-                  {select('审批策略', value.permissions ?? 'workspace_write', Object.entries(permissionLabels), (permissions) => update({ permissions: permissions as AgentPermissions }))}
+                <Row
+                  label="审批策略"
+                  description={
+                    typeDefault?.permissions
+                      ? `默认继承「${value.provider.trim()}」类型配置（${permissionLabels[typeDefault.permissions]}），可在此单独覆盖。`
+                      : '处理 ACP Agent 发出的权限请求；未指定时继承系统 Agent 类型默认策略。'
+                  }
+                >
+                  {select(
+                    '审批策略',
+                    value.permissions ?? '',
+                    [
+                      [
+                        '',
+                        typeDefault?.permissions
+                          ? `继承类型默认（${permissionLabels[typeDefault.permissions]}）`
+                          : '继承类型默认（请求审批）',
+                      ],
+                      ...Object.entries(permissionLabels),
+                    ],
+                    (permissions) =>
+                      update({ permissions: (permissions || null) as AgentPermissions | null }),
+                  )}
                 </Row>
-                <Row label="只读模式 ID" description="仅在审批策略设为只读时强制要求该模式 ID（留空默认 read-only）。">
-                  {input('read_only_mode', '只读模式 ID', 'read-only')}
-                </Row>
+                {(value.permissions === 'read_only' ||
+                  (!value.permissions && typeDefault?.permissions === 'read_only') ||
+                  Boolean(value.read_only_mode)) && (
+                  <Row
+                    label="只读模式 ID"
+                    description="仅当底层 ACP Agent 的原生只读模式 ID 不是 read-only 时填写（一般留空即可）。"
+                  >
+                    {input('read_only_mode', '只读模式 ID', 'read-only')}
+                  </Row>
+                )}
               </>
             )}
             {category === 2 && (
               <>
-                <Row label="默认模型" description="留空使用 Agent 默认配置。">{input('model', '模型覆盖')}</Row>
-                <Row label="默认思考强度" description="使用 ACP 协商的值 ID。">{input('reasoning_effort', '思考强度')}</Row>
-                <Row label="默认模式" description="使用 ACP 协商的模式 ID。">{input('mode', '模式')}</Row>
+                <Row
+                  label="默认模型"
+                  description={
+                    typeDefault?.model
+                      ? `留空继承类型默认：${typeDefault.model}`
+                      : '留空使用类型默认或 Agent CLI 配置。'
+                  }
+                >
+                  {input('model', '模型覆盖', typeDefault?.model ?? undefined)}
+                </Row>
+                <Row
+                  label="默认思考强度"
+                  description={
+                    typeDefault?.reasoning_effort
+                      ? `留空继承类型默认：${typeDefault.reasoning_effort}`
+                      : '使用 ACP 协商的值 ID。'
+                  }
+                >
+                  {input('reasoning_effort', '思考强度', typeDefault?.reasoning_effort ?? undefined)}
+                </Row>
+                <Row
+                  label="默认模式"
+                  description={
+                    typeDefault?.mode
+                      ? `留空继承类型默认：${typeDefault.mode}`
+                      : '使用 ACP 协商的模式 ID。'
+                  }
+                >
+                  {input('mode', '模式', typeDefault?.mode ?? undefined)}
+                </Row>
                 {!creating && agent && <Row label="能力发现" description="探测当前已保存的 ACP 启动配置。"><Button onClick={async () => { try { const result = await acpConfig.probe(agent.id); setProbe(result.config_options.map((o) => `${o.name}: ${o.currentValue}`).join(' · ') || '未提供配置选项') } catch (error) { setError(String(error)) } }}>探测能力</Button></Row>}
                 {probe && <Alert severity="info">{probe}</Alert>}
                 {!creating && agent && <AgentQuotaPanel key={agent.id} agentName={agent.id} />}

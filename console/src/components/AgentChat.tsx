@@ -53,11 +53,14 @@ import {
   decodeJson,
   instructionError,
   localService,
+  runModelId,
+  runModelSummary,
   runStateLabel,
   terminalRun,
   toUpdate,
   request,
 } from '../services/localService'
+import { AgentAvatarConfig } from './AgentAvatarConfig'
 import { Action, AgentAvatar, ChatSendButton, Icon } from './shared'
 import { ChatMarkdown, ChatText } from './ChatContent'
 import { formatChatTime } from './chatTime'
@@ -933,9 +936,11 @@ export function AgentChat({
                     key={item.message.id}
                     data-task-message={item.message.kind}
                   >
-                    <AgentAvatar
+                    <AgentAvatarConfig
                       agent={members.find((agent) => agent.id === item.message.agent_id)}
+                      runId={item.message.run_id}
                       runtime
+                      sourceLabel="任务会话"
                     />
                     <div className="message-content">
                       <div className="message-author">
@@ -1593,19 +1598,6 @@ function SessionHistory({
   )
 }
 
-export function runModelSummary(run: AgentRun) {
-  const options = run.effectiveConfig ?? []
-  return ['model', 'thought_level']
-    .map((category) => options.find((option) => option.category === category)?.currentValue)
-    .filter((value): value is string => value !== undefined && value !== '')
-    .join(' · ')
-}
-
-export function runModelId(run: AgentRun) {
-  const value = run.effectiveConfig?.find((option) => option.category === 'model')?.currentValue
-  return value !== undefined && value !== '' ? String(value) : undefined
-}
-
 export function RunMessages({
   record,
   agent,
@@ -1971,15 +1963,7 @@ export function RunMessages({
         data-message-anchor={anchorId}
         tabIndex={createSideChat ? -1 : undefined}
       >
-        {modelSummary ? (
-          <Tooltip title={modelSummary} placement="top" arrow>
-            <span className="agent-avatar-hover">
-              <AgentAvatar agent={agent} />
-            </span>
-          </Tooltip>
-        ) : (
-          <AgentAvatar agent={agent} />
-        )}
+        <AgentAvatarConfig agent={agent} run={record.run} active={!done} />
         <div className="message-content">
           <div className="message-author">
             <strong>{agent.name}</strong>
@@ -2186,16 +2170,19 @@ function interactionToolCallId(interaction: Interaction): string | undefined {
 
 function unresolvedInteractions(events: AgentEvent[]): Interaction[] {
   const completedCalls = new Set<string>()
-  const all: Interaction[] = []
+  let currentRound: Interaction[] = []
   for (const event of events) {
     if (event.tool?.complete && event.tool.callId) completedCalls.add(event.tool.callId)
-    if (event.interaction) all.push(event.interaction)
+    if (event.state?.state === 'running') {
+      currentRound = []
+    }
+    if (event.interaction) currentRound.push(event.interaction)
   }
-  const pending = all.filter((item) => {
+  const pending = currentRound.filter((item) => {
     const callId = interactionToolCallId(item)
     return !callId || !completedCalls.has(callId)
   })
-  return pending.length ? pending : all.slice(-1)
+  return pending.length ? pending : currentRound.slice(-1)
 }
 
 type QuestionOption = { label: string; description?: string }
