@@ -367,8 +367,7 @@ async fn main() -> Result<()> {
                     let (task_directory,ready)=fixture_workflow::prepare(&prompt,cancelled.clone()).await.map_err(|error|agent_client_protocol::Error::internal_error().data(serde_json::json!({"message":error.to_string()})))?;
                     if !ready {cancelled.store(false,Ordering::SeqCst);return responder.respond(PromptResponse::new(StopReason::Cancelled));}
                     let task_approval=task_directory.as_ref().is_some_and(|directory|directory.join("require-approval").exists());
-                    let spec_control=prompt.rsplit_once("\nREIN_SPEC_USER_MESSAGE:\n").and_then(|(_,body)|serde_json::from_str::<serde_json::Value>(body).ok()).and_then(|body|body["text"].as_str().map(str::to_owned));
-                    if spec_control.as_deref()==Some("fixture-crash"){std::process::exit(23);}
+                    if prompt == "fixture-crash" {std::process::exit(23);}
                     if prompt == "config-update" {
                         let options = {
                             let mut settings = changed.lock().unwrap();
@@ -757,7 +756,7 @@ async fn main() -> Result<()> {
                         ))?;
                         return responder.respond(PromptResponse::new(StopReason::EndTurn));
                     }
-                    if prompt == "permission" || prompt == "approval" || prompt == "long-approval" || task_approval || spec_control.as_deref()==Some("fixture-approval") {
+                    if prompt == "permission" || prompt == "approval" || prompt == "long-approval" || task_approval || prompt == "fixture-approval" {
                         connection.send_notification(SessionNotification::new(
                             request.session_id.clone(),
                             SessionUpdate::ToolCall(ToolCall::new("fake-tool", "Fixture tool").raw_input(serde_json::json!({"command":"echo fixture","cwd":std::env::current_dir().ok()}))),

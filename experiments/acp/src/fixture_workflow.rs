@@ -216,25 +216,16 @@ pub fn task_directory(prompt: &str) -> Result<Option<PathBuf>> {
 }
 
 pub fn planning_fixture(prompt: &str) -> Result<Option<PathBuf>> {
-    if !prompt.starts_with("Use the installed rein-spec skill.") {
+    if std::env::var_os("REIN_AGENT_NAME").is_none() {
         return Ok(None);
     }
-    let directory = PathBuf::from(
-        prompt
-            .split_once("\nSPEC_DIR: ")
-            .context("missing Spec directory")?
-            .1
-            .lines()
-            .next()
-            .context("missing Spec path")?,
-    );
-    let message: Value = serde_json::from_str(
-        prompt
-            .rsplit_once("\nREIN_SPEC_USER_MESSAGE:\n")
-            .context("missing Spec user message")?
-            .1,
-    )?;
-    let user = value(&message, "text")?;
+    let context = call(&["context"])?;
+    if context["role"] != "spec" {
+        return Ok(None);
+    }
+    let message = &context["planning"];
+    let directory = PathBuf::from(value(message, "spec_dir")?);
+    let user = prompt;
     let state_path = directory.join(".spec-state.json");
     let mut state = read_json(&state_path)?;
     let mut edited = message["edited_document"].as_str().map(str::to_owned);
@@ -303,15 +294,7 @@ pub fn planning_fixture(prompt: &str) -> Result<Option<PathBuf>> {
             state["blocking"] = json!(format!("Choose next document: {next}.md — modify or keep?"));
             awaiting = true;
         } else {
-            let revisions: Value = serde_json::from_str(
-                prompt
-                    .split_once("\nDOCUMENT_REVISIONS: ")
-                    .context("missing document revisions")?
-                    .1
-                    .lines()
-                    .next()
-                    .context("missing revision map")?,
-            )?;
+            let revisions = &message["document_revisions"];
             state["decisions"].as_array_mut().context("invalid decisions")?.push(json!({"document":document,"decision":"approved","message":user,"revision":revisions[&document]}));
             phase = next.into();
             state["phase"] = json!(phase);
@@ -413,15 +396,11 @@ pub fn submit_task(prompt: &str, directory: &Path) -> Result<()> {
     for mode in ["review-fail-once", "review-fail-unlinked-once"] {
         let marker = directory.join(mode);
         if role == "review" && marker.exists() {
+            let owner = fs::read_to_string(&marker)?;
             fs::remove_file(marker)?;
             outcome = "failed";
             if mode == "review-fail-once" {
-                let tasks = call(&["todo", "list", "--full"])?;
-                responsible = tasks["tasks"]
-                    .as_array()
-                    .and_then(|tasks| tasks.iter().find(|task| task["role"] == "coding"))
-                    .and_then(|task| task["id"].as_str())
-                    .map(str::to_owned);
+                responsible = Some(owner);
             }
             break;
         }

@@ -1132,13 +1132,10 @@ fn spec_state_from_agent_controls_phases_without_matching_confirmation_words() {
     h.ok(&["agent", "up", "planner"]);
     let initial = h.api("POST", &format!("/api/specs/{id}/start"), Value::Null)["run"].clone();
     let record = h.wait(&initial, &["completed"]);
-    assert!(record["prompt"].as_str().unwrap().contains("BUGFIX:"));
-    assert!(
-        !record["prompt"]
-            .as_str()
-            .unwrap()
-            .contains("PROJECT CUSTOM INSTRUCTIONS")
-    );
+    assert_eq!(record["prompt"], "大文件导出崩溃");
+    assert_eq!(record["run"]["spec_turn"]["kind"], "bugfix");
+    assert_eq!(record["run"]["spec_turn"]["phase"], "requirements");
+    assert_eq!(record["run"]["working_directory"], h.0.path().canonicalize().unwrap().to_str().unwrap());
     let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
     assert!(trace.lines().any(|line| {
         let entry: Value = serde_json::from_str(line).unwrap();
@@ -1146,18 +1143,11 @@ fn spec_state_from_agent_controls_phases_without_matching_confirmation_words() {
             .to_string()
             .contains("Use the product's public terms.")
     }));
-    assert!(
-        record["prompt"]
-            .as_str()
-            .unwrap()
-            .contains("Missing, empty or whitespace-only next documents are not generated yet")
-    );
-    assert!(
-        record["prompt"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("WORKING_DIR: {}", h.0.path().display()))
-    );
+    let delivered: Vec<Value> = trace.lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|entry| entry["method"] == "session/prompt")
+        .collect();
+    assert_eq!(delivered[0]["details"]["prompt"].as_array().unwrap().last().unwrap()["text"], record["prompt"]);
     assert_eq!(
         h.api("POST", &format!("/api/specs/{id}/start"), Value::Null)["run"]["run_id"],
         initial["run_id"]
@@ -1397,9 +1387,14 @@ fn markdown_tasks_submit_idempotently_and_sync_without_agent_runs() {
         .unwrap();
     let run_id = task["run_id"].as_str().unwrap();
     let record = h.api("GET", &format!("/api/runs/{run_id}"), Value::Null);
-    let prompt = record["prompt"].as_str().unwrap();
-    assert!(prompt.contains("Run browser tests headlessly by default"));
-    assert!(prompt.contains("connect to the user's running browser"));
+    let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
+    let instructions = trace.lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|event| event["method"] == "session/prompt"
+            && event["details"]["session_id"] == record["run"]["acp_session_id"])
+        .unwrap()["details"]["prompt"].to_string();
+    assert!(instructions.contains("Run browser tests headlessly by default"));
+    assert!(instructions.contains("connect to the user's running browser"));
     let interaction = record["events"]
         .as_array()
         .unwrap()
@@ -1472,6 +1467,48 @@ fn markdown_tasks_submit_idempotently_and_sync_without_agent_runs() {
     assert_eq!(keys.len(), messages.len());
     h.ok(&["daemon", "restart"]);
     assert_eq!(h.workflow()["messages"], complete["messages"]);
+}
+
+#[test]
+fn spec_recovers_from_codex_writer_conflict_before_sending_the_prompt() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("codex", "planner");
+    let config_path = h.0.path().join("agents/planner.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+    config["env"]["REIN_FAKE_ACP_VERSION"] = json!("2");
+    config["env"]["REIN_FAKE_ACTIVE_WRITER"] = json!("1");
+    std::fs::write(config_path, config.to_string()).unwrap();
+    h.api("POST", "/api/agents/roles", json!({"main_agent":"planner"}));
+    let (id, _) = planned_spec(&h);
+    let chat = |prompt: &str| {
+        let run = h.api(
+            "POST",
+            &format!("/api/specs/{id}/chat"),
+            json!({"prompt":prompt,"request_id":Uuid::new_v4()}),
+        );
+        let result = h.wait(&run["run"], &["completed", "failed"]);
+        assert_eq!(result["run"]["state"], "completed", "{result}");
+        result
+    };
+    let first = chat("比较四套草稿");
+    h.ok(&["daemon", "restart"]);
+    let second = chat("四套都要");
+    assert_eq!(first["run"]["session_id"], second["run"]["session_id"]);
+    assert_ne!(first["run"]["acp_session_id"], second["run"]["acp_session_id"]);
+    assert!(second["events"].as_array().unwrap().iter().any(|e| {
+        e["event"]["type"] == "session_recovery" && e["event"]["method"] == "rebuild"
+    }));
+    let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
+    let prompts: Vec<Value> = trace.lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|e| e["method"] == "session/prompt")
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    let blocks = &prompts[1]["details"]["blocks"];
+    assert!(blocks.to_string().contains("比较四套草稿"));
+    assert_eq!(blocks.to_string().matches("四套都要").count(), 1);
+    assert_eq!(prompts[1]["details"]["prompt"], "四套都要");
 }
 
 #[test]
@@ -1733,7 +1770,7 @@ fn applying_a_spec_revision_preserves_runs_and_reconciles_pending_tasks() {
         h.wait_workflow(|state| state["tasks"][0]["execution_state"] == "waiting_approval");
     let run_id = waiting["tasks"][0]["run_id"].as_str().unwrap();
     let record = h.api("GET", &format!("/api/runs/{run_id}"), Value::Null);
-    assert!(record["prompt"].as_str().unwrap().contains(revision));
+    assert_eq!(record["run"]["spec_revision"], revision);
     let interaction = record["events"]
         .as_array()
         .unwrap()
@@ -1990,7 +2027,7 @@ fn workflow_roles_sequence_handoffs_and_responsible_task_repair() {
         "low"
     );
     let first_id = built["tasks"][0]["id"].clone();
-    std::fs::write(directory.join("review-fail-once"), "").unwrap();
+    std::fs::write(directory.join("review-fail-once"), first_id.as_str().unwrap()).unwrap();
     h.api(
         "POST",
         &format!("/api/specs/{id}/action"),
@@ -4545,7 +4582,7 @@ fn agent_coordination_defers_spec_and_delivers_delegation_result() {
         json!({"project":{"id":project,"name":"Coordination","directories":[h.0.path()]}}),
     );
     let requirement = h.requirement(project, "Coordination requirement");
-    let message = h.group_post(requirement, "fixture-coordination-start", Some("planner"));
+    let message = h.group_post(requirement, "fixture-coordination-start", None);
     let run = h.group_reply(requirement, &message);
     let receipt = json_agent_reply(&h.get(&run));
     assert_eq!(receipt["first"]["queued"], true, "{receipt}");

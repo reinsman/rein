@@ -21,6 +21,14 @@ pub async fn conversation(pool: &SqlitePool, session: &str, cutoff: Option<&str>
         let id: String = row.get("id");
         let prompt: String = row.get("prompt");
         let snapshot: Value = serde_json::from_str(row.get::<&str, _>("snapshot"))?;
+        let prompt = if prompt.starts_with("Use the installed rein-spec skill.") {
+            let run = serde_json::from_value(snapshot.clone())?;
+            crate::workflow::SpecTurn::read(&run, &prompt)?
+                .map(|(_, text)| text.into_owned())
+                .unwrap_or(prompt)
+        } else {
+            prompt
+        };
         let replies:Vec<String>=sqlx::query_scalar("SELECT json_extract(payload,'$.event.text') FROM local_events WHERE run_id=? AND json_extract(payload,'$.event.type')='text' AND json_extract(payload,'$.event.complete')=1 AND COALESCE(json_extract(payload,'$.event.reasoning'),0)=0 ORDER BY sequence")
             .bind(&id).fetch_all(pool).await?;
         if remaining == 0 {

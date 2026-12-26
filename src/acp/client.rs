@@ -78,6 +78,8 @@ pub struct RunRequest {
     pub config: ConfigOverrides,
     pub required_mode: Option<String>,
     pub system_instructions: String,
+    pub refresh_instructions: bool,
+    pub rebuild_on_writer_conflict: bool,
     pub rebuild_context: Option<String>,
     pub baseline: Vec<SessionConfigOption>,
 }
@@ -348,12 +350,15 @@ pub(crate) async fn open_session(
         )
     };
     let mut initial_context = Vec::new();
+    if (!existing || request.refresh_instructions)
+        && system_prompt.is_none()
+        && !request.system_instructions.is_empty()
+    {
+        initial_context.push(ContentBlock::Text(TextContent::new(
+            request.system_instructions.clone(),
+        )));
+    }
     if !existing {
-        if system_prompt.is_none() && !request.system_instructions.is_empty() {
-            initial_context.push(ContentBlock::Text(TextContent::new(
-                request.system_instructions.clone(),
-            )));
-        }
         if let Some(context) = &request.rebuild_context {
             initial_context.push(ContentBlock::Text(TextContent::new(context.clone())));
             if recovery == "new" {
@@ -373,6 +378,17 @@ pub(crate) async fn open_session(
         recovery,
         initial_context,
     })
+}
+
+// Only an explicit resume rejection permits recovery before the first prompt.
+// A failed prompt may already have reached the Agent and must never be replayed.
+fn is_writer_conflict(error: &Error, id: &SessionId, request: &RunRequest) -> bool {
+    request.rebuild_on_writer_conflict
+        && request.rebuild_context.is_some()
+        && error.code == ErrorCode::InvalidRequest
+        && error.data.as_ref().is_some_and(|data| {
+            data["reason"] == "thread_active_writer" && data["threadId"].as_str() == Some(&id.0)
+        })
 }
 
 pub(crate) async fn open_session_v2(
@@ -455,7 +471,8 @@ pub(crate) async fn open_session_v2(
             }
             Err(error)
                 if error.code == ErrorCode::ResourceNotFound
-                    || error.code == ErrorCode::MethodNotFound =>
+                    || error.code == ErrorCode::MethodNotFound
+                    || is_writer_conflict(&error, id, request) =>
             {
                 shared.replaying.store(false, Ordering::Release);
                 *shared.session.lock().unwrap() = None;
@@ -491,12 +508,15 @@ pub(crate) async fn open_session_v2(
     };
     *shared.session.lock().unwrap() = Some(id.to_string());
     let mut initial_context = Vec::new();
+    if (!existing || request.refresh_instructions)
+        && system_prompt.is_none()
+        && !request.system_instructions.is_empty()
+    {
+        initial_context.push(ContentBlock::Text(TextContent::new(
+            request.system_instructions.clone(),
+        )));
+    }
     if !existing {
-        if system_prompt.is_none() && !request.system_instructions.is_empty() {
-            initial_context.push(ContentBlock::Text(TextContent::new(
-                request.system_instructions.clone(),
-            )));
-        }
         if let Some(context) = &request.rebuild_context {
             initial_context.push(ContentBlock::Text(TextContent::new(context.clone())));
             if recovery == "new" {

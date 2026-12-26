@@ -453,6 +453,17 @@ pub(crate) async fn workflow_command(
             );
             if let Some(agent) = agent {
                 let pool = &workflow.local.store.pool;
+                if agent.role == RunRole::Spec {
+                    let turn: Option<String> = sqlx::query_scalar(
+                        "SELECT json_extract(snapshot,'$.spec_turn') FROM local_runs WHERE id=?",
+                    )
+                    .bind(&agent.run_id)
+                    .fetch_one(pool)
+                    .await?;
+                    if let Some(turn) = turn {
+                        result["planning"] = serde_json::from_str(&turn)?;
+                    }
+                }
                 result["session_id"] =
                     sqlx::query_scalar::<_, String>("SELECT session_id FROM local_runs WHERE id=?")
                         .bind(&agent.run_id)

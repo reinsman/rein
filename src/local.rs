@@ -130,6 +130,7 @@ pub(crate) struct RunContext {
     pub config: ConfigOverrides,
     pub session_config: Option<ConfigOverrides>,
     pub spec_revision: Option<String>,
+    pub spec_turn: Option<crate::workflow::SpecTurn>,
     pub fail_fast_if_busy: bool,
     pub inbox_message_id: Option<String>,
 }
@@ -1990,6 +1991,7 @@ impl LocalRuntime {
             requested_config: json!([]),
             effective_config: json!([]),
             spec_revision: context.spec_revision.clone(),
+            spec_turn: context.spec_turn,
             workspace_baseline: Value::Null,
             fork: is_fork,
             working_directory: None,
@@ -2197,8 +2199,16 @@ impl LocalRuntime {
         }
         if role == RunRole::Spec {
             system_instructions.push(format!(
-                "Read rein-spec at {:?} for planning.",
-                self.directory.join("skills/rein-spec/SKILL.md")
+                concat!(
+                    "Read rein-spec at {:?} for planning. Run rein context --json each turn. ",
+                    "The planning object has the Spec directory, title, kind, current phase, validation error, ",
+                    "document revisions and this turn's edit or keep choice. Read .spec-state.json there first. ",
+                    "The user's message is the original input. Use it verbatim in decisions and use ",
+                    "planning.document_revisions for approvals. Never infer approval from clarifications, ",
+                    "choices, quoted text or edit requests. Follow the user's current goal. ",
+                    "Present the relevant alternatives and their tradeoffs before asking the user to choose.",
+                ),
+                self.directory.join("skills/rein-spec/SKILL.md"),
             ));
         }
         if !additional_directories.is_empty() {
@@ -2207,18 +2217,33 @@ impl LocalRuntime {
                 json!(additional_directories)
             ));
         }
-        let save_snapshot = instructions.system.is_none();
-        let system_instructions = instructions.system.get_or_insert_with(|| system_instructions.join("\n\n")).clone();
+        let refreshed = system_instructions.join("\n\n");
+        let save_snapshot = instructions.system.is_none()
+            || (role == RunRole::Spec
+                && instructions.system.as_ref() != Some(&refreshed));
+        if save_snapshot {
+            instructions.system = Some(refreshed);
+        }
+        let system_instructions = instructions.system.clone().unwrap_or_default();
         let fork_source: Option<(String, String)> = if is_fork {
             sqlx::query_as("SELECT source_session_id,source_run_id FROM local_chat_forks WHERE id=? AND deleted=0").bind(&session_id).fetch_optional(&self.store.pool).await?
         } else {
             None
         };
-        let history = if let Some((source, cutoff)) = &fork_source {
+        let mut history = if let Some((source, cutoff)) = &fork_source {
             crate::context::history::conversation(&self.store.pool, source, Some(cutoff)).await?
         } else {
             crate::context::history::conversation(&self.store.pool, &session_id, None).await?
         };
+        // An explicit retry of an undelivered message belongs in the current
+        // prompt only, even if the preceding failed run is in the history.
+        if role == RunRole::Spec && let Some(entries) = history.as_array_mut() {
+            while entries.last().is_some_and(|entry| {
+                entry["state"] == "failed" && entry["assistant"] == "" && entry["user"] == prompt
+            }) {
+                entries.pop();
+            }
+        }
         let mut checkpoints = crate::context::checkpoint::latest(
             &self.store.pool,
             &session_id,
@@ -2325,6 +2350,8 @@ impl LocalRuntime {
             pool: self.acp_pool.clone(),
             scope,
             system_instructions,
+            refresh_instructions: save_snapshot && role == RunRole::Spec,
+            rebuild_on_writer_conflict: role == RunRole::Spec,
             rebuild_context,
             baseline,
             idle_ttl: Duration::from_secs(config.timeouts.idle_ttl_seconds),
@@ -2363,7 +2390,7 @@ impl LocalRuntime {
             .execute(&mut *tx)
             .await?;
         } else if save_snapshot {
-            // Legacy sessions have no recoverable Rein instruction value until this first dispatch.
+            // Refresh the planning instructions for existing Spec sessions.
             sqlx::query("UPDATE local_sessions SET instructions=? WHERE id=?")
                 .bind(serde_json::to_string(&instructions)?)
                 .bind(&session_id)

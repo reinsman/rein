@@ -132,9 +132,12 @@ pub async fn run_v2() -> Result<()> {
                         agent_client_protocol::Error::new(-32000, "authentication required"),
                     );
                 }
-                let session_caps = SessionCapabilities::new()
+                let mut session_caps = SessionCapabilities::new()
                     .options(SessionOptionsCapabilities::new())
                     .additional_directories(SessionAdditionalDirectoriesCapabilities::new());
+                if std::env::var_os("REIN_FAKE_SYSTEM_PROMPT").is_some() {
+                    session_caps = session_caps.system_prompt(SessionSystemPromptCapabilities::new());
+                }
                 let mut caps = AgentCapabilities::new().session(session_caps);
                 if std::env::var_os("REIN_FAKE_QUOTA").is_some() {
                     caps = caps.quota(QuotaCapabilities::new());
@@ -239,7 +242,7 @@ pub async fn run_v2() -> Result<()> {
             async move |request: NewSessionRequest, responder, _| {
                 trace(
                     "session/new",
-                    serde_json::json!({"cwd": request.cwd, "additional_directories": request.additional_directories}),
+                    serde_json::json!({"cwd": request.cwd, "additional_directories": request.additional_directories, "system_prompt": request.system_prompt}),
                 );
                 if std::env::var_os("REIN_FAKE_AUTH_FAIL_SESSION").is_some() {
                     return responder.respond_with_error(
@@ -262,6 +265,14 @@ pub async fn run_v2() -> Result<()> {
                 if !supports_restore {
                     return responder
                         .respond_with_error(agent_client_protocol::Error::method_not_found());
+                }
+                if std::env::var_os("REIN_FAKE_ACTIVE_WRITER").is_some() {
+                    return responder.respond_with_error(
+                        agent_client_protocol::Error::invalid_request().data(serde_json::json!({
+                            "reason": "thread_active_writer",
+                            "threadId": request.session_id,
+                        })),
+                    );
                 }
                 if missing_session || !request.session_id.to_string().starts_with("fake-v2-session") {
                     return responder.respond_with_error(agent_client_protocol::Error::new(
@@ -387,7 +398,7 @@ pub async fn run_v2() -> Result<()> {
 
                 trace(
                     "session/prompt",
-                    serde_json::json!({"session_id": request.session_id, "steer": false, "prompt": prompt}),
+                    serde_json::json!({"session_id": request.session_id, "steer": false, "prompt": prompt, "blocks": request.prompt}),
                 );
                 turn_running.store(true, Ordering::Release);
                 steers.lock().unwrap().clear();

@@ -109,14 +109,12 @@ impl Workflow {
         if completed
             && state.specs[index].document_run_id.as_deref() != run.map(|run| run.run_id.as_str())
         {
-            let message = prompt
-                .and_then(|prompt| prompt.rsplit_once(spec_chat::USER_MESSAGE))
-                .and_then(|(_, message)| serde_json::from_str::<serde_json::Value>(message).ok());
-            if let Some(message) = message
-                && let Some(name) = message["keep_document"].as_str()
+            if let Some((run, prompt)) = run.zip(prompt)
+                && let Some((turn, _)) = SpecTurn::read(run, prompt)?
+                && let Some(name) = turn.keep_document.as_deref()
             {
                 let content = read_text(&self.spec_dir(&spec).join(name))?;
-                if message["keep_revision"].as_str()
+                if turn.keep_revision.as_deref()
                     != Some(markdown::artifact_revision(name, &content).as_str())
                 {
                     state.specs[index].error = Some(format!(
@@ -134,16 +132,16 @@ impl Workflow {
             .filter(|(run, _)| {
                 completed && spec.document_run_id.as_deref() != Some(run.run_id.as_str())
             })
-            .map(|(run, prompt)| (prompt, run.run_id.as_str()));
-        if let Some((_, run_id)) = turn {
+            .map(|(run, prompt)| (prompt, run));
+        if let Some((_, run)) = turn {
             let previous = state.specs[index].clone();
             if let Err(error) = self.sync_spec_state(state, &spec.id, turn) {
                 state.specs[index] = previous;
-                state.specs[index].document_run_id = Some(run_id.into());
+                state.specs[index].document_run_id = Some(run.run_id.clone());
                 state.specs[index].error = Some(format!(".spec-state.json: {error:#}"));
                 return Ok(false);
             }
-            state.specs[index].document_run_id = Some(run_id.into());
+            state.specs[index].document_run_id = Some(run.run_id.clone());
         }
         if matches!(
             spec.phase,

@@ -27,6 +27,8 @@ fn request(prompt: &str) -> RunRequest {
         additional_directories: vec![],
         required_mode: None,
         system_instructions: String::new(),
+        refresh_instructions: false,
+        rebuild_on_writer_conflict: false,
         rebuild_context: None,
         baseline: vec![],
         config: rein::acp::config::ConfigOverrides {
@@ -156,14 +158,30 @@ async fn dual_version_prefers_v2_falls_back_to_v1_reuses_connection_and_handles_
     v2_launch
         .env
         .insert("REIN_FAKE_ACP_VERSION".into(), "2".into());
+    let trace = dir.path().join("system-prompt.jsonl");
+    v2_launch.env.insert("REIN_FAKE_TRACE".into(), trace.as_os_str().into());
+    v2_launch.env.insert("REIN_FAKE_SYSTEM_PROMPT".into(), "1".into());
     let probed_v2 = client::probe(v2_launch.clone()).await.unwrap();
     assert_eq!(probed_v2.initialized.protocol_version, 2);
     assert_eq!(probed_v2.spawn_count, 1);
 
     let (tx, mut rx) = mpsc::channel(32);
-    let turn_v2 = client::run(v2_launch, request("hello"), tx, CancellationToken::new())
+    let mut input = request("我是要你做出个demo html。独立的todo list里的卡片。");
+    input.system_instructions = "Read rein context --json for planning.".into();
+    let turn_v2 = client::run(v2_launch, input, tx, CancellationToken::new())
         .await
         .unwrap();
+    let events: Vec<serde_json::Value> = std::fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let session = events.iter().rev().find(|e| e["method"] == "session/new").unwrap();
+    assert!(session["details"]["system_prompt"].to_string().contains("rein context --json"));
+    let sent = events.iter().find(|e| e["method"] == "session/prompt").unwrap();
+    assert_eq!(sent["details"]["blocks"], serde_json::json!([
+        {"type":"text","text":"我是要你做出个demo html。独立的todo list里的卡片。"}
+    ]));
     assert_eq!(turn_v2.protocol_version, 2);
     assert_eq!(turn_v2.stop_reason, StopReason::EndTurn);
     assert!(turn_v2.message_id.is_some());

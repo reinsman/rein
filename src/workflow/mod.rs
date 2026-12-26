@@ -8,6 +8,7 @@ mod markdown;
 mod plan_changes;
 mod spec_chat;
 pub use spec_chat::PlanningOptions;
+pub(crate) use spec_chat::SpecTurn;
 mod spec_runtime;
 mod task_messages;
 mod task_runtime;
@@ -997,7 +998,7 @@ impl Workflow {
             self.latest_spec_chat(&spec).await
             && !crate::local::terminal(&run.state)
         {
-            let _ = self.record_turn_approval(&mut spec, &prompt, &run.run_id);
+            let _ = self.record_turn_approval(&mut spec, &prompt, &run);
         }
         spec.document_approvals
             .as_ref()
@@ -1968,6 +1969,7 @@ mod deletion_tests {
                 requested_config: serde_json::Value::Null,
                 effective_config: serde_json::Value::Null,
                 spec_revision: None,
+                spec_turn: None,
                 workspace_baseline: serde_json::Value::Null,
                 fork: false,
                 working_directory: None,

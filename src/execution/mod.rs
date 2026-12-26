@@ -42,6 +42,8 @@ pub struct LocalRun {
     pub effective_config: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) spec_turn: Option<crate::workflow::SpecTurn>,
     #[serde(default)]
     #[serde(skip_serializing_if = "Value::is_null")]
     pub workspace_baseline: Value,

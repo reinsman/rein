@@ -300,6 +300,8 @@ pub struct AcpRuntime {
     pub permissions: Permissions,
     pub required_mode: Option<String>,
     pub system_instructions: String,
+    pub refresh_instructions: bool,
+    pub rebuild_on_writer_conflict: bool,
     pub rebuild_context: Option<String>,
     pub baseline: Vec<SessionConfigOption>,
     pub control: ControlHandle,
@@ -677,6 +679,8 @@ impl AcpRuntime {
                 config: config.clone(),
                 required_mode: self.required_mode.clone(),
                 system_instructions: self.system_instructions.clone(),
+                refresh_instructions: self.refresh_instructions,
+                rebuild_on_writer_conflict: self.rebuild_on_writer_conflict,
                 rebuild_context: self.rebuild_context.clone(),
                 baseline: self.baseline.clone(),
             };
