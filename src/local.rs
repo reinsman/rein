@@ -689,6 +689,13 @@ impl LocalRuntime {
             &result["initialized"],
             &result["config_options"],
         );
+        let type_default =
+            crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider);
+        let baseline = crate::agents::type_defaults::resolve_new_session_baseline(
+            type_default.as_ref(),
+            &config,
+        );
+        result["baseline"] = json!(baseline);
         result["permissions"] = json!(config.permissions.unwrap_or_default());
         result["read_only_mode"] = json!(config.read_only_mode);
         Ok(result)
@@ -1368,6 +1375,177 @@ impl LocalRuntime {
         crate::decision::save_settings(&self.directory, edit)
     }
 
+    pub(crate) fn effective_new_session_permissions(
+        &self,
+        config: &AgentConfig,
+    ) -> Option<Permissions> {
+        config.permissions.or_else(|| {
+            crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider)
+                .and_then(|defaults| defaults.permissions)
+        })
+    }
+
+    pub(crate) async fn agent_type_defaults(&self) -> Result<Value> {
+        use std::collections::{BTreeMap, HashSet};
+
+        let defaults = crate::agents::type_defaults::load(&self.directory)?;
+        let agents = self.agents.list()?;
+        let mut configured_agents: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut provider_by_agent: HashMap<String, String> = HashMap::new();
+        for agent in agents {
+            if let Ok(key) =
+                crate::agents::type_defaults::normalize_provider_key(&agent.provider)
+            {
+                configured_agents
+                    .entry(key.clone())
+                    .or_default()
+                    .push(agent.name.clone());
+                provider_by_agent.insert(agent.name, key);
+            }
+        }
+        let rows = sqlx::query(
+            "SELECT agent_id, session_options FROM acp_agent_capabilities WHERE session_options IS NOT NULL",
+        )
+        .fetch_all(&self.store.pool)
+        .await?;
+
+        #[derive(Default)]
+        struct DiscoveredProviderOptions {
+            models: Vec<Value>,
+            model_seen: HashSet<String>,
+            thought_levels: Vec<Value>,
+            thought_seen: HashSet<String>,
+            modes: Vec<Value>,
+            mode_seen: HashSet<String>,
+        }
+
+        fn collect_choices(
+            items: &[Value],
+            target: &mut Vec<Value>,
+            seen: &mut HashSet<String>,
+        ) {
+            for item in items {
+                if let Some(group_items) = item.get("options").and_then(Value::as_array) {
+                    collect_choices(group_items, target, seen);
+                    continue;
+                }
+                let Some(value) = item.get("value").and_then(Value::as_str) else {
+                    continue;
+                };
+                if seen.insert(value.to_owned()) {
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(value);
+                    target.push(json!({ "value": value, "name": name }));
+                }
+            }
+        }
+
+        let mut discovered_map: BTreeMap<String, DiscoveredProviderOptions> = BTreeMap::new();
+        for row in rows {
+            let agent_id: String = row.get("agent_id");
+            let Some(provider_key) = provider_by_agent.get(&agent_id) else {
+                continue;
+            };
+            let raw: String = row.get("session_options");
+            let Ok(Value::Array(options)) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let entry = discovered_map.entry(provider_key.clone()).or_default();
+            for option in options {
+                let category = option.get("category").and_then(Value::as_str);
+                let Some(choices) = option.get("options").and_then(Value::as_array) else {
+                    continue;
+                };
+                match category {
+                    Some("model") => {
+                        collect_choices(choices, &mut entry.models, &mut entry.model_seen);
+                    }
+                    Some("thought_level") => {
+                        collect_choices(
+                            choices,
+                            &mut entry.thought_levels,
+                            &mut entry.thought_seen,
+                        );
+                    }
+                    Some("mode") => {
+                        collect_choices(choices, &mut entry.modes, &mut entry.mode_seen);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let discovered_options: BTreeMap<String, Value> = discovered_map
+            .into_iter()
+            .map(|(provider, item)| {
+                (
+                    provider,
+                    json!({
+                        "models": item.models,
+                        "thought_levels": item.thought_levels,
+                        "modes": item.modes,
+                    }),
+                )
+            })
+            .collect();
+
+        Ok(json!({
+            "builtin_types": crate::agents::type_defaults::BUILTIN_TYPES,
+            "defaults": defaults,
+            "configured_agents": configured_agents,
+            "discovered_options": discovered_options,
+        }))
+    }
+
+    pub(crate) async fn save_agent_type_defaults(
+        &self,
+        entries: std::collections::BTreeMap<
+            String,
+            crate::agents::type_defaults::AgentTypeDefault,
+        >,
+    ) -> Result<Value> {
+        let _guard = self.operations.lock().await;
+        let previous = crate::agents::type_defaults::load(&self.directory)?;
+        let saved = crate::agents::type_defaults::save(&self.directory, entries)?;
+        let changed_providers: std::collections::HashSet<String> = previous
+            .keys()
+            .chain(saved.keys())
+            .filter(|provider| {
+                let before = previous.get(*provider);
+                let after = saved.get(*provider);
+                before.map(|d| (d.bypass_sandbox, d.bypass_sandbox_args.as_slice()))
+                    != after.map(|d| (d.bypass_sandbox, d.bypass_sandbox_args.as_slice()))
+            })
+            .cloned()
+            .collect();
+        if !changed_providers.is_empty() {
+            let active_agents: std::collections::HashSet<String> = self
+                .active
+                .lock()
+                .await
+                .values()
+                .map(|a| a.agent.clone())
+                .collect();
+            if let Ok(agents) = self.agents.list() {
+                for agent in agents {
+                    if active_agents.contains(&agent.name) {
+                        continue;
+                    }
+                    if let Ok(key) =
+                        crate::agents::type_defaults::normalize_provider_key(&agent.provider)
+                        && changed_providers.contains(&key)
+                    {
+                        let _ = self.acp_pool.close_agent(&agent.name).await;
+                    }
+                }
+            }
+        }
+        self.touch();
+        self.agent_type_defaults().await
+    }
+
     pub(crate) async fn sync_agent_memory(&self, name: &str) -> Result<AgentConfig> {
         let _memory_guard = self.memory_operations.lock().await;
         let config = self.agents.get(name)?;
@@ -1883,11 +2061,15 @@ impl LocalRuntime {
         .bind(&session_id)
         .fetch_optional(&self.store.pool)
         .await?;
-        let mut desired = stored
-            .as_deref()
-            .map(serde_json::from_str::<ConfigOverrides>)
-            .transpose()?
-            .unwrap_or_default();
+        let mut desired = if let Some(raw) = stored.as_deref() {
+            serde_json::from_str::<ConfigOverrides>(raw)?
+        } else if existing.is_none() {
+            let type_default =
+                crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider);
+            crate::agents::type_defaults::new_session_type_seed(type_default.as_ref(), &config)
+        } else {
+            ConfigOverrides::default()
+        };
         if let Some(patch) = context.session_config.clone() {
             desired.overlay(patch);
         }
@@ -2116,6 +2298,11 @@ impl LocalRuntime {
                     })
             }))
         };
+        let type_default =
+            crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider);
+        let bypass_sandbox = type_default.as_ref().is_some_and(|d| d.bypass_sandbox);
+        let launch_args =
+            crate::agents::type_defaults::effective_launch_args(type_default.as_ref(), &config);
         let required_mode = if effective_permissions == Permissions::ReadOnly {
             if let Some(explicit) = config.read_only_mode.clone() {
                 Some(explicit)
@@ -2128,16 +2315,27 @@ impl LocalRuntime {
             None
         };
         if selected.mode.is_none() && required_mode.is_none() {
-            let candidates: &[&str] = match effective_permissions {
-                Permissions::AskForApproval => &["workspace-write", "default"],
-                Permissions::ApproveForMe => &["agent", "accept-edits"],
-                Permissions::FullAccess => &[
+            let candidates: &[&str] = if bypass_sandbox
+                && effective_permissions != Permissions::ReadOnly
+            {
+                &[
                     "agent-full-access",
                     "full-access",
                     "bypassPermissions",
                     "auto",
-                ],
-                Permissions::ReadOnly => &["read-only"],
+                ]
+            } else {
+                match effective_permissions {
+                    Permissions::AskForApproval => &["workspace-write", "default"],
+                    Permissions::ApproveForMe => &["agent", "accept-edits"],
+                    Permissions::FullAccess => &[
+                        "agent-full-access",
+                        "full-access",
+                        "bypassPermissions",
+                        "auto",
+                    ],
+                    Permissions::ReadOnly => &["read-only"],
+                }
             };
             if let Some(matched) = candidates
                 .iter()
@@ -2155,7 +2353,7 @@ impl LocalRuntime {
             idle_ttl: Duration::from_secs(config.timeouts.idle_ttl_seconds),
             launch: Launch {
                 command: config.command.clone(),
-                args: config.args.clone(),
+                args: launch_args,
                 mcp_servers: config.mcp_servers.clone(),
                 cwd: directory.clone(),
                 env,

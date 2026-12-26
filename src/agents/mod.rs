@@ -1,6 +1,7 @@
 //! Small, editable agent configurations. Execution history belongs in SQLite.
 pub mod memory;
 pub mod skills;
+pub mod type_defaults;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};

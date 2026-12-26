@@ -134,6 +134,7 @@ impl Workflow {
         project: &crate::local::Project,
         agent: &crate::agents::AgentConfig,
     ) -> Option<&'static str> {
+        let permissions = self.local.effective_new_session_permissions(agent);
         let Some(main) = project
             .preferred_directory
             .as_ref()
@@ -149,7 +150,7 @@ impl Workflow {
             if !canonical.is_dir() {
                 return Some("DIRECTORY_UNAVAILABLE");
             }
-            let mode = crate::execution::directory_lock_mode(agent.permissions);
+            let mode = crate::execution::directory_lock_mode(permissions);
             return self.local.execution.pickup_blocker(&[canonical], mode);
         };
         let mut paths = Vec::new();
@@ -160,11 +161,11 @@ impl Workflow {
             if !canonical.is_dir() {
                 return Some("DIRECTORY_UNAVAILABLE");
             }
-            if path == main || agent.permissions != Some(crate::agents::Permissions::ReadOnly) {
+            if path == main || permissions != Some(crate::agents::Permissions::ReadOnly) {
                 paths.push(canonical);
             }
         }
-        let mode = crate::execution::directory_lock_mode(agent.permissions);
+        let mode = crate::execution::directory_lock_mode(permissions);
         self.local.execution.pickup_blocker(&paths, mode)
     }
 

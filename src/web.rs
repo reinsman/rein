@@ -200,6 +200,10 @@ pub fn router(
             get(decision_settings).put(save_decision_settings),
         )
         .route("/api/decision/test", post(test_decision_connection))
+        .route(
+            "/api/agent-type-defaults",
+            get(agent_type_defaults).put(save_agent_type_defaults),
+        )
         .route("/api/agents/{name}/events", get(events))
         .route("/api/agents/{name}/quota", get(agent_quota))
         .route(
@@ -1523,6 +1527,15 @@ async fn save_decision_settings(
     Json(edit): Json<decision::ConnectionEdit>,
 ) -> ApiResult {
     Ok(Json(s.local.save_decision_settings(edit).await?))
+}
+async fn agent_type_defaults(State(s): State<WebState>) -> ApiResult {
+    Ok(Json(s.local.agent_type_defaults().await?))
+}
+async fn save_agent_type_defaults(
+    State(s): State<WebState>,
+    Json(body): Json<crate::agents::type_defaults::StoredDefaults>,
+) -> ApiResult {
+    Ok(Json(s.local.save_agent_type_defaults(body.defaults).await?))
 }
 async fn test_decision_connection(
     State(s): State<WebState>,
