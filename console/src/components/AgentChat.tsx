@@ -31,10 +31,13 @@ import {
   Check,
   ChevronLeft,
   Copy,
+  CornerUpLeft,
   GitFork,
   History,
   Info,
+  ListTodo,
   Plus,
+  RotateCcw,
   Search,
   Square,
   Trash2,
@@ -61,11 +64,12 @@ import {
   request,
 } from '../services/localService'
 import { AgentAvatarConfig } from './AgentAvatarConfig'
-import { Action, AgentAvatar, ChatSendButton, Icon } from './shared'
+import { Action, AgentAvatar, ChatSendButton, Icon, StatusDot } from './shared'
 import { ChatMarkdown, ChatText } from './ChatContent'
 import { formatChatTime } from './chatTime'
 import { runMentionKey, taskMentionKey } from './chatMentions'
 import {
+  taskExecution,
   taskMessagePreview,
   workflowService,
   type Spec,
@@ -75,7 +79,7 @@ import {
 import { reinService } from '../services/reinService'
 import { sseHub } from '../services/sseHub'
 import { RunChanges } from './RunChanges'
-import { HandoffLinks } from './HandoffLinks'
+import { TaskArtifactSummary } from './HandoffLinks'
 import { chatEnter, steerShortcut, useChatDraft } from './chatDraft'
 import { FollowupStatus } from './FollowupStatus'
 import { SessionInboxPanel } from './SessionInboxPanel'
@@ -925,51 +929,236 @@ export function AgentChat({
         )}
         {(() => {
           const lastModelByAgent = new Map<string, string>()
-          return timeline.map((item) => {
-            if (item.kind !== 'run')
+          const startedByTaskRun = new Map<string, TaskMessage>()
+          const startedByTask = new Map<string, TaskMessage>()
+          const taskChipStatus = (id: string) => {
+            const taskItem = workflow?.tasks.find((task) => task.id === id)
+            if (!taskItem) return undefined
+            if (taskExecution(taskItem) === 'waiting') return 'waiting'
+            if (taskItem.error) return 'error'
+            if (taskItem.status === 'running') return 'running'
+            if (taskItem.status === 'done') return 'done'
+            return 'todo'
+          }
+          const renderTaskChip = (id: string, label: string) => {
+            const status = taskChipStatus(id)
+            if (!onTask) {
               return (
-                <Fragment key={item.message.id}>
+                <span className={`group-mention group-mention-task${status ? ` is-${status}` : ''}`}>
+                  <ListTodo
+                    size={12}
+                    strokeWidth={1.9}
+                    className="group-mention-icon"
+                    aria-hidden="true"
+                  />
+                  <span>{label}</span>
+                </span>
+              )
+            }
+            return (
+              <button
+                type="button"
+                className={`group-mention group-mention-task is-clickable${status ? ` is-${status}` : ''}`}
+                onClick={() => onTask(id)}
+              >
+                <ListTodo
+                  size={12}
+                  strokeWidth={1.9}
+                  className="group-mention-icon"
+                  aria-hidden="true"
+                />
+                <span>{label}</span>
+              </button>
+            )
+          }
+          const renderSystemContent = (text: string, taskId: string, receipt?: string) => {
+            const taskTitle = workflow?.tasks.find((task) => task.id === taskId)?.title
+            if (taskTitle && taskTitle !== taskId) {
+              const bracketed = `「${taskTitle}」`
+              if (text.includes(bracketed)) {
+                const segments = text.split(bracketed)
+                return segments.map((segment, index) => (
+                  <Fragment key={index}>
+                    {segment && <ChatText text={segment} receipt={receipt} />}
+                    {index < segments.length - 1 && renderTaskChip(taskId, taskTitle)}
+                  </Fragment>
+                ))
+              }
+              if (text.includes(taskTitle)) {
+                const segments = text.split(taskTitle)
+                return segments.map((segment, index) => (
+                  <Fragment key={index}>
+                    {segment && <ChatText text={segment} receipt={receipt} />}
+                    {index < segments.length - 1 && renderTaskChip(taskId, taskTitle)}
+                  </Fragment>
+                ))
+              }
+            }
+            return <ChatText text={text} receipt={receipt} />
+          }
+          const snippetOf = (text: string, max = 56) => {
+            const single = text.replace(/\s+/g, ' ').trim()
+            return single.length > max ? single.slice(0, max) + '…' : single
+          }
+          const jumpToMessage = (id: string) => {
+            const container = log.current
+            if (!container) return
+            const targetEl = container.querySelector<HTMLElement>(
+              `[data-message-anchor="${CSS.escape(id)}"]`,
+            )
+            if (!targetEl) return
+            targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            targetEl.classList.remove('is-quote-highlighted')
+            void targetEl.offsetWidth
+            targetEl.classList.add('is-quote-highlighted')
+            window.setTimeout(() => targetEl.classList.remove('is-quote-highlighted'), 1600)
+          }
+          return timeline.map((item) => {
+            if (item.kind !== 'run') {
+              const msg = item.message
+              const msgAgent = members.find((entry) => entry.id === msg.agent_id)
+              const currentTask = workflow?.tasks.find((task) => task.id === msg.task_id)
+              const matchedStart =
+                msg.kind !== 'started'
+                  ? ((msg.run_id
+                      ? startedByTaskRun.get(`${msg.task_id}:${msg.run_id}`)
+                      : undefined) ?? startedByTask.get(msg.task_id))
+                  : undefined
+              if (msg.kind === 'started') {
+                if (msg.run_id) startedByTaskRun.set(`${msg.task_id}:${msg.run_id}`, msg)
+                startedByTask.set(msg.task_id, msg)
+              }
+              const isNoteRunning =
+                msg.kind === 'started' &&
+                currentTask?.status === 'running' &&
+                (!msg.run_id || msg.run_id === currentTask.last_run_id)
+              const noteStateTitle =
+                msg.kind === 'completed'
+                  ? '已完成'
+                  : msg.kind === 'stopped'
+                    ? '已停止'
+                    : msg.kind === 'dispatch_failed'
+                      ? '启动失败'
+                      : isNoteRunning
+                        ? '执行中'
+                        : undefined
+              const canRetry =
+                currentTask?.status === 'todo' &&
+                !currentTask.superseded &&
+                (currentTask.error || (currentTask.paused && currentTask.attempt > 0)) &&
+                (msg.kind === 'dispatch_failed' ||
+                  (msg.run_id === currentTask.last_run_id &&
+                    ['stopped', 'completed'].includes(msg.kind)))
+              const resolvedRunId = msg.run_id ?? currentTask?.run_id ?? currentTask?.last_run_id
+              return (
+                <Fragment key={msg.id}>
                   <article
                     className="message agent-message"
-                    key={item.message.id}
-                    data-task-message={item.message.kind}
+                    data-message-anchor={msg.id}
+                    data-task-message={msg.kind}
+                    data-task-running={isNoteRunning ? 'true' : undefined}
+                    data-task-state={taskChipStatus(msg.task_id)}
+                    aria-label={
+                      noteStateTitle
+                        ? `${noteStateTitle}的${msg.kind === 'started' ? '任务状态' : '任务结果'}消息`
+                        : undefined
+                    }
                   >
                     <AgentAvatarConfig
-                      agent={members.find((agent) => agent.id === item.message.agent_id)}
-                      runId={item.message.run_id}
+                      agent={msgAgent}
+                      runId={resolvedRunId}
                       runtime
+                      active={isNoteRunning}
                       sourceLabel="任务会话"
                     />
                     <div className="message-content">
                       <div className="message-author">
-                        <strong>
-                          {members.find((agent) => agent.id === item.message.agent_id)?.name ||
-                            item.message.agent_id}
-                        </strong>
-                        <time dateTime={new Date(item.message.created_at).toISOString()}>
-                          {formatChatTime(item.message.created_at)}
+                        <strong>{msgAgent?.name || msg.agent_id}</strong>
+                        <time dateTime={new Date(msg.created_at).toISOString()}>
+                          {formatChatTime(msg.created_at)}
                         </time>
+                        {isNoteRunning && (
+                          <span className="task-note-running" title="执行中">
+                            <StatusDot status="running" />
+                          </span>
+                        )}
                       </div>
+                      {matchedStart && (
+                        <button
+                          type="button"
+                          className="group-reply-quote"
+                          onClick={() => jumpToMessage(matchedStart.id)}
+                          title="跳转到引用消息"
+                        >
+                          <CornerUpLeft
+                            size={12}
+                            className="group-reply-quote-icon"
+                            aria-hidden="true"
+                          />
+                          <span className="group-reply-quote-author">
+                            {members.find((entry) => entry.id === matchedStart.agent_id)?.name ||
+                              matchedStart.agent_id}
+                          </span>
+                          <span className="group-reply-quote-text">
+                            {snippetOf(matchedStart.content)}
+                          </span>
+                        </button>
+                      )}
                       <Paper elevation={0} className="message-bubble">
                         <span>
-                          <ChatText text={item.content} receipt={taskMentionKey(item.message.id)} />
+                          {renderSystemContent(item.content, msg.task_id, taskMentionKey(msg.id))}
                         </span>
                       </Paper>
-                      {(item.preview || onTask) && (
-                        <div className="message-task-actions">
-                          {item.preview && <HandoffLinks {...item.preview} />}
-                          {onTask && (
-                            <Button onClick={() => onTask(item.message.task_id)}>
-                              {item.message.kind === 'waiting' ? '查看任务交互' : '查看任务'}
-                            </Button>
-                          )}
+                      {item.preview && (
+                        <div className="message-handoff-row">
+                          <TaskArtifactSummary {...item.preview} runId={resolvedRunId} />
                         </div>
                       )}
-                      {item.message.update_error && (
+                      {(onTask || (isNoteRunning && currentTask) || canRetry) && (
+                        <div className="hub-message-footer">
+                          <div className="hub-message-actions">
+                            {onTask && (
+                              <Action
+                                label={msg.kind === 'waiting' ? '查看任务交互' : '打开任务'}
+                                onClick={() => onTask(msg.task_id)}
+                              >
+                                <ListTodo size={14} />
+                              </Action>
+                            )}
+                            {isNoteRunning && currentTask && (
+                              <Action
+                                label="停止任务"
+                                onClick={() =>
+                                  void workflowService
+                                    .taskAction(currentTask.id, 'stop')
+                                    .then(() => reinService.refreshWorkflow())
+                                    .catch((failure) => setError(String(failure)))
+                                }
+                              >
+                                <Square size={12} />
+                              </Action>
+                            )}
+                            {canRetry && (
+                              <Action
+                                label="重试任务"
+                                onClick={() =>
+                                  void workflowService
+                                    .taskAction(msg.task_id, 'retry')
+                                    .then(() => reinService.refreshWorkflow())
+                                    .catch((failure) => setError(String(failure)))
+                                }
+                              >
+                                <RotateCcw size={14} />
+                              </Action>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      {msg.update_error && (
                         <Button
                           onClick={() =>
                             void workflowService
-                              .retryTaskUpdate(item.message.id)
+                              .retryTaskUpdate(msg.id)
                               .then(() => reinService.refreshWorkflow())
                               .catch((failure) => setError(String(failure)))
                           }
@@ -979,15 +1168,15 @@ export function AgentChat({
                       )}
                     </div>
                   </article>
-                  {item.message.kind === 'update_waiting' &&
-                    item.message.run_id &&
+                  {msg.kind === 'update_waiting' &&
+                    msg.run_id &&
                     sessionMessages.findLast(
                       (message) =>
-                        message.kind === 'update_waiting' &&
-                        message.run_id === item.message.run_id,
-                    )?.id === item.message.id && <RunInteraction id={item.message.run_id} />}
+                        message.kind === 'update_waiting' && message.run_id === msg.run_id,
+                    )?.id === msg.id && <RunInteraction id={msg.run_id} />}
                 </Fragment>
               )
+            }
             const currentModel = runModelId(item.record.run)
             const previousModel = lastModelByAgent.get(item.record.run.agentId)
             const modelChanged = !!currentModel && !!previousModel && previousModel !== currentModel
@@ -1719,8 +1908,15 @@ export function RunMessages({
   )
   const pendingInteractions = waiting ? unresolvedInteractions(record.events) : []
   const when = formatChatTime(record.created_at)
-  const lastItem = Array.from(items.values()).at(-1)
-  const answer = done && lastItem?.kind === 'text' && !lastItem.reasoning ? lastItem.text : ''
+  // A single reply can arrive as several consecutive ACP message items.
+  const orderedItems = Array.from(items.values())
+  const answerStart = done
+    ? orderedItems.findLastIndex((item) => item.kind === 'tool' || item.reasoning) + 1
+    : orderedItems.length
+  const answer = orderedItems
+    .slice(answerStart)
+    .map((item) => (item.kind === 'text' ? item.text : ''))
+    .join('\n\n')
   const elapsed = record.run.finishedAt
     ? record.run.finishedAt - Date.parse(record.created_at)
     : done
@@ -1898,7 +2094,7 @@ export function RunMessages({
       </div>
     )
   })
-  const progress = answer ? renderedItems.slice(0, -1) : renderedItems
+  const progress = renderedItems.slice(0, answerStart)
   async function copyAnswer() {
     try {
       await navigator.clipboard.writeText(answer)
@@ -2011,7 +2207,7 @@ export function RunMessages({
           ) : (
             <span className="hub-duration">{durationLabel}</span>
           )}
-          {answer && <div className="hub-final-answer">{renderedItems.at(-1)}</div>}
+          {answer && <div className="hub-final-answer">{renderedItems.slice(answerStart)}</div>}
           <RunChanges records={changeRecords} directory={directory} />
           {!items.size && !errors.length && !waiting && (
             <span className="hub-placeholder">

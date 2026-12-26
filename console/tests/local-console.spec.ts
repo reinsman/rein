@@ -950,9 +950,14 @@ test('intermediate replies stay inside the process and old records do not invent
   context,
   page,
 }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const choices =
+    'Q2. 显示哪些字段？\n\n- 标题\n- 截止日期\n\nQ3. 支持哪些操作？\n\n- 勾选完成\n- 撤销完成'
+  const conclusion = '请确认卡片显示的信息和操作。'
   const finished = Date.parse('2026-11-11T15:13:08Z')
   const webUrl = 'https://example.test/agent-reply'
   const autolink = 'https://example.test/autolink'
+  const reply = `最终结论：配置正确。\n\n[参考文档](${webUrl}) · ${autolink} · [本条注释](#reply-note)`
   const record = {
     run: {
       run_id: 'example-run',
@@ -960,7 +965,7 @@ test('intermediate replies stay inside the process and old records do not invent
       session_id: 'example-session',
       state: 'completed',
       cancel_requested: false,
-      last_sequence: 5,
+      last_sequence: 6,
       finished_at: finished,
     },
     agent_id: 'pi',
@@ -1015,7 +1020,17 @@ test('intermediate replies stay inside the process and old records do not invent
         event: {
           type: 'text',
           item_id: 'final',
-          text: `最终结论：配置正确。\n\n[参考文档](${webUrl}) · ${autolink} · [本条注释](#reply-note)`,
+          text: `${reply}\n\n${choices}`,
+          complete: true,
+          reasoning: false,
+        },
+      },
+      {
+        sequence: 6,
+        event: {
+          type: 'text',
+          item_id: 'followup',
+          text: conclusion,
           complete: true,
           reasoning: false,
         },
@@ -1040,6 +1055,14 @@ test('intermediate replies stay inside the process and old records do not invent
   const response = page.locator('.agent-message').last()
   const answer = response.locator('.hub-final-answer')
   await expect(answer.getByText('最终结论：配置正确。', { exact: true })).toBeVisible()
+  await expect(answer.getByText(conclusion)).toBeVisible()
+  await expect(answer.locator('li')).toHaveText(['标题', '截止日期', '勾选完成', '撤销完成'])
+  await response.hover()
+  await response.getByRole('button', { name: '复制回答', exact: true }).click()
+  await expect(response.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    [reply, choices, conclusion].join('\n\n'),
+  )
   await expect(response.locator('.hub-progress > summary')).toHaveText('用时 1分 8秒')
   await expect(response.locator('.message-author time')).toHaveAttribute(
     'datetime',

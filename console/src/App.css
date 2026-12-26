@@ -4579,6 +4579,9 @@ button.memory-card-title:hover {
   gap: 10px;
   padding: 8px 0 12px;
 }
+.hub-final-answer > .hub-message-text + .hub-message-text {
+  margin-top: 8px;
+}
 .hub-message-text {
   width: 100%;
   min-width: 0;
