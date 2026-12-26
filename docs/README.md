@@ -2,6 +2,7 @@
 
 - [当前架构总览、系统分层与数据及执行脉络](architecture.md)
 - [唯一维护的路线图与验收条件](roadmap.md)
+- [ACP 执行交接与验收清单](execution/README.md)
 - [群聊路由与确认](group-routing.md)
 - [Spec 与 Todo 工作流](spec-workflow.md)
 - [Console 产品设计](console-product.md)与[界面设计](console-design.md)
