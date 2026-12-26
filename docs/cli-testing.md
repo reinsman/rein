@@ -32,4 +32,4 @@ cargo test --locked --test cli -- agent_coordination_defers_spec delegation_bloc
 
 测试覆盖主 Agent 忙时延迟启动 Spec、重复委派幂等、Coding/Review CLI 收据回收、阻塞通知、自动进入验收、协调权限范围、重启后的事件恢复、失败事件重试、Checkpoint/Handoff 与 Spec Revision、Soft Fork、会话恢复及委派取消。
 
-Phase 8 专项包括双版本协商、进程容量/Probe、后台生命周期、Inbox 重启与任务收据竞态、动态配置、账户额度和用量。真实双 Agent 与模型切换验收使用 [scripts/acceptance](../scripts/acceptance/README.md)，需隔离项目和 Rein 数据目录。完整命令见 [开发与验证](development.md)。
+ACP 专项包括双版本协商、进程容量/Probe、后台生命周期、Inbox 重启与任务收据竞态、动态配置、账户额度和用量。真实双 Agent 与模型切换验收使用 [scripts/acceptance](../scripts/acceptance/README.md)，需隔离项目和 Rein 数据目录。完整命令见 [开发与验证](development.md)。

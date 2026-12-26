@@ -2,7 +2,7 @@
 
 ## 当前架构概览
 
-本页描述 ACP Phase 9 可靠性与调度收敛后的实现。Rein 是面向本机项目的多 Agent 协作与工作流系统。`reind` 是唯一的后台服务进程，统一管理会话、执行状态、业务工作流及本机数据。`rein` CLI 与内嵌 Web Console 是它的两个交互入口；外部 Agent 是可独立安装、注册的 ACP 执行进程。
+Rein 是面向本机项目的多 Agent 协作与工作流系统。`reind` 是唯一的后台服务进程，统一管理会话、执行状态、业务工作流及本机数据。`rein` CLI 与内嵌 Web Console 是它的两个交互入口；外部 Agent 是可独立安装、注册的 ACP 执行进程。
 
 ```mermaid
 flowchart TD
@@ -240,18 +240,16 @@ Console 通过全局 SSE 接收侧栏资源摘要。打开 Spec 或需求群聊�
 
 ## 消息与用量
 
-Session Inbox 持久化 Queue、Steer 和 Notify 消息及配置快照。Queue 在前台空闲、无未决投递时按序执行；Steer 仅在已验证 ACP v2 的活跃连接中追加；Notify 等待主动读取。Stop 单独暂停自动投递，保留未发消息。重启后未确认投递标为 uncertain，需明确确认或丢弃后恢复。任务尝试结算由业务收据和投递状态共同决定，未发消息绑定原尝试。
+已进入 Session Inbox 的消息由服务端持久化，包括 Queue、Steer 和 Notify 消息及配置快照。Queue 在前台空闲、无未决投递时按序执行；Steer 仅在已验证 ACP v2 的活跃连接中追加；Notify 等待主动读取。Stop 单独暂停自动投递，保留未发消息。重启后未确认投递标为 uncertain，需明确确认或丢弃后恢复。任务尝试结算由业务收据和投递状态共同决定，未发消息绑定原尝试。
 
-额度只通过 ACP 声明的 quota 能力读取，按账户授权范围隔离。上下文占用与轮次 Token 独立，数据缺失显示未知。Session 累计费用保留币种，实际轮次用量按 Turn 即时记录，汇总时避免重复计算。详见 [ACP Roadmap](acp-roadmap.md)。
+Console 的 Spec 对话仍使用[浏览器等待发送](../console/src/components/chatDraft.ts#L76)。等待期间消息尚未进入服务端队列，关闭页面可能丢失。
 
-## 架构演进与当前验收状态
+额度只通过 ACP 声明的 quota 能力读取，按账户授权范围隔离。上下文占用与轮次 Token 独立，数据缺失显示未知。Session 累计费用保留币种，实际轮次用量按 Turn 即时记录，汇总时避免重复计算。
 
-ACP 重构将原先面向特定 Agent 的执行集成逐步统一为官方 SDK 驱动的运行层。Phase 1–3 建立协议验证、独立构建、通用注册及执行基础；Phase 4–7 将会话、上下文交接、业务命令与 Console 接入统一链路。Phase 8 明确 Review 业务角色与执行权限边界，引入全局容量与独立 Probe 池，完善 v2/v1 生命周期、Session Inbox 及额度和用量记录，并通过真实 Agent 闭环和最终独立 checkout 回归验证。
+## 相关文档
 
-截至 Phase 8.8，本地候选的 172 项自动化测试以及 Codex、Pi、OpenCode 的真实生产场景通过。Gemini CLI 缺少 `GEMINI_API_KEY`，其生产协议和会话执行仍待验收；远端 CI 待触发。详细实施记录、发布条件和当前合并建议见 [ACP Roadmap](acp-roadmap.md#phase-8-review-角色调整与发布验收)。
-
-其他技术入口
-
+- [当前路线图与验收条件](roadmap.md)
+- [群聊路由与确认](group-routing.md)
 - [Agent 注册、配置、权限与额度](agents.md)
 - [Spec、Todo、验收与返修](spec-workflow.md)
 - [Console 与 API、SSE 集成](console-integration.md)

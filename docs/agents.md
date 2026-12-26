@@ -1,6 +1,6 @@
 # Agent 配置
 
-Rein 使用通用 ACP Agent 注册模型，不限定 Codex / Pi 固定类型。`provider` 仅为可选展示标签与启动模板；运行能力（模型、思考强度、运行模式、恢复能力等）通过官方 SDK 优先协商 ACP v2，并按连接结果支持 v1。
+Rein 使用通用 ACP Agent 注册模型，不限定 Codex / Pi 固定类型。`provider` 是可选类型标识，参与新会话默认配置和沙箱绕过参数选择；运行能力（模型、思考强度、运行模式、恢复能力等）通过官方 SDK 优先协商 ACP v2，并按连接结果支持 v1。
 
 ## 推荐接入方式
 
@@ -30,9 +30,9 @@ rein agent add pi \
   --env PI_ACP_PI_COMMAND="$(command -v pi)"
 ```
 
-`PI_ACP_PI_COMMAND` 指定本机 Pi 的可执行路径。Phase 8 验收使用的 `pi-acp 0.0.36` 也可以从 `PATH` 查找 Pi，因此 daemon 的 `PATH` 已包含目标 Pi 时可以省略该参数。详见 [Pi ACP](https://www.npmjs.com/package/pi-acp)。
+`PI_ACP_PI_COMMAND` 指定本机 Pi 的可执行路径。`pi-acp 0.0.36` 也可以从 `PATH` 查找 Pi，因此 daemon 的 `PATH` 已包含目标 Pi 时可以省略该参数。详见 [Pi ACP](https://www.npmjs.com/package/pi-acp)。
 
-以上命令按 npm 解析的版本启动适配器。需要固定版本时，可将包参数改为 `@agentclientprotocol/codex-acp@2.16.1` 或 `pi-acp@0.0.36`（Phase 8 真实验收使用的版本）。ACP 协议版本由 Rein 自动协商。
+以上命令按 npm 解析的版本启动适配器。需要固定版本时，可将包参数改为 `@agentclientprotocol/codex-acp@2.16.1` 或 `pi-acp@0.0.36`。ACP 协议版本由 Rein 自动协商。
 
 如果 Node.js 通过 nvm 管理，daemon 启动时继承的 `PATH` 可能与当前终端不同，也可以在注册命令中追加 `--env PATH="$(dirname "$(command -v node)"):$PATH"`，确保适配器使用当前选定的 Node.js 版本。Pi 的 Node.js 版本需要满足所安装 Pi 及适配器的要求。
 
@@ -186,7 +186,7 @@ Agent 配置保存在 `<REIND_HOME>/agents/<名称>.json`：
 - 私聊打开后自动读取会话选项或有效能力缓存，缺失或过期自动探测。配置统一使用 `configOptions` 和 `session/set_config_option`，模型变化后重新验证思考强度。显式选择不可用时提示错误。
 - 对话输入框附近（私聊、分叉、TaskRun、群聊所选对话对象）提供基于 ACP 协商结果的模型、思考强度、模式及更多配置选择器。
 - 需求群聊没有常驻对话对象选择器。`@Agent` 点名成员，`@任务` 和 `@Spec` 附带上下文。未点名时默认交给主 Agent，未配置主 Agent 时可选择成员，或由唯一可用成员回答。通过 + 菜单直接创建并指派任务。引用消息保存原消息 ID，明确点名优先。引用普通答复且未点名时，默认由原作者回答。
-- 可选的火山 System One 支持语义路由、续聊、任务操作建议及多轮讨论。默认影子评估，仅记录建议。关闭影子评估后，明确写操作需用户确认，由 Rein 直接执行。讨论中的 Agent 使用普通 Group 权限。
+- 可选的火山 System One 支持语义路由、续聊、任务操作建议及多轮讨论。决策默认关闭。启用后如需手动确认任务操作，请开启 `require_confirmation`，详见[群聊路由与确认](group-routing.md)。讨论中的 Agent 使用普通 Group 权限。
 - 在任务详情的工作会话中继续对话。运行中的任务通过 Session Inbox Queue 收到提问；任务结束后继续追问使用同一执行会话。重试开启新的执行会话。
 - 群聊按需求、Agent 和角色复用 Session。协调与普通讨论各自保存系统指令。任务首次执行保存本次任务说明和工作目录。ACP 支持系统提示词时使用原生字段，否则在初始化时附加独立文本块。
 - 修改默认作用于当前 Session；若当前有任务执行，修改将在下一轮生效，已排队消息保留提交时的配置快照。
@@ -201,7 +201,9 @@ rein todo configure <task-id> --agent <name> --model <id> --thought-level <id> -
 
 ## 权限与审批
 
-审批策略控制 Rein 如何响应 ACP 的 `session/request_permission`：
+当本轮、会话、Agent 和类型默认值均未指定权限时，执行层回退到 `full_access`。注册前请确认本机命令及其启动参数可信。类型默认值可为新会话附加绕过沙箱的参数。
+
+以下策略控制 Rein 如何响应 ACP 的 `session/request_permission`。进程直接访问本机文件的能力取决于实际启动方式和执行环境。
 
 | 策略 | 行为 |
 | --- | --- |

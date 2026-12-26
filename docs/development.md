@@ -47,7 +47,7 @@ cargo +1.89.0 test --locked --manifest-path experiments/acp/Cargo.toml
 (cd console && npx playwright install chromium && npm run test:e2e)
 ```
 
-`experiments/acp/` 保留 Phase 1 独立协议验证脚本（`fake-acp-agent` 已作为根 crate 二进制 `[[bin]]` 纳入常规构建与测试）。
+`experiments/acp/` 提供独立协议验证脚本（`fake-acp-agent` 已作为根 crate 二进制 `[[bin]]` 纳入常规构建与测试）。
 
 CI（`.github/workflows/ci.yml`）已默认在 `acp` 分支运行独立 Rust 构建、测试、Console 检查及 Playwright E2E，无需外部 checkout 或 `ENABLE_FULL_CI`。
 

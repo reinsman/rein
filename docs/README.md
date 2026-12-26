@@ -1,7 +1,8 @@
 # Rein 文档
 
 - [当前架构总览、系统分层与数据及执行脉络](architecture.md)
-- [ACP 架构重构计划与执行进度](acp-roadmap.md)
+- [唯一维护的路线图与验收条件](roadmap.md)
+- [群聊路由与确认](group-routing.md)
 - [Spec 与 Todo 工作流](spec-workflow.md)
 - [Console 产品设计](console-product.md)与[界面设计](console-design.md)
 - [命令行](cli.md)与[Agent 配置](agents.md)
