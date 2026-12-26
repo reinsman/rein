@@ -364,7 +364,7 @@ export function AgentSettings({
                         '',
                         typeDefault?.permissions
                           ? `继承类型默认（${permissionLabels[typeDefault.permissions]}）`
-                          : '继承类型默认（请求审批）',
+                          : '继承类型默认（允许全部）',
                       ],
                       ...Object.entries(permissionLabels),
                     ],

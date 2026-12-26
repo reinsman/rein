@@ -15,8 +15,8 @@ use std::{
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Permissions {
-    FullAccess,
     #[default]
+    FullAccess,
     #[serde(rename = "workspace_write", alias = "ask_for_approval")]
     AskForApproval,
     ApproveForMe,
@@ -424,5 +424,15 @@ impl AgentConfig {
             cancel_grace: std::time::Duration::from_secs(self.timeouts.cancel_grace_seconds),
             turn_timeout: std::time::Duration::from_secs(self.timeouts.turn_seconds),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Permissions;
+
+    #[test]
+    fn default_permissions_is_full_access() {
+        assert_eq!(Permissions::default(), Permissions::FullAccess);
     }
 }

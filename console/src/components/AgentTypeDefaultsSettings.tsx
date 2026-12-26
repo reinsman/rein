@@ -325,8 +325,8 @@ export function AgentTypeDefaultsSettings({
         </Alert>
       )}
       <p className="agent-type-defaults-note">
-        此处按 Agent 类型配置新会话基线，不依赖具体 Agent 对象是否已创建。若单个 Agent
-        对象在侧栏设置中单独指定了模型或权限，则以该 Agent 对象配置为准；已开始的会话不受后续修改影响。
+        这些设置仅用于 Rein 启动的新会话，不会修改原生 CLI 的配置文件。侧栏中为单个 Agent
+        指定的设置优先于此处的默认值。已开始的会话（包括续聊）保留原有设置。
       </p>
 
       <div className="agent-type-list" role="list" aria-label="Agent 类型新会话默认配置">
@@ -486,7 +486,7 @@ export function AgentTypeDefaultsSettings({
                         })
                       }
                     >
-                      <MenuItem value="">不覆盖（跟随系统默认：请求审批）</MenuItem>
+                      <MenuItem value="">不覆盖（跟随系统默认：允许全部）</MenuItem>
                       {(Object.entries(permissionLabels) as [AgentPermissions, string][]).map(
                         ([id, label]) => (
                           <MenuItem key={id} value={id}>

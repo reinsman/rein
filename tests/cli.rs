@@ -934,6 +934,75 @@ fn acp_agent_defaults_are_independent_of_provider_and_verified_on_execution() {
 }
 
 #[test]
+fn agent_type_defaults_apply_only_to_new_rein_sessions() {
+    let h = Harness::new();
+    let home = h.0.path();
+    let native_config = home.join(".codex/config.toml");
+    std::fs::create_dir_all(native_config.parent().unwrap()).unwrap();
+    let original = "model = \"native\"\n";
+    std::fs::write(&native_config, original).unwrap();
+    let launcher = home.join("codex");
+    std::fs::write(
+        &launcher,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$REIND_HOME/launches\"\nexec \"{}\"\n",
+            env!("CARGO_BIN_EXE_fake-acp-agent")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    h.ok(&["daemon", "start"]);
+    h.ok(&[
+        "agent",
+        "add",
+        "coder",
+        "--provider",
+        "codex",
+        "--command",
+        launcher.to_str().unwrap(),
+    ]);
+    h.ok(&["agent", "up", "coder"]);
+    let save = |defaults: Value| {
+        h.api(
+            "PUT",
+            "/api/agent-type-defaults",
+            json!({"defaults":{"codex":defaults}}),
+        );
+    };
+    let run = |session: Option<&str>| {
+        let run = h.start("coder", "hello", session);
+        let result = h.wait(&run, &["completed", "failed"]);
+        assert_eq!(result["run"]["state"], "completed", "{result}");
+        result["run"].clone()
+    };
+    save(json!({
+        "model":"small", "reasoning_effort":"low", "permissions":"workspace_write",
+        "bypass_sandbox":true, "bypass_sandbox_args":["--session-only"]
+    }));
+    let first = run(None);
+    let session = first["session_id"].as_str().unwrap();
+    save(json!({"model":"large", "reasoning_effort":"high", "permissions":"read_only"}));
+    h.ok(&["daemon", "stop"]);
+    h.ok(&["daemon", "start"]);
+    let resumed = run(Some(session));
+    let fresh = run(None);
+    for old in [&first, &resumed] {
+        assert_eq!(old["effective_config"][0]["currentValue"], "small");
+        assert_eq!(old["effective_config"][1]["currentValue"], "low");
+        assert_eq!(old["requested_config"]["permissions"], "workspace_write");
+    }
+    assert_eq!(fresh["effective_config"][0]["currentValue"], "large");
+    assert_eq!(fresh["effective_config"][1]["currentValue"], "high");
+    assert_eq!(fresh["requested_config"]["permissions"], "read_only");
+    let launches = std::fs::read_to_string(home.join("launches")).unwrap();
+    assert_eq!(
+        launches.lines().collect::<Vec<_>>(),
+        ["--session-only", "--session-only", ""]
+    );
+    assert_eq!(std::fs::read_to_string(native_config).unwrap(), original);
+}
+
+#[test]
 fn acp_agents_expose_only_bundled_rein_skills() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
@@ -1259,6 +1328,11 @@ fn markdown_tasks_submit_idempotently_and_sync_without_agent_runs() {
     for (provider, name) in [("pi", "planner"), ("codex", "coder"), ("pi", "reviewer")] {
         h.workflow_agent(provider, name);
     }
+    let coder_path = h.0.path().join("agents/coder.json");
+    let mut coder_cfg: Value =
+        serde_json::from_slice(&std::fs::read(&coder_path).unwrap()).unwrap();
+    coder_cfg["permissions"] = json!("workspace_write");
+    std::fs::write(&coder_path, coder_cfg.to_string()).unwrap();
     h.api("POST", "/api/agents/roles", json!({"main_agent":"planner","coding_agents":["coder"],"review_agents":["reviewer"],"automatic":false}));
     let (id, directory) = planned_spec(&h);
     assert!(!directory.join("plan.json").exists());
@@ -1626,6 +1700,11 @@ fn applying_a_spec_revision_preserves_runs_and_reconciles_pending_tasks() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
     h.workflow_agent("codex", "coder");
+    let coder_path = h.0.path().join("agents/coder.json");
+    let mut coder_cfg: Value =
+        serde_json::from_slice(&std::fs::read(&coder_path).unwrap()).unwrap();
+    coder_cfg["permissions"] = json!("workspace_write");
+    std::fs::write(&coder_path, coder_cfg.to_string()).unwrap();
     h.api(
         "POST",
         "/api/agents/roles",
@@ -2469,6 +2548,10 @@ fn acp_approvals_allow_concurrent_http_requests() {
     h.ok(&["daemon", "start"]);
     for provider in ["pi", "codex"] {
         h.add_acp(provider, provider);
+        let path = h.0.path().join(format!("agents/{provider}.json"));
+        let mut cfg: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        cfg["permissions"] = json!("workspace_write");
+        std::fs::write(&path, cfg.to_string()).unwrap();
         let run = h.start(provider, "approval", None);
         let record = h.wait(&run, &["waiting_input", "waiting_approval"]);
         assert!(!h.run(&["agent", "rm", provider]).status.success());
@@ -5034,10 +5117,34 @@ fn acp_reuses_scoped_process_without_reusing_execution_token() {
 }
 
 #[test]
+fn default_permissions_is_full_access_without_agent_or_type_overrides() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("codex", "coder");
+    let caps = h.api("GET", "/api/agents/coder/capabilities", Value::Null);
+    assert_eq!(caps["permissions"], "full_access");
+    let run = h.start("coder", "permission", None);
+    let finished = h.wait(&run, &["completed", "failed"]);
+    assert_eq!(finished["run"]["state"], "completed", "{finished}");
+    assert!(
+        !finished["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["event"]["type"] == "interaction"),
+        "FullAccess default should auto-approve without waiting for user interaction: {finished}"
+    );
+}
+
+#[test]
 fn acp_cancellation_resolves_pending_approval_and_enforces_read_only_mode() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
     h.add_acp("fixture", "coder");
+    let path = h.0.path().join("agents/coder.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["permissions"] = json!("workspace_write");
+    std::fs::write(&path, config.to_string()).unwrap();
     let run = h.start("coder", "permission", None);
     let pending = h.wait(&run, &["waiting_approval"]);
     let interaction = pending["events"]
@@ -5367,6 +5474,11 @@ fn acp_review_role_decoupled_covers_no_mode_writable_explicit_readonly_and_appro
 
     // 4. Agent with AskForApproval (workspace_write) for approval rejection
     h.workflow_agent("codex", "approval-reviewer");
+    let approval_path = h.0.path().join("agents/approval-reviewer.json");
+    let mut approval_cfg: Value =
+        serde_json::from_slice(&std::fs::read(&approval_path).unwrap()).unwrap();
+    approval_cfg["permissions"] = json!("workspace_write");
+    std::fs::write(&approval_path, approval_cfg.to_string()).unwrap();
 
     h.api(
         "POST",

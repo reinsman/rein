@@ -696,7 +696,7 @@ impl LocalRuntime {
             &config,
         );
         result["baseline"] = json!(baseline);
-        result["permissions"] = json!(config.permissions.unwrap_or_default());
+        result["permissions"] = json!(baseline.permissions.unwrap_or_default());
         result["read_only_mode"] = json!(config.read_only_mode);
         Ok(result)
     }
@@ -1507,41 +1507,7 @@ impl LocalRuntime {
         >,
     ) -> Result<Value> {
         let _guard = self.operations.lock().await;
-        let previous = crate::agents::type_defaults::load(&self.directory)?;
-        let saved = crate::agents::type_defaults::save(&self.directory, entries)?;
-        let changed_providers: std::collections::HashSet<String> = previous
-            .keys()
-            .chain(saved.keys())
-            .filter(|provider| {
-                let before = previous.get(*provider);
-                let after = saved.get(*provider);
-                before.map(|d| (d.bypass_sandbox, d.bypass_sandbox_args.as_slice()))
-                    != after.map(|d| (d.bypass_sandbox, d.bypass_sandbox_args.as_slice()))
-            })
-            .cloned()
-            .collect();
-        if !changed_providers.is_empty() {
-            let active_agents: std::collections::HashSet<String> = self
-                .active
-                .lock()
-                .await
-                .values()
-                .map(|a| a.agent.clone())
-                .collect();
-            if let Ok(agents) = self.agents.list() {
-                for agent in agents {
-                    if active_agents.contains(&agent.name) {
-                        continue;
-                    }
-                    if let Ok(key) =
-                        crate::agents::type_defaults::normalize_provider_key(&agent.provider)
-                        && changed_providers.contains(&key)
-                    {
-                        let _ = self.acp_pool.close_agent(&agent.name).await;
-                    }
-                }
-            }
-        }
+        crate::agents::type_defaults::save(&self.directory, entries)?;
         self.touch();
         self.agent_type_defaults().await
     }
@@ -2055,17 +2021,28 @@ impl LocalRuntime {
             permissions: config.permissions,
             options: config.config_options.clone(),
         };
-        let stored = sqlx::query_scalar::<_, String>(
-            "SELECT desired FROM acp_session_config WHERE session_id=?",
+        let stored = sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT desired,sandbox_bypass FROM acp_session_config WHERE session_id=?",
         )
         .bind(&session_id)
         .fetch_optional(&self.store.pool)
         .await?;
-        let mut desired = if let Some(raw) = stored.as_deref() {
+        let (stored_desired, stored_bypass) = stored.unzip();
+        // Older sessions have SQL NULL until their first run after upgrade.
+        // JSON null records disabled bypass, while an array records the launch flags.
+        let stored_bypass = stored_bypass.flatten();
+        let type_default = if stored_bypass.is_none() {
+            crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider)
+        } else {
+            None
+        };
+        let sandbox_bypass = match stored_bypass {
+            Some(raw) => serde_json::from_str::<Option<Vec<String>>>(&raw)?,
+            None => crate::agents::type_defaults::sandbox_bypass_args(type_default.as_ref(), &config),
+        };
+        let mut desired = if let Some(raw) = stored_desired.as_deref() {
             serde_json::from_str::<ConfigOverrides>(raw)?
         } else if existing.is_none() {
-            let type_default =
-                crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider);
             crate::agents::type_defaults::new_session_type_seed(type_default.as_ref(), &config)
         } else {
             ConfigOverrides::default()
@@ -2298,11 +2275,13 @@ impl LocalRuntime {
                     })
             }))
         };
-        let type_default =
-            crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider);
-        let bypass_sandbox = type_default.as_ref().is_some_and(|d| d.bypass_sandbox);
-        let launch_args =
-            crate::agents::type_defaults::effective_launch_args(type_default.as_ref(), &config);
+        let bypass_args = sandbox_bypass
+            .as_deref()
+            .filter(|_| effective_permissions != Permissions::ReadOnly);
+        let launch_args = crate::agents::type_defaults::effective_launch_args(
+            &config,
+            bypass_args.unwrap_or_default(),
+        );
         let required_mode = if effective_permissions == Permissions::ReadOnly {
             if let Some(explicit) = config.read_only_mode.clone() {
                 Some(explicit)
@@ -2315,9 +2294,7 @@ impl LocalRuntime {
             None
         };
         if selected.mode.is_none() && required_mode.is_none() {
-            let candidates: &[&str] = if bypass_sandbox
-                && effective_permissions != Permissions::ReadOnly
-            {
+            let candidates: &[&str] = if bypass_args.is_some() {
                 &[
                     "agent-full-access",
                     "full-access",
@@ -2408,8 +2385,17 @@ impl LocalRuntime {
                 .await?;
         }
         sqlx::query("INSERT INTO local_runs(id,request_id,agent_id,session_id,prompt,snapshot) VALUES(?,?,?,?,?,?)").bind(&run.run_id).bind(request_id).bind(&agent_id).bind(&session_id).bind(&prompt).bind(serde_json::to_string(&run)?).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO acp_session_config (session_id,desired) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET desired=excluded.desired, revision=acp_session_config.revision+CASE WHEN desired<>excluded.desired THEN 1 ELSE 0 END")
-            .bind(&run.session_id).bind(serde_json::to_string(&desired)?).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO acp_session_config (session_id,desired,sandbox_bypass) VALUES(?,?,?)
+             ON CONFLICT(session_id) DO UPDATE SET desired=excluded.desired,
+             sandbox_bypass=excluded.sandbox_bypass,
+             revision=acp_session_config.revision+CASE WHEN desired<>excluded.desired THEN 1 ELSE 0 END",
+        )
+        .bind(&run.session_id)
+        .bind(serde_json::to_string(&desired)?)
+        .bind(serde_json::to_string(&sandbox_bypass)?)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("INSERT INTO acp_attempts (id,run_id,session_id,requested_config,state) VALUES(?,?,?,?,?)")
             .bind(&run.attempt_id).bind(&run.run_id).bind(&run.session_id).bind(serde_json::to_string(&run.requested_config)?).bind(&run.state).execute(&mut *tx).await?;
         if let Some(spec_id) = context

@@ -220,19 +220,16 @@ pub fn new_session_type_seed(
     }
 }
 
-/// Computes the effective CLI launch arguments for an Agent, injecting
-/// bypass-sandbox flags when enabled on its Agent type default.
-pub fn effective_launch_args(
+/// None disables bypass. Some(empty) enables ACP mode selection without CLI flags.
+pub fn sandbox_bypass_args(
     type_default: Option<&AgentTypeDefault>,
     agent: &AgentConfig,
-) -> Vec<String> {
-    let mut args = agent.args.clone();
-    let Some(defaults) = type_default.filter(|d| d.bypass_sandbox) else {
-        return args;
-    };
-    let extra: Vec<String> = if !defaults.bypass_sandbox_args.is_empty() {
-        defaults.bypass_sandbox_args.clone()
-    } else {
+) -> Option<Vec<String>> {
+    let defaults = type_default.filter(|d| d.bypass_sandbox)?;
+    if !defaults.bypass_sandbox_args.is_empty() {
+        return Some(defaults.bypass_sandbox_args.clone());
+    }
+    Some(
         match normalize_provider_key(&agent.provider).ok().as_deref() {
             Some("antigravity") => vec![
                 "--sandbox=false".into(),
@@ -251,11 +248,15 @@ pub fn effective_launch_args(
                 }
             }
             _ => Vec::new(),
-        }
-    };
-    for flag in extra {
-        if !args.iter().any(|existing| existing == &flag) {
-            args.push(flag);
+        },
+    )
+}
+
+pub fn effective_launch_args(agent: &AgentConfig, bypass_args: &[String]) -> Vec<String> {
+    let mut args = agent.args.clone();
+    for flag in bypass_args {
+        if !args.contains(flag) {
+            args.push(flag.clone());
         }
     }
     args
@@ -404,23 +405,16 @@ mod tests {
             bypass_sandbox: true,
             ..Default::default()
         };
+        let flags = sandbox_bypass_args(Some(&enabled), &agy).unwrap();
         assert_eq!(
-            effective_launch_args(Some(&enabled), &agy),
-            vec![
-                "acp",
-                "--sandbox=false",
-                "--dangerously-skip-permissions",
-            ]
+            effective_launch_args(&agy, &flags),
+            vec!["acp", "--sandbox=false", "--dangerously-skip-permissions"]
         );
         // Does not duplicate flags already configured on the agent.
         agy.args.push("--sandbox=false".into());
         assert_eq!(
-            effective_launch_args(Some(&enabled), &agy),
-            vec![
-                "acp",
-                "--sandbox=false",
-                "--dangerously-skip-permissions",
-            ]
+            effective_launch_args(&agy, &flags),
+            vec!["acp", "--sandbox=false", "--dangerously-skip-permissions"]
         );
 
         // Disabled leaves args untouched.
@@ -429,8 +423,9 @@ mod tests {
             bypass_sandbox_args: vec!["--custom".into()],
             ..Default::default()
         };
+        assert_eq!(sandbox_bypass_args(Some(&disabled), &agy), None);
         assert_eq!(
-            effective_launch_args(Some(&disabled), &agy),
+            effective_launch_args(&agy, &[]),
             vec!["acp", "--sandbox=false"]
         );
 
@@ -443,7 +438,7 @@ mod tests {
         let mut other = sample_agent("custom-acp");
         other.args = vec!["serve".into()];
         assert_eq!(
-            effective_launch_args(Some(&custom), &other),
+            effective_launch_args(&other, &sandbox_bypass_args(Some(&custom), &other).unwrap()),
             vec!["serve", "--no-sandbox", "--yolo"]
         );
     }

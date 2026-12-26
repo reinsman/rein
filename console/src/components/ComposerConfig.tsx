@@ -671,7 +671,7 @@ export function ComposerConfig({
     if (loading && options.length === 0) return null
     const permItems = availablePermissions()
     if (permItems.length === 0) return null
-    const defaultPermission: AgentPermissions = agentPermissions ?? 'workspace_write'
+    const defaultPermission: AgentPermissions = agentPermissions ?? 'full_access'
     const requestedPermission: AgentPermissions = desired.permissions ?? defaultPermission
     const activeItem =
       permItems.find((item) => item.id === requestedPermission) ?? permItems[0]

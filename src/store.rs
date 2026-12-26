@@ -68,6 +68,7 @@ impl LocalStore {
             ("acp_turns", "finished_at", "TEXT"),
             ("acp_attempts", "protocol_version", "INTEGER"),
             ("acp_attempts", "stop_reason", "TEXT"),
+            ("acp_session_config", "sandbox_bypass", "TEXT"),
         ] {
             let exists: bool = sqlx::query_scalar(&format!(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name='{column}')"

@@ -42,7 +42,7 @@ const categories = [
   {
     name: 'Agent 配置',
     icon: 'flow',
-    description: '配置每种 Agent 类型新建会话时的默认模型、权限模式与绕过沙箱策略。',
+    description: '为 Rein 创建的新会话设置默认模型、思考强度、权限模式和沙箱策略。',
   },
   { name: 'Agent 角色', icon: 'computer', description: '分配 Agent 角色并设置 Todo 自动领取。' },
   memoryCategory,
