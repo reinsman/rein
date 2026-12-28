@@ -211,7 +211,8 @@ impl Workflow {
                 "coordinator":row.get::<Option<bool>,_>("coordinator").unwrap_or(false),
             }));
         }
-        let pending: Vec<(String, String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        type PendingDispatch = (String, String, Option<String>, Option<String>, Option<String>);
+        let pending: Vec<PendingDispatch> = sqlx::query_as(
             "SELECT d.request_id,d.agent_id,r.id,d.target_task_id,d.target_session_id FROM group_dispatches d
              JOIN group_messages m ON m.id=d.message_id
              LEFT JOIN local_runs r ON r.id=COALESCE((SELECT id FROM local_runs WHERE request_id=d.request_id),(SELECT delivery.run_id FROM acp_inbox_messages inbox JOIN acp_message_deliveries delivery ON delivery.message_id=inbox.id WHERE inbox.session_id=d.target_session_id AND inbox.idempotency_key=d.request_id AND delivery.state IN ('sending','acked') ORDER BY delivery.rowid DESC LIMIT 1))
@@ -539,7 +540,6 @@ impl Workflow {
                     &request,
                     &discussion_members,
                     &content,
-                    &body.parts,
                     discussion_members.len() as i64
                 )
                 .await?,
@@ -706,7 +706,7 @@ impl Workflow {
                 if let Some(task_id) = row.get::<Option<String>,_>("target_task_id") {
                     let session: String = row.get::<Option<String>,_>("target_session_id").context("missing task session")?;
                     let cfg = row.get::<Option<String>,_>("config").map(|value| serde_json::from_str(&value)).transpose()?.unwrap_or_default();
-                    return self.dispatch_group_task(&id,&task_id,&session,&request,&message_id,&prompt,cfg,row.get("task_followup")).await;
+                    return self.dispatch_group_task(&id,(&task_id,&session),(&request,&message_id),&prompt,cfg,row.get("task_followup")).await;
                 }
                 let (project, requirement) = self.requirement(&id)?;
                 let directory = Some(self.local.ensure_project_workspace(&project)?);
@@ -726,7 +726,7 @@ impl Workflow {
                 }).await?;
                 let stopped:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM group_discussions g JOIN group_discussion_turns t ON t.discussion_id=g.id WHERE t.dispatch_id=? AND (g.state='stopped' OR (g.state='summarizing' AND g.current_dispatch<>t.dispatch_id)))").bind(&request).fetch_one(&self.local.store.pool).await?;
                 if stopped { let run:Option<String>=sqlx::query_scalar("SELECT id FROM local_runs WHERE request_id=?").bind(&request).fetch_optional(&self.local.store.pool).await?;
-                    if let Some(run)=run { if let Ok(record)=self.local.get(&run,0).await { let _=self.cancel_run(&record.run,Uuid::new_v4().to_string()).await; } } }
+                    if let Some(run)=run && let Ok(record)=self.local.get(&run,0).await { let _=self.cancel_run(&record.run,Uuid::new_v4().to_string()).await; } }
                 Ok(())
             }.await;
             if let Err(error) = result {
@@ -764,14 +764,14 @@ impl Workflow {
     async fn dispatch_group_task(
         &self,
         requirement: &str,
-        task_id: &str,
-        session: &str,
-        request: &str,
-        message_id: &str,
+        target: (&str, &str),
+        ids: (&str, &str),
         prompt: &str,
         config: crate::acp::config::ConfigOverrides,
         followup: bool,
     ) -> Result<()> {
+        let (task_id, session) = target;
+        let (request, message_id) = ids;
         use crate::acp::inbox::{DeliveryMode, EnqueueInput, SenderKind};
         let state = self.snapshot().await;
         let task = state
@@ -818,6 +818,9 @@ impl Workflow {
                     task_id: Some(task_id.to_owned()),
                     attempt_id: Some(format!("{}:a{}", task.id, task.attempt)),
                     reply_to_message_id: None,
+                    planning: None,
+                    spec_binding: None,
+                    agent_fingerprint: None,
                 },
             )
             .await?;
@@ -854,9 +857,8 @@ impl Workflow {
             run_id,
             prompt.to_owned(),
             request.to_owned(),
-            Some(session),
+            Some((session, message_id)),
             config,
-            Some(message_id.to_owned()),
         )
         .await?;
         Ok(())

@@ -27,6 +27,76 @@ pub fn capabilities(raw: &Value, options: &Value) -> Value {
     })
 }
 
+pub(crate) fn probe_failure(error: &str) -> Value {
+    let lower = error.to_ascii_lowercase();
+    let (stage, failed, protocol) = if lower.starts_with("session_new:") {
+        (
+            "initialize",
+            "session_new",
+            if lower.starts_with("session_new:v2") {
+                Some(2)
+            } else {
+                Some(1)
+            },
+        )
+    } else if lower.starts_with("initialize") {
+        ("command", "initialize", None)
+    } else {
+        ("registered", "command", None)
+    };
+    let (reason, next_step) = if lower.contains("authentication required")
+        || lower.contains("unauthorized")
+        || lower.contains("not authenticated")
+    {
+        (
+            "authentication",
+            "请按 Agent 的登录方式完成外部认证，再重新检测。",
+        )
+    } else if lower.contains("unsupported protocol")
+        || lower.contains("unsupported_protocol_version")
+        || lower.contains("protocol version mismatch")
+    {
+        (
+            "protocol",
+            "检查 Agent 支持的 ACP 版本和适配器版本，再重新检测。",
+        )
+    } else if lower.contains("timed out") || lower.contains("timeout") {
+        ("timeout", "检测超时，检查启动命令和网络后重试。")
+    } else if lower.contains("directory unavailable") || lower.contains("working directory") {
+        ("directory", "请重新选择可用的工作目录。")
+    } else if failed == "command"
+        && (lower.contains("permission denied") || lower.contains("os error 13"))
+    {
+        ("not_executable", "请检查命令的执行权限。")
+    } else if failed == "command"
+        && (lower.contains("no such file") || lower.contains("os error 2"))
+    {
+        ("command_missing", "请检查命令路径或 PATH。")
+    } else if lower.contains("invalid params")
+        || lower.contains("invalid argument")
+        || lower.contains("unknown argument")
+    {
+        ("arguments", "请检查启动参数的顺序与选项，再重新检测。")
+    } else {
+        ("unknown", "检查命令、参数、目录和登录状态后重新检测。")
+    };
+    let mut diagnostic = json!({"stage":stage,"failure_stage":failed,"reason":reason,"next_step":next_step,"protocol":protocol});
+    if reason == "arguments"
+        && let Some(index) = lower
+            .split_once("\"argument_index\"")
+            .and_then(|(_, tail)| {
+                tail.trim_start_matches(|c: char| c == ':' || c.is_ascii_whitespace())
+                    .split(|c: char| !c.is_ascii_digit())
+                    .next()?
+                    .parse::<usize>()
+                    .ok()
+            })
+    {
+        diagnostic["argument_index"] = json!(index);
+    }
+    diagnostic
+}
+
 pub fn error_code(message: &str) -> Option<&'static str> {
     if message.contains("Codex rejected thread/resume:")
         && message.contains("no rollout found for thread id")
@@ -50,7 +120,7 @@ pub fn error_message(message: &str) -> &str {
 pub fn normalize_tool(event: &mut Value, previous: &Value) {
     for field in ["name", "input", "output"] {
         let missing = event[field].is_null() || (field == "name" && event[field] == "");
-        let prev_present = !previous[field].is_null() && !(field == "name" && previous[field] == "");
+        let prev_present = !(previous[field].is_null() || field == "name" && previous[field] == "");
         if missing && prev_present {
             event[field] = previous[field].clone();
         }

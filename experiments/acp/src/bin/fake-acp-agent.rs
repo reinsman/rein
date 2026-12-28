@@ -159,6 +159,19 @@ async fn main() -> Result<()> {
         .on_receive_request(
             async move |request: InitializeRequest, responder, _| {
                 trace("initialize", serde_json::Value::Null);
+                if std::env::var_os("REIN_FAKE_BAD_ARGUMENT").is_some() {
+                    return responder.respond_with_error(
+                        agent_client_protocol::Error::invalid_params()
+                            .data(serde_json::json!({"argument_index":0})),
+                    );
+                }
+                if let Some(path) = std::env::var_os("REIN_FAKE_PROBE_BARRIER") {
+                    let gate = std::path::PathBuf::from(path);
+                    std::fs::write(gate.with_extension("ready"), "").unwrap();
+                    while gate.exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }
                 if std::env::var_os("REIN_FAKE_PROBE_HANG").is_some() {
                     std::future::pending::<()>().await;
                 }
@@ -244,6 +257,9 @@ async fn main() -> Result<()> {
         .on_receive_request(
             async move |request: NewSessionRequest, responder, _| {
                 trace("session/new",serde_json::json!({"cwd":request.cwd,"additional_directories":request.additional_directories}));
+                if std::env::var_os("REIN_FAKE_AUTH_FAIL_SESSION").is_some() {
+                    return responder.respond_with_error(agent_client_protocol::Error::new(-32000, "authentication required"));
+                }
                 let options = initial.lock().unwrap().options();
                 let mut resp = NewSessionResponse::new(SessionId::new(new_id.clone()))
                     .config_options(options);
@@ -312,7 +328,9 @@ async fn main() -> Result<()> {
                     ("mode", "workspace-write" | "read-only")
                         if std::env::var_os("REIN_FAKE_NO_MODE").is_none() =>
                     {
-                        settings.mode = value.into()
+                        if std::env::var_os("REIN_FAKE_IGNORE_MODE").is_none() {
+                            settings.mode = value.into()
+                        }
                     }
                     ("thought", "low") => settings.thought = value.into(),
                     ("thought", "high") if settings.model == "large" => {
@@ -368,6 +386,23 @@ async fn main() -> Result<()> {
                     if !ready {cancelled.store(false,Ordering::SeqCst);return responder.respond(PromptResponse::new(StopReason::Cancelled));}
                     let task_approval=task_directory.as_ref().is_some_and(|directory|directory.join("require-approval").exists());
                     if prompt == "fixture-crash" {std::process::exit(23);}
+                    if prompt == "fixture-direct-write" {
+                        std::fs::write("sentinel", "written").map_err(agent_client_protocol::Error::into_internal_error)?;
+                    }
+                    if prompt == "fixture-mode-drift" {
+                        let options = {
+                            let mut settings = changed.lock().unwrap();
+                            settings.mode = "workspace-write".into();
+                            settings.options()
+                        };
+                        connection.send_notification(SessionNotification::new(
+                            request.session_id.clone(), SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(options))
+                        ))?;
+                        while !cancelled.load(Ordering::SeqCst) {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        return responder.respond(PromptResponse::new(StopReason::Cancelled));
+                    }
                     if prompt == "config-update" {
                         let options = {
                             let mut settings = changed.lock().unwrap();
@@ -756,13 +791,17 @@ async fn main() -> Result<()> {
                         ))?;
                         return responder.respond(PromptResponse::new(StopReason::EndTurn));
                     }
-                    if prompt == "permission" || prompt == "approval" || prompt == "long-approval" || task_approval || prompt == "fixture-approval" {
+                    if prompt == "permission" || prompt == "approval" || prompt == "long-approval" || task_approval || prompt == "fixture-approval" || prompt == "fixture-question" {
                         connection.send_notification(SessionNotification::new(
                             request.session_id.clone(),
                             SessionUpdate::ToolCall(ToolCall::new("fake-tool", "Fixture tool").raw_input(serde_json::json!({"command":"echo fixture","cwd":std::env::current_dir().ok()}))),
                         ))?;
-                        let response = connection
-                            .send_request(RequestPermissionRequest::new(
+                        if let Some(gate) = std::env::var_os("REIN_FAKE_APPROVAL_BARRIER") {
+                            while std::path::Path::new(&gate).exists() {
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                        }
+                        let mut permission = RequestPermissionRequest::new(
                                 request.session_id.clone(),
                                 ToolCallUpdate::new(
                                     "fake-tool",
@@ -785,7 +824,11 @@ async fn main() -> Result<()> {
                                         PermissionOptionKind::RejectOnce,
                                     ),
                                 ],
-                            ))
+                            );
+                        if prompt == "fixture-question" {
+                            permission.meta = Some(serde_json::Map::from_iter([("rein.user_question".to_owned(), serde_json::json!(true))]));
+                        }
+                        let response = connection.send_request(permission)
                             .block_task()
                             .await?;
                         let result = match response.outcome {

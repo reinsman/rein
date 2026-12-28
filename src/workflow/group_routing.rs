@@ -106,10 +106,8 @@ impl Workflow {
             } else {
                 None
             };
-            if let Some(run) = run {
-                if let Ok(record) = self.local.get(&run, 0).await {
-                    self.cancel_run(&record.run, message.clone()).await?;
-                }
+            if let Some(run) = run && let Ok(record) = self.local.get(&run, 0).await {
+                self.cancel_run(&record.run, message.clone()).await?;
             }
             sqlx::query("UPDATE group_message_routes SET status='dispatched',updated_at=? WHERE message_id=? AND status='stopping'").bind(now_ms() as i64).bind(message).execute(&self.local.store.pool).await?;
             self.touch();
@@ -428,7 +426,7 @@ impl Workflow {
                                 .execute(&mut *tx)
                                 .await?;
                             self.insert_routed_dispatch(
-                                &mut tx, &id, &request, agent, &original, &parts, true, None,
+                                &mut tx, &request, agent, &original, true, None,
                             )
                             .await?;
                             action = Some(json!({"kind":"plan","agent_id":agent}));
@@ -448,7 +446,7 @@ impl Workflow {
                                     .execute(&mut *tx)
                                     .await?;
                                 self.insert_routed_dispatch(
-                                    &mut tx, &id, &request, agent, &original, &parts, false, None,
+                                    &mut tx, &request, agent, &original, false, None,
                                 )
                                 .await?;
                                 action = Some(
@@ -471,7 +469,7 @@ impl Workflow {
                         if members.len() == mentioned.len()
                             && self
                                 .start_group_discussion_tx(
-                                    &mut tx, &id, &request, &members, &original, &parts, 4,
+                                    &mut tx, &id, &request, &members, &original, 4,
                                 )
                                 .await?
                         {
@@ -540,11 +538,7 @@ impl Workflow {
                 for (agent, coordinator) in &desired {
                     self.insert_routed_dispatch(
                         &mut tx,
-                        &id,
-                        &request,
-                        agent,
-                        &original,
-                        &parts,
+                        &request, agent, &original,
                         *coordinator,
                         None,
                     )
@@ -584,11 +578,9 @@ impl Workflow {
     pub(super) async fn insert_routed_dispatch(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        _requirement: &str,
         message: &str,
         agent: &str,
         text: &str,
-        _parts: &[GroupPart],
         coordinator: bool,
         task: Option<(&str, &str)>,
     ) -> Result<String> {
@@ -636,10 +628,8 @@ impl Workflow {
             let parts: Vec<GroupPart> = serde_json::from_str(&parts)?;
             let mut mentioned = Vec::new();
             for part in &parts {
-                if let GroupPart::Mention { agent_id, .. } = part {
-                    if !mentioned.contains(agent_id) {
-                        mentioned.push(agent_id.clone())
-                    }
+                if let GroupPart::Mention { agent_id, .. } = part && !mentioned.contains(agent_id) {
+                    mentioned.push(agent_id.clone())
                 }
             }
             let available: Vec<_> = self
@@ -659,11 +649,7 @@ impl Workflow {
             for agent in recipients {
                 self.insert_routed_dispatch(
                     &mut tx,
-                    id,
-                    message,
-                    &agent,
-                    &original,
-                    &parts,
+                    message, &agent, &original,
                     coordinator,
                     None,
                 )
@@ -760,14 +746,9 @@ impl Workflow {
                                 .bind(run)
                                 .fetch_one(&mut *tx)
                                 .await?;
-                        let parts: Vec<GroupPart> = serde_json::from_str(&parts)?;
                         self.insert_routed_dispatch(
                             &mut tx,
-                            id,
-                            message,
-                            &agent,
-                            &original,
-                            &parts,
+                            message, &agent, &original,
                             false,
                             Some((&task_id, &session)),
                         )

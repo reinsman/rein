@@ -432,7 +432,12 @@ impl SessionPool {
             .iter()
             .map(|(key, value)| (key.as_os_str().as_bytes(), value.as_os_str().as_bytes()))
             .collect();
+        let executable = std::fs::metadata(&launch.command).ok().map(|m| {
+            use std::os::unix::fs::MetadataExt;
+            (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec())
+        });
         let signature: [u8; 32] = Sha256::digest(serde_json::to_vec(&(
+            executable,
             scope,
             &launch.command,
             &launch.args,
@@ -440,7 +445,7 @@ impl SessionPool {
             &launch.cwd,
             environment,
             &request.additional_directories,
-            &request.required_mode,
+            &request.config.permissions,
             &request.system_instructions,
             token.is_some(),
             launch.startup_timeout.as_millis(),
@@ -459,6 +464,8 @@ impl SessionPool {
                 || existing.signature != signature
                 || existing.jobs.is_closed()
             {
+                ensure!(!existing.background_busy.load(Ordering::Acquire),
+                    "stop active background work before changing execution permissions");
                 workers.remove(session_key).unwrap().shutdown().await?;
             }
         }
@@ -845,6 +852,7 @@ impl agent_client_protocol::ConnectTo<Agent> for V2WorkerClient {
                             let mapped = v2_configs_to_v1(&cfg.config_options);
                             if !client::mode_valid(&turn, &mapped) {
                                 turn.cancel.cancel();
+                                client::emit(&turn.events, Event::ModeDrift).await?;
                             }
                             *turn.options.lock().unwrap() = mapped;
                         }
@@ -1183,6 +1191,7 @@ impl agent_client_protocol::ConnectTo<Agent> for V1WorkerClient {
                             SessionUpdate::ConfigOptionUpdate(update) => {
                                 if !client::mode_valid(&turn, &update.config_options) {
                                     turn.cancel.cancel();
+                                    client::emit(&turn.events, Event::ModeDrift).await?;
                                 }
                                 *turn.options.lock().unwrap() = update.config_options.clone();
                             }
@@ -1191,6 +1200,7 @@ impl agent_client_protocol::ConnectTo<Agent> for V1WorkerClient {
                                     update.current_mode_id.to_string() != *required
                                 }) {
                                     turn.cancel.cancel();
+                                    client::emit(&turn.events, Event::ModeDrift).await?;
                                 }
                             }
                             _ => {}

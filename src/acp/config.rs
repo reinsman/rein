@@ -13,6 +13,8 @@ pub struct ConfigOverrides {
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<crate::agents::Permissions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub require_file_isolation: Option<bool>,
     pub options: BTreeMap<String, SessionConfigOptionValue>,
 }
 
@@ -22,6 +24,7 @@ impl ConfigOverrides {
             && self.thought_level.is_none()
             && self.mode.is_none()
             && self.permissions.is_none()
+            && self.require_file_isolation.is_none()
             && self.options.is_empty()
     }
 
@@ -71,6 +74,9 @@ impl ConfigOverrides {
         }
         if patch.permissions.is_some() {
             self.permissions = patch.permissions;
+        }
+        if patch.require_file_isolation.is_some() {
+            self.require_file_isolation = patch.require_file_isolation;
         }
         self.options.extend(patch.options);
     }

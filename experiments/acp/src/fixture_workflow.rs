@@ -186,6 +186,7 @@ pub fn platform_receipt(prompt: &str) -> Result<Option<Value>> {
     }
     if prompt.contains("\nUSER MESSAGE:\n") && prompt.ends_with("fixture-chat-references")
         || prompt == "fixture-chat-references"
+        || (prompt.starts_with('@') && prompt.ends_with("fixture-chat-references"))
     {
         let directory = std::env::current_dir()?;
         let parent = directory.parent().unwrap_or(&directory);

@@ -34,7 +34,6 @@ impl Workflow {
         message: &str,
         members: &[String],
         text: &str,
-        _parts: &[GroupPart],
         budget: i64,
     ) -> Result<bool> {
         let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM group_discussions WHERE requirement_id=? AND state IN ('active','paused','summarizing'))").bind(id).fetch_one(&mut **tx).await?;
@@ -113,8 +112,8 @@ impl Workflow {
                     .cloned()
                     .unwrap_or_else(|_| json!({"fallback":"unavailable_or_invalid"})),
             );
-            match result {
-                Ok(result) => match crate::decision::accepted(&result, "state") {
+            if let Ok(result) = result {
+                match crate::decision::accepted(&result, "state") {
                     Some("summary") => summarize = true,
                     Some("continue") => {
                         next = crate::decision::accepted(&result, "next")
@@ -126,8 +125,7 @@ impl Workflow {
                         pause = next.is_none();
                     }
                     _ => pause = true,
-                },
-                Err(_) => {}
+                }
             }
         }
         if let Some(preferred) = preferred {

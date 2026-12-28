@@ -158,6 +158,39 @@ impl Harness {
         );
         String::from_utf8(output.stdout).unwrap()
     }
+    fn crash_and_restart(&self) {
+        let endpoint: rein::Endpoint = serde_json::from_slice(
+            &std::fs::read(self.0.path().join(rein::ENDPOINT_FILE)).unwrap(),
+        )
+        .unwrap();
+        let pid = rustix::process::Pid::from_raw(endpoint.pid as i32).unwrap();
+        rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+        // A successful kill only delivers the signal. Wait for the OS to release
+        // the daemon lock before starting a new process on the same database.
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.0.path().join("daemon.lock"))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("daemon lock after SIGKILL: {error}"),
+            }
+        }
+        drop(lock);
+        let result = self.run(&["daemon", "start"]);
+        assert!(
+            result.status.success(),
+            "restart: {}. daemon: {}",
+            String::from_utf8_lossy(&result.stderr),
+            std::fs::read_to_string(self.0.path().join("daemon.log")).unwrap_or_default()
+        );
+    }
     fn url(&self) -> String {
         let endpoint: rein::Endpoint = serde_json::from_slice(
             &std::fs::read(self.0.path().join(rein::ENDPOINT_FILE)).unwrap(),
@@ -984,6 +1017,7 @@ fn agent_type_defaults_apply_only_to_new_rein_sessions() {
     save(json!({"model":"large", "reasoning_effort":"high", "permissions":"read_only"}));
     h.ok(&["daemon", "stop"]);
     h.ok(&["daemon", "start"]);
+    h.sql(&format!("UPDATE acp_session_config SET sandbox_bypass=NULL WHERE session_id='{session}'"));
     let resumed = run(Some(session));
     let fresh = run(None);
     for old in [&first, &resumed] {
@@ -997,7 +1031,7 @@ fn agent_type_defaults_apply_only_to_new_rein_sessions() {
     let launches = std::fs::read_to_string(home.join("launches")).unwrap();
     assert_eq!(
         launches.lines().collect::<Vec<_>>(),
-        ["--session-only", "--session-only", ""]
+        ["", "", ""]
     );
     assert_eq!(std::fs::read_to_string(native_config).unwrap(), original);
 }
@@ -2006,7 +2040,7 @@ fn workflow_roles_sequence_handoffs_and_responsible_task_repair() {
     assert_eq!(configured["task"]["config"]["model"], "small");
     let mut enabled = settings;
     enabled["automatic"] = json!(true);
-    h.api("POST", "/api/agents/roles", enabled);
+    h.api("POST", "/api/agents/roles", enabled.clone());
     let built = h.wait_workflow(|s| s["specs"][0]["phase"] == "ready_verification");
     assert_eq!(built["tasks"].as_array().unwrap().len(), 2);
     assert!(
@@ -2027,12 +2061,82 @@ fn workflow_roles_sequence_handoffs_and_responsible_task_repair() {
         "low"
     );
     let first_id = built["tasks"][0]["id"].clone();
-    std::fs::write(directory.join("review-fail-once"), first_id.as_str().unwrap()).unwrap();
+    std::fs::write(
+        directory.join("review-fail-once"),
+        first_id.as_str().unwrap(),
+    )
+    .unwrap();
+    enabled["automatic"] = json!(false);
+    h.api("POST", "/api/agents/roles", enabled.clone());
     h.api(
         "POST",
         &format!("/api/specs/{id}/action"),
         json!({"action":"submit_verification"}),
     );
+    let pending = h.wait_workflow(|s| {
+        s["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["role"] == "review")
+    });
+    let review = pending["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["role"] == "review")
+        .unwrap();
+    let rid = review["id"].as_str().unwrap();
+    h.api(
+        "POST",
+        &format!("/api/tasks/{rid}/action"),
+        json!({"action":"start"}),
+    );
+    let paused = h.wait_workflow(|s| {
+        s["tasks"].as_array().unwrap().iter().any(|t| {
+            t["id"] == first_id
+                && t["status"] == "todo"
+                && t["attempt"] == 1
+                && t["handoffs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|h| h["kind"] == "repair")
+        })
+    });
+    let failed = paused["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == rid)
+        .unwrap();
+    assert_eq!(failed["result"]["outcome"], "failed");
+    let repair = paused["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == first_id)
+        .unwrap();
+    assert_eq!(repair["manual"], false);
+    assert!(
+        directory
+            .join(
+                repair["handoffs"].as_array().unwrap().last().unwrap()["file"]
+                    .as_str()
+                    .unwrap()
+            )
+            .is_file()
+    );
+    h.crash_and_restart();
+    let recovered = h.workflow();
+    assert_eq!(recovered["tasks"], paused["tasks"]);
+    eprintln!(
+        "spec={id} review={rid} review_run={} repair_task={first_id} attempt=1 task_count={}",
+        failed["last_run_id"],
+        recovered["tasks"].as_array().unwrap().len()
+    );
+    enabled["automatic"] = json!(true);
+    h.api("POST", "/api/agents/roles", enabled);
     let checked = h.wait_workflow(|s| s["specs"][0]["phase"] == "ready_complete");
     let tasks = checked["tasks"].as_array().unwrap();
     let coding: Vec<_> = tasks.iter().filter(|t| t["role"] == "coding").collect();
@@ -2826,28 +2930,154 @@ fn projects_are_files_conflicting_edits_are_rejected_and_origins_are_checked() {
     });
 }
 
+async fn next_event(response: &mut reqwest::Response, buffer: &mut Vec<u8>) -> (String, Value) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(end) = buffer.windows(2).position(|bytes| bytes == b"\n\n") {
+                let bytes: Vec<_> = buffer.drain(..end + 2).collect();
+                let frame = std::str::from_utf8(&bytes).unwrap();
+                let name = frame.lines().find_map(|line| line.strip_prefix("event: "));
+                let data = frame.lines().find_map(|line| line.strip_prefix("data: "));
+                if let (Some(name), Some(data)) = (name, data) {
+                    return (name.to_string(), serde_json::from_str(data).unwrap());
+                }
+            } else {
+                buffer.extend_from_slice(&response.chunk().await.unwrap().expect("SSE closed"));
+            }
+        }
+    })
+    .await
+    .expect("SSE event timeout")
+}
+
+#[test]
+fn console_sse_keeps_old_active_run_and_subscribed_session_after_21_new_runs() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "worker");
+    let gate = h.0.path().join("before-approval");
+    std::fs::write(&gate, "").unwrap();
+    let mut cfg: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "worker"])).unwrap();
+    cfg["env"]["REIN_FAKE_APPROVAL_BARRIER"] = json!(gate);
+    h.api("PUT", "/api/agents/worker", cfg);
+    let run = h.start("worker", "approval", None);
+    let active = h.wait(&run, &["running"]);
+    let id = run["run_id"].as_str().unwrap();
+    let session = run["session_id"].as_str().unwrap();
+    h.sql(&format!("INSERT INTO local_runs(id,request_id,agent_id,session_id,prompt,snapshot,version)
+        SELECT 'new-'||n,'request-'||n,agent_id,'session-'||n,'new',
+        json_set(snapshot,'$.state','completed','$.run_id','new-'||n,'$.session_id','session-'||n,'$.last_sequence',0),1
+        FROM local_runs, (WITH RECURSIVE nums(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM nums WHERE n<21) SELECT n FROM nums)
+        WHERE id='{id}'"));
+    let url = h.url();
+    let client_id = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/events/subscriptions",
+        json!({"client_id":client_id,"agents":["worker"],"sessions":[session]}),
+    );
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut response = runtime.block_on(async {
+        reqwest::get(format!("{url}/api/events?client_id={client_id}"))
+            .await
+            .unwrap()
+    });
+    let mut buffer = Vec::new();
+    let mut seen = false;
+    loop {
+        let (name, event) = runtime.block_on(next_event(&mut response, &mut buffer));
+        if name != "agent_update" {
+            continue;
+        }
+        let record = &event["record"];
+        if record["run"]["run_id"] == id {
+            assert_eq!(record["run"]["state"], "running");
+            assert!(
+                record["run"]["last_sequence"].as_u64() >= active["run"]["last_sequence"].as_u64()
+            );
+            seen = true;
+        }
+        if record["run"]["run_id"] == "new-21" {
+            break;
+        }
+    }
+    assert!(seen, "active Run was evicted by recent history");
+    // A reconnect may open the new stream before the old connection finishes cleanup.
+    let mut replacement = runtime.block_on(async {
+        reqwest::get(format!("{url}/api/events?client_id={client_id}"))
+            .await
+            .unwrap()
+    });
+    drop(response);
+    buffer.clear();
+    std::fs::remove_file(gate).unwrap();
+    let pending = h.wait(&run, &["waiting_approval"]);
+    let mut approval_seen = false;
+    loop {
+        let (name, event) = runtime.block_on(next_event(&mut replacement, &mut buffer));
+        let record = &event["record"];
+        if name != "agent_update" || record["run"]["run_id"] != id {
+            continue;
+        }
+        // Interaction and state changes can be delivered in separate deltas.
+        approval_seen |= record["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["event"]["type"] == "interaction");
+        if record["run"]["state"] == "waiting_approval" {
+            assert_eq!(
+                record["run"]["last_sequence"],
+                pending["run"]["last_sequence"]
+            );
+            assert!(approval_seen);
+            break;
+        }
+    }
+    let interaction = &pending["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event"]["type"] == "interaction")
+        .unwrap()["event"];
+    assert_eq!(
+        h.control(
+            &run,
+            "reply",
+            json!({"interaction_id":interaction["interaction_id"],"response":{"option_id":"allow"}})
+        )
+        .0,
+        200
+    );
+    let done = h.wait(&run, &["completed"]);
+    assert!(
+        done["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["event"]["type"] == "text")
+    );
+    loop {
+        let (name, event) = runtime.block_on(next_event(&mut replacement, &mut buffer));
+        if name == "agent_update"
+            && event["record"]["run"]["run_id"] == id
+            && event["record"]["run"]["state"] == "completed"
+        {
+            assert_eq!(
+                event["record"]["run"]["last_sequence"],
+                done["run"]["last_sequence"]
+            );
+            eprintln!(
+                "run={id} approval_sequence={} terminal_sequence={} state=completed",
+                pending["run"]["last_sequence"], done["run"]["last_sequence"]
+            );
+            break;
+        }
+    }
+}
+
 #[test]
 fn console_state_sse_sends_snapshots_changes_and_recovers_agent_file_errors() {
-    async fn next_event(response: &mut reqwest::Response, buffer: &mut Vec<u8>) -> (String, Value) {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Some(end) = buffer.windows(2).position(|bytes| bytes == b"\n\n") {
-                    let bytes: Vec<_> = buffer.drain(..end + 2).collect();
-                    let frame = std::str::from_utf8(&bytes).unwrap();
-                    let name = frame.lines().find_map(|line| line.strip_prefix("event: "));
-                    let data = frame.lines().find_map(|line| line.strip_prefix("data: "));
-                    if let (Some(name), Some(data)) = (name, data) {
-                        return (name.to_string(), serde_json::from_str(data).unwrap());
-                    }
-                } else {
-                    buffer.extend_from_slice(&response.chunk().await.unwrap().expect("SSE closed"));
-                }
-            }
-        })
-        .await
-        .expect("SSE event timeout")
-    }
-
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
     h.add_acp("pi", "helper");
@@ -4035,6 +4265,13 @@ fn cli_output_modes_filter_count_and_continue_with_stable_keys() {
         args.extend(extra);
         assert!(!h.run(&args).status.success());
     }
+    // URL-safe base64 cursors can begin with a dash. They must reach the
+    // daemon's scope check instead of being parsed as an extra CLI option.
+    let bad = h.run(&["spec", "list", "--cursor", "-OYj2cmzAivNqmiqcHPKZjI", "--json"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bad.stderr).unwrap()["error"]["code"],
+        "INVALID_CURSOR"
+    );
     let bad = h.run(&["spec", "list", "--cursor", cursor, "--json"]);
     assert_eq!(
         serde_json::from_slice::<Value>(&bad.stderr).unwrap()["error"]["code"],
@@ -4915,6 +5152,188 @@ fn acp_agent_registration_runs_streams_and_persists_configuration() {
 }
 
 #[test]
+fn acp_probe_stages_distinguish_launch_initialize_and_session_failures() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let no_exec = h.0.path().join("not executable");
+    std::fs::write(&no_exec, "fixture").unwrap();
+    let missing = h.0.path().join("missing command");
+    let executable = std::path::Path::new(env!("CARGO_BIN_EXE_fake-acp-agent"));
+    for (name, command, env, stage, reason) in [
+        (
+            "missing",
+            missing.as_path(),
+            json!({}),
+            "command",
+            "command_missing",
+        ),
+        (
+            "no-exec",
+            no_exec.as_path(),
+            json!({}),
+            "command",
+            "not_executable",
+        ),
+        (
+            "argument",
+            executable,
+            json!({"REIN_FAKE_BAD_ARGUMENT":"1"}),
+            "initialize",
+            "arguments",
+        ),
+        (
+            "version",
+            executable,
+            json!({"REIN_FAKE_UNSUPPORTED_VERSION":"1"}),
+            "initialize",
+            "protocol",
+        ),
+        (
+            "timeout",
+            executable,
+            json!({"REIN_FAKE_PROBE_HANG":"1"}),
+            "initialize",
+            "timeout",
+        ),
+        (
+            "auth",
+            executable,
+            json!({"REIN_FAKE_AUTH_FAIL_SESSION":"1"}),
+            "session_new",
+            "authentication",
+        ),
+    ] {
+        h.api("POST","/api/agents",json!({"name":name,"command":command,"args":["invalid-option"],"env":env,"timeouts":{"startup_seconds":1}}));
+        let response = h.http("POST", &format!("/api/agents/{name}/probe"), Value::Null);
+        assert_eq!(response.0, 400, "{name}");
+        let cap = h.api(
+            "GET",
+            &format!("/api/agents/{name}/capabilities"),
+            Value::Null,
+        );
+        assert_eq!(cap["diagnostic"]["failure_stage"], stage, "{name}");
+        assert_eq!(cap["diagnostic"]["reason"], reason, "{name}: {cap}");
+        if name == "argument" {
+            assert_eq!(cap["diagnostic"]["argument_index"], 0, "{cap}");
+            let output = h.run(&["agent", "probe", name, "--json"]);
+            assert!(!output.status.success());
+            let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(error["error"]["code"], "ACP_PROBE_ARGUMENTS");
+            assert!(
+                error["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("第 1 个启动参数")
+            );
+        }
+        assert!(cap["diagnostic"]["next_step"].is_string());
+        assert!(cap["config_options"].as_array().unwrap().is_empty());
+    }
+    let mut auth: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "auth"])).unwrap();
+    auth["env"] = json!({});
+    h.api("PUT", "/api/agents/auth", auth);
+    let ready = h.api("POST", "/api/agents/auth/probe", Value::Null);
+    assert_eq!(ready["diagnostic"]["stage"], "session_new");
+    assert!(ready["diagnostic"]["failure_stage"].is_null());
+}
+
+#[test]
+fn acp_probe_generic_command_and_first_reply_have_distinct_stages() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let launcher = h.0.path().join("agent with spaces");
+    std::fs::write(
+        &launcher,
+        format!(
+            r#"#!/bin/sh
+test "$1" = "two words" || exit 2
+exec "{}"
+"#,
+            env!("CARGO_BIN_EXE_fake-acp-agent")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+    h.ok(&[
+        "agent",
+        "add",
+        "generic",
+        "--command",
+        launcher.to_str().unwrap(),
+        "--arg",
+        "two words",
+        "--env",
+        "REIN_FAKE_NO_CONFIG_OPTIONS=1",
+    ]);
+    h.ok(&["agent", "up", "generic"]);
+    let path = "/api/agents/generic/capabilities";
+    assert_eq!(
+        h.api("GET", path, Value::Null)["diagnostic"]["stage"],
+        "registered"
+    );
+    let probe: Value =
+        serde_json::from_str(&h.ok(&["agent", "probe", "generic", "--json"])).unwrap();
+    assert_eq!(probe["diagnostic"]["stage"], "session_new");
+    assert_eq!(probe["diagnostic"]["protocol"], 1);
+    assert_eq!(probe["config_options"], json!([]));
+    let run = h.start("generic", "hello", None);
+    assert_eq!(
+        h.wait(&run, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
+    assert_eq!(
+        h.api("GET", path, Value::Null)["diagnostic"]["stage"],
+        "first_reply"
+    );
+    assert_eq!(
+        h.api("POST", "/api/agents/generic/probe", Value::Null)["diagnostic"]["stage"],
+        "first_reply"
+    );
+}
+
+#[test]
+fn acp_probe_superseded_result_cannot_restore_stale_capabilities() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    let gate = h.0.path().join("probe-gate");
+    std::fs::write(&gate, "").unwrap();
+    let cwd = h.0.path().join("second-workspace");
+    std::fs::create_dir(&cwd).unwrap();
+    let mut cfg = json!({
+        "name":"slow", "command":env!("CARGO_BIN_EXE_fake-acp-agent"),
+        "env":{"REIN_FAKE_PROBE_BARRIER":gate}
+    });
+    h.api("POST", "/api/agents", cfg.clone());
+    let probe = "/api/agents/slow/probe";
+    let capabilities = "/api/agents/slow/capabilities";
+    thread::scope(|scope| {
+        let old = scope.spawn(|| h.api("POST", probe, Value::Null));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !gate.with_extension("ready").exists() {
+            assert!(Instant::now() < deadline, "old probe never initialized");
+            thread::sleep(Duration::from_millis(10));
+        }
+        cfg["env"] = json!({"REIN_FAKE_NO_CONFIG_OPTIONS":"1","FIXTURE_ACCOUNT":"second"});
+        cfg["directory"] = json!(cwd);
+        h.api("PUT", "/api/agents/slow", cfg.clone());
+        let current = h.api("POST", probe, Value::Null);
+        assert_eq!(current["config_options"], json!([]));
+        assert_eq!(
+            current["diagnostic"]["directory"],
+            json!(cwd.canonicalize().unwrap())
+        );
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(old.join().unwrap()["stale"], true);
+        assert_eq!(h.api("GET", capabilities, Value::Null), current);
+    });
+    std::fs::remove_dir(&cwd).unwrap();
+    assert_eq!(h.http("POST", probe, Value::Null).0, 400);
+    let diagnostic = h.api("GET", capabilities, Value::Null);
+    assert_eq!(diagnostic["diagnostic"]["reason"], "directory");
+    assert!(!cwd.exists());
+}
+
+#[test]
 fn acp_probe_cache_expires_after_binary_upgrade_or_catalog_age() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
@@ -5154,12 +5573,188 @@ fn acp_reuses_scoped_process_without_reusing_execution_token() {
 }
 
 #[test]
-fn default_permissions_is_full_access_without_agent_or_type_overrides() {
+fn acp_directory_aliases_block_unverified_read_only_writes() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "writer");
+    h.add_acp("fixture", "reader");
+    let root = h.0.path().join("writer");
+    let child = root.join("sub");
+    std::fs::create_dir_all(&child).unwrap();
+    let alias = h.0.path().join("alias");
+    std::os::unix::fs::symlink(&child, &alias).unwrap();
+    let sentinel = child.join("sentinel");
+    std::fs::write(&sentinel, "original").unwrap();
+    let mut cfg: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "reader"])).unwrap();
+    cfg["directory"] = json!(alias);
+    cfg["permissions"] = json!("read_only");
+    h.api("PUT", "/api/agents/reader", cfg);
+    let first = h.start("writer", "approval", None);
+    h.wait(&first, &["waiting_approval"]);
+    let second = h.start("reader", "fixture-direct-write", None);
+    assert_eq!(second["state"], "queued");
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "original");
+    assert_eq!(h.control(&second, "cancel", json!({})).0, 200);
+    h.wait(&second, &["cancelled"]);
+    assert_eq!(h.control(&first, "cancel", json!({})).0, 200);
+    h.wait(&first, &["cancelled"]);
+    let third = h.start("reader", "fixture-direct-write", None);
+    assert_eq!(
+        h.wait(&third, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "written");
+}
+
+#[test]
+fn acp_native_mode_drift_stops_turn_before_further_delivery() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "coder");
+    let mut cfg: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "coder"])).unwrap();
+    cfg["permissions"] = json!("read_only");
+    h.api("PUT", "/api/agents/coder", cfg);
+    let run = h.start("coder", "fixture-mode-drift", None);
+    let result = h.wait(&run, &["failed", "cancelled", "completed"]);
+    assert_eq!(result["run"]["state"], "failed");
+    assert!(
+        result["run"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("模式已变化")
+    );
+}
+
+#[test]
+fn acp_permission_downgrade_restarts_worker_and_clears_inherited_flags() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
     h.add_acp("codex", "coder");
+    let launcher = h.0.path().join("launcher");
+    std::fs::write(
+        &launcher,
+        format!(
+            r#"#!/bin/sh
+printf '%s:%s\n' "$$" "$*" >> "$REIND_HOME/launches"
+exec "{}"
+"#,
+            env!("CARGO_BIN_EXE_fake-acp-agent")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cfg: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "coder"])).unwrap();
+    cfg["command"] = json!(launcher);
+    h.api("PUT", "/api/agents/coder", cfg);
+    h.api("PUT", "/api/agent-type-defaults", json!({"defaults":{"codex":{
+        "permissions":"full_access","bypass_sandbox":true,"bypass_sandbox_args":["--session-only"]
+    }}}));
+    let first = h.start("coder", "permission", None);
+    assert_eq!(
+        h.wait(&first, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
+    let sid = first["session_id"].as_str().unwrap();
+    let path = format!("/api/sessions/{sid}/config");
+    let changed = h.api(
+        "PUT",
+        &path,
+        json!({"config":{"permissions":"workspace_write"}}),
+    );
+    assert_eq!(changed["execution_plan"]["bypass"], false);
+    let second = h.start("coder", "permission", Some(sid));
+    assert_eq!(
+        h.wait(&second, &["waiting_approval", "completed"])["run"]["state"],
+        "waiting_approval"
+    );
+    let launches = std::fs::read_to_string(h.0.path().join("launches")).unwrap();
+    let processes: Vec<_> = launches
+        .lines()
+        .map(|line| line.split_once(':').unwrap())
+        .collect();
+    assert_eq!(processes.len(), 2);
+    assert_ne!(processes[0].0, processes[1].0);
+    assert_eq!(processes[0].1, "--session-only");
+    assert_eq!(processes[1].1, "");
+    h.control(&second, "cancel", json!({}));
+    h.wait(&second, &["cancelled"]);
+    h.sql(&format!(
+        "UPDATE acp_session_config SET sandbox_bypass=NULL WHERE session_id='{sid}'"
+    ));
+    let third = h.start("coder", "hello", Some(sid));
+    assert_eq!(
+        h.wait(&third, &["completed", "failed"])["run"]["execution_plan"]["bypass"],
+        false
+    );
+    let launches = std::fs::read_to_string(h.0.path().join("launches")).unwrap();
+    assert_eq!(launches.matches("--session-only").count(), 1);
+}
+
+#[test]
+fn acp_readonly_without_native_mode_never_sends_prompt() {
+    for feature in ["REIN_FAKE_NO_MODE", "REIN_FAKE_IGNORE_MODE"] {
+        let h = Harness::new();
+        h.ok(&["daemon", "start"]);
+        h.add_acp("fixture", "coder");
+        let mut cfg: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "coder"])).unwrap();
+        cfg["env"][feature] = json!("1");
+        cfg["permissions"] = json!("read_only");
+        h.api("PUT", "/api/agents/coder", cfg);
+        let caps = h.api("POST", "/api/agents/coder/probe", json!({}));
+        assert!(
+            caps["config_options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["category"] == "model")
+        );
+        let run = h.start("coder", "hello", None);
+        let record = h.wait(&run, &["completed", "failed"]);
+        let trace =
+            std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap_or_default();
+        let count = trace
+            .lines()
+            .filter(|line| line.contains("session/prompt"))
+            .count();
+        assert_eq!(
+            (record["run"]["state"].as_str().unwrap(), count),
+            ("failed", 0)
+        );
+        assert!(record["run"]["error"].is_string());
+        let state = h.api(
+            "GET",
+            &format!(
+                "/api/sessions/{}/state",
+                run["session_id"].as_str().unwrap()
+            ),
+            Value::Null,
+        );
+        assert_ne!(state["live_worker"]["active"], true);
+    }
+}
+
+#[test]
+fn acp_default_permissions_require_approval_and_full_access_is_explicit() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("", "coder");
     let caps = h.api("GET", "/api/agents/coder/capabilities", Value::Null);
-    assert_eq!(caps["permissions"], "full_access");
+    assert_eq!(caps["permissions"], "workspace_write");
+    assert_eq!(caps["execution_plan"]["source"], "default");
+    assert_eq!(caps["execution_plan"]["isolation"], "unverified");
+    let run = h.start("coder", "permission", None);
+    let pending = h.wait(&run, &["waiting_approval"]);
+    assert_eq!(
+        pending["run"]["execution_plan"]["approval"],
+        "workspace_write"
+    );
+    assert_eq!(pending["run"]["execution_plan"]["lock"], "exclusive");
+    assert_eq!(h.control(&run, "cancel", json!({})).0, 200);
+    h.wait(&run, &["cancelled"]);
+    let path = h.0.path().join("agents/coder.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["permissions"] = json!("full_access");
+    std::fs::write(&path, config.to_string()).unwrap();
     let run = h.start("coder", "permission", None);
     let finished = h.wait(&run, &["completed", "failed"]);
     assert_eq!(finished["run"]["state"], "completed", "{finished}");
@@ -5169,8 +5764,57 @@ fn default_permissions_is_full_access_without_agent_or_type_overrides() {
             .unwrap()
             .iter()
             .any(|event| event["event"]["type"] == "interaction"),
-        "FullAccess default should auto-approve without waiting for user interaction: {finished}"
+        "Explicit FullAccess should auto-approve without waiting for user interaction: {finished}"
     );
+}
+
+#[test]
+fn acp_full_access_never_answers_user_question() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "coder");
+    let mut cfg: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "coder"])).unwrap();
+    cfg["permissions"] = json!("full_access");
+    h.api("PUT", "/api/agents/coder", cfg);
+    let run = h.start("coder", "fixture-question", None);
+    let record = h.wait(&run, &["waiting_input", "completed", "failed"]);
+    assert_eq!(record["run"]["state"], "waiting_input");
+    let event = &record["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event"]["type"] == "interaction")
+        .unwrap()["event"];
+    assert_eq!(event["approval_required"], false);
+    let reply = json!({"interaction_id":event["interaction_id"],"response":{"option_id":"deny"}});
+    assert_eq!(h.control(&run, "reply", reply.clone()).0, 200);
+    assert_eq!(
+        h.wait(&run, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
+    assert_eq!(h.control(&run, "reply", reply).0, 400);
+}
+
+#[test]
+fn acp_rejects_unverified_isolation_and_manual_bypass() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "coder");
+    let send = |config: Value| {
+        h.http("POST", "/api/runs", json!({
+        "agent_id":"coder","prompt":"hello","request_id":Uuid::new_v4(),"session_config":config
+    }))
+    };
+    let (status, error) = send(json!({"require_file_isolation":true}));
+    assert_eq!(status, 400);
+    assert!(error["error"].as_str().unwrap().contains("文件隔离"));
+    let mut cfg: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "coder"])).unwrap();
+    cfg["args"] = json!(["--dangerously-skip-permissions"]);
+    h.api("PUT", "/api/agents/coder", cfg);
+    let (status, error) = send(json!({"permissions":"workspace_write"}));
+    assert_eq!(status, 400);
+    assert!(error["error"].as_str().unwrap().contains("启动参数"));
+    assert!(!h.0.path().join("agent-trace.jsonl").exists());
 }
 
 #[test]
@@ -5454,12 +6098,7 @@ fn acp_daemon_crash_recovers_only_owned_processes_and_rebuilds_session() {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(20));
     }
-    let endpoint: rein::Endpoint =
-        serde_json::from_slice(&std::fs::read(h.0.path().join(rein::ENDPOINT_FILE)).unwrap())
-            .unwrap();
-    let pid = rustix::process::Pid::from_raw(endpoint.pid as i32).unwrap();
-    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
-    h.ok(&["daemon", "start"]);
+    h.crash_and_restart();
     h.processes_stopped();
     let interrupted = h.get(&run);
     assert_eq!(interrupted["run"]["state"], "failed");
@@ -6106,7 +6745,7 @@ fn acp_directory_lock_matrix_for_writable_review_spec_readonly_cross_project_and
             .any(|t| t["id"] == rev_vs_spec_id && t["status"] == "done")
     });
 
-    // 3. Two explicit Permissions::ReadOnly Reviews in the same directory share the directory lock concurrently
+    // 3. ReadOnly restricts approvals but cannot prove isolation.
     h.api(
         "POST",
         "/api/agents/roles",
@@ -6144,16 +6783,16 @@ fn acp_directory_lock_matrix_for_writable_review_spec_readonly_cross_project_and
         &format!("/api/tasks/{}/action", ro2["id"].as_str().unwrap()),
         json!({"action":"start"}),
     );
-    h.wait_workflow(|s| {
-        let tasks = s["tasks"].as_array().unwrap();
-        tasks
-            .iter()
-            .any(|t| t["id"] == ro1["id"] && t["execution_state"] == "running")
-            && tasks
-                .iter()
-                .any(|t| t["id"] == ro2["id"] && t["execution_state"] == "running")
-    });
+    h.wait_workflow(|s| s["tasks"].as_array().unwrap().iter()
+        .any(|t| t["id"] == ro1["id"] && t["execution_state"] == "running"));
+    let id = ro2["id"].as_str().unwrap();
+    let explain: Value = serde_json::from_str(&h.ok(&["todo", "explain", id, "--json"])).unwrap();
+    assert_eq!(explain["blocked_reason"], "DIRECTORY_BUSY");
+    assert!(h.workflow()["tasks"].as_array().unwrap().iter()
+        .any(|t| t["id"] == ro2["id"] && t["run_id"].is_null()));
     std::fs::remove_file(ro1_dir.join("hold-running")).unwrap();
+    h.wait_workflow(|s| s["tasks"].as_array().unwrap().iter()
+        .any(|t| t["id"] == ro2["id"] && t["execution_state"] == "running"));
     std::fs::remove_file(ro2_dir.join("hold-running")).unwrap();
     h.wait_workflow(|s| {
         let tasks = s["tasks"].as_array().unwrap();
@@ -6196,9 +6835,51 @@ fn acp_background_occupies_capacity_until_explicit_stop_then_queued_run_starts()
     assert_eq!(state["background_state"], "active");
     let next = h.start("queued", "hello", None);
     assert_eq!(next["state"], "queued");
+    assert_eq!(next["wait_reason"],"CAPACITY_REACHED");
     h.ok(&["session", "stop", session, "--json"]);
     assert_eq!(
         h.wait(&next, &["completed", "failed"])["run"]["state"],
+        "completed"
+    );
+}
+
+#[test]
+fn acp_background_permission_change_keeps_original_directory_reserved() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "background");
+    h.add_acp("fixture", "contender");
+    let mut cfg: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "background"])).unwrap();
+    cfg["env"]["REIN_FAKE_ACP_VERSION"] = json!("2");
+    cfg["permissions"] = json!("full_access");
+    let original = cfg["directory"].clone();
+    h.api("PUT", "/api/agents/background", cfg);
+    let mut contender: Value =
+        serde_json::from_str(&h.ok(&["agent", "inspect", "contender"])).unwrap();
+    contender["directory"] = original;
+    h.api("PUT", "/api/agents/contender", contender);
+    let first = h.start("background", "bg-active", None);
+    h.wait(&first, &["completed"]);
+    let sid = first["session_id"].as_str().unwrap();
+    let path = format!("/api/sessions/{sid}");
+    h.api(
+        "PUT",
+        &format!("{path}/config"),
+        json!({"config":{"permissions":"workspace_write"}}),
+    );
+    let second = h.start("background", "replacement", Some(sid));
+    assert_eq!(
+        h.wait(&second, &["completed", "failed"])["run"]["state"],
+        "failed"
+    );
+    let waiting = h.start("contender", "after-stop", None);
+    assert_eq!(waiting["state"], "queued");
+    assert_eq!(waiting["wait_reason"], "DIRECTORY_BUSY");
+    let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
+    assert!(!trace.contains("replacement"));
+    h.api("POST", &format!("{path}/stop"), Value::Null);
+    assert_eq!(
+        h.wait(&waiting, &["completed", "failed"])["run"]["state"],
         "completed"
     );
 }
@@ -6808,6 +7489,500 @@ fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_neve
 }
 
 #[test]
+fn acp_inbox_spec_queue_keeps_planning_context_and_pauses_on_revision_change() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("fixture", "planner");
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"planner","automatic":false}),
+    );
+    let project = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":project,"name":"Planning","directories":[h.0.path()]}}),
+    );
+    let requirement = h.requirement(project, "Planning");
+    let spec = h.api(
+        "POST",
+        "/api/specs",
+        json!({"requirement_id":requirement,"title":"Queue","description":"Plan"}),
+    )["spec"]
+        .clone();
+    let id = spec["id"].as_str().unwrap();
+    let directory =
+        h.0.path()
+            .join("specs")
+            .join(spec["directory"].as_str().unwrap());
+    let initial = h.api("POST", &format!("/api/specs/{id}/start"), Value::Null)["run"].clone();
+    h.wait(&initial, &["completed"]);
+    let sid = initial["session_id"].as_str().unwrap();
+    let path = format!("/api/sessions/{sid}/inbox");
+    let hold = directory.join("hold-planning");
+    let start = || {
+        std::fs::write(&hold, "").unwrap();
+        let run = h.api(
+            "POST",
+            &format!("/api/specs/{id}/chat"),
+            json!({"prompt":"先澄清","request_id":Uuid::new_v4()}),
+        )["run"]
+            .clone();
+        h.wait(&run, &["running"]);
+        run
+    };
+    let busy = start();
+    let send = |text: &str| {
+        h.api("POST",&path,json!({"delivery_mode":"queue","body":text,"idempotency_key":Uuid::new_v4(),"config_snapshot":{"model":"small"}}))["message"].clone()
+    };
+    let one = send("信息已补充");
+    let two = send("请继续说明");
+    std::fs::remove_file(&hold).unwrap();
+    h.wait(&busy, &["completed"]);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let snapshot = loop {
+        let snapshot = h.api("GET", &path, Value::Null);
+        if snapshot["messages"][1]["state"] == "delivered" {
+            break snapshot;
+        }
+        assert!(Instant::now() < deadline, "queue stopped: {snapshot}");
+        thread::sleep(Duration::from_millis(30));
+    };
+    for (index, message) in [one, two].iter().enumerate() {
+        let delivery = &snapshot["deliveries"][index];
+        assert_eq!(delivery["message_id"], message["id"]);
+        let run = h.api(
+            "GET",
+            &format!("/api/runs/{}", delivery["run_id"].as_str().unwrap()),
+            Value::Null,
+        );
+        assert_eq!(run["run"]["spec_turn"]["spec_id"], id);
+        assert_eq!(run["run"]["effective_config"][0]["currentValue"], "small");
+        assert_eq!(run["prompt"], message["body"]);
+        eprintln!(
+            "request={} inbox={} delivery={} run={} attempt={}",
+            message["idempotency_key"],
+            message["id"],
+            delivery["id"],
+            delivery["run_id"],
+            delivery["attempt_id"]
+        );
+    }
+    let busy = start();
+    let stale = send("旧版本");
+    std::fs::write(directory.join("requirements.md"), "# Updated requirements").unwrap();
+    std::fs::remove_file(&hold).unwrap();
+    h.wait(&busy, &["completed"]);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let snapshot = h.api("GET", &path, Value::Null);
+        if snapshot["session_state"]["auto_dispatch_paused"] == true {
+            assert_eq!(snapshot["messages"][2]["id"], stale["id"]);
+            assert_eq!(snapshot["messages"][2]["state"], "queued");
+            assert_eq!(snapshot["deliveries"].as_array().unwrap().len(), 2);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "changed Spec was not paused: {snapshot}"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
+    h.api(
+        "DELETE",
+        &format!("{path}/{}", stale["id"].as_str().unwrap()),
+        Value::Null,
+    );
+    assert_eq!(
+        h.api("GET", &path, Value::Null)["session_state"]["auto_dispatch_paused"],
+        false
+    );
+}
+
+#[test]
+fn acp_inbox_spec_target_changes_pause_without_delivering() {
+    for change in ["phase", "agent", "session", "delete"] {
+        let h = Harness::new();
+        h.ok(&["daemon", "start"]);
+        h.workflow_agent("fixture", "planner");
+        h.workflow_agent("fixture", "other");
+        let roles = |main: &str| {
+            h.api(
+                "POST",
+                "/api/agents/roles",
+                json!({"main_agent":main,"automatic":false}),
+            );
+        };
+        roles("planner");
+        let project = Uuid::new_v4();
+        h.api(
+            "POST",
+            "/api/projects",
+            json!({"project":{"id":project,"name":"Planning","directories":[h.0.path()]}}),
+        );
+        let requirement = h.requirement(project, "Planning");
+        let spec = h.api(
+            "POST",
+            "/api/specs",
+            json!({"requirement_id":requirement,"title":"Queue","description":"Plan"}),
+        )["spec"]
+            .clone();
+        let id = spec["id"].as_str().unwrap();
+        let first = h.api("POST", &format!("/api/specs/{id}/start"), Value::Null)["run"].clone();
+        h.wait(&first, &["completed"]);
+        let sid = first["session_id"].as_str().unwrap();
+        let path = format!("/api/sessions/{sid}/inbox");
+        h.api("POST", &format!("/api/sessions/{sid}/stop"), Value::Null);
+        let message = h.api(
+            "POST",
+            &path,
+            json!({"delivery_mode":"queue","body":"target-check","idempotency_key":Uuid::new_v4()}),
+        );
+        let expected = match change {
+            "phase" => {
+                let file =
+                    h.0.path()
+                        .join("specs")
+                        .join(spec["directory"].as_str().unwrap())
+                        .join(".spec-state.json");
+                let mut progress: Value =
+                    serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+                progress["phase"] = json!("design");
+                std::fs::write(file, progress.to_string()).unwrap();
+                "阶段"
+            }
+            "agent" => {
+                roles("other");
+                "主 Agent"
+            }
+            "session" => {
+                let switched = h.api(
+                    "POST",
+                    &format!("/api/specs/{id}/sessions"),
+                    json!({"session_id":null}),
+                );
+                assert_ne!(switched["session_id"], sid);
+                "会话"
+            }
+            "delete" => {
+                h.api("DELETE", &format!("/api/specs/{id}"), Value::Null);
+                "已删除"
+            }
+            _ => unreachable!(),
+        };
+        h.api("POST", &format!("{path}/resume"), Value::Null);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let paused = loop {
+            let inbox = h.api("GET", &path, Value::Null);
+            if inbox["session_state"]["auto_dispatch_paused"] == true {
+                break inbox;
+            }
+            assert!(Instant::now() < deadline, "{change}: {inbox}");
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert!(
+            paused["session_state"]["pause_reason"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{change}: {paused}"
+        );
+        assert_eq!(paused["messages"][0]["state"], "queued");
+        assert_eq!(paused["deliveries"], json!([]));
+        let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
+        assert!(!trace.contains("target-check"));
+        let msg = message["message"]["id"].as_str().unwrap();
+        h.api("DELETE", &format!("{path}/{msg}"), Value::Null);
+        assert_eq!(
+            h.api("GET", &path, Value::Null)["session_state"]["auto_dispatch_paused"],
+            false
+        );
+        eprintln!("changed={change} inbox={msg} delivered=0");
+    }
+}
+
+#[test]
+fn acp_inbox_intent_replay_checks_original_body_and_explicit_config() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "coder");
+    let run = h.start("coder", "approval", None);
+    h.wait(&run, &["waiting_approval"]);
+    let sid = run["session_id"].as_str().unwrap();
+    let path = format!("/api/sessions/{sid}/inbox");
+    let key = Uuid::new_v4();
+    let body = json!({"delivery_mode":"queue","body":"original","idempotency_key":key,"config_snapshot":{"model":"small"}});
+    let first = h.api("POST", &path, body.clone());
+    let mut conflict = body.clone();
+    conflict["config_snapshot"]["model"] = json!("large");
+    assert_eq!(h.http("POST", &path, conflict).0, 400);
+    let id = first["message"]["id"].as_str().unwrap();
+    h.api("PATCH", &format!("{path}/{id}"), json!({"body":"edited"}));
+    let replay = h.api("POST", &path, body.clone());
+    assert_eq!(replay["created"], false);
+    assert_eq!(replay["message"]["body"], "edited");
+    h.api("DELETE", &format!("{path}/{id}"), Value::Null);
+    let replay = h.api("POST", &path, body.clone());
+    assert_eq!(replay["message"]["state"], "withdrawn");
+    assert_eq!(
+        h.api("GET", &format!("{path}/intent/{key}"), Value::Null)["message"]["id"],
+        id
+    );
+    let mut second = body;
+    second["idempotency_key"] = json!(Uuid::new_v4());
+    assert_ne!(h.api("POST", &path, second)["message"]["id"], id);
+    h.control(&run, "cancel", json!({}));
+}
+
+#[test]
+fn acp_inbox_crash_recovery_and_permission_change_preserve_original_intent() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "coder");
+    let mut cfg: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "coder"])).unwrap();
+    let trace = h.0.path().join("delivery-trace");
+    cfg["env"]["REIN_FAKE_TRACE"] = json!(trace);
+    cfg["permissions"] = json!("full_access");
+    h.api("PUT", "/api/agents/coder", cfg);
+    let initial = h.start("coder", "start", None);
+    h.wait(&initial, &["completed"]);
+    let sid = initial["session_id"].as_str().unwrap();
+    let path = format!("/api/sessions/{sid}/inbox");
+    let body =
+        json!({"delivery_mode":"queue","body":"once-only", "idempotency_key":Uuid::new_v4()});
+    h.crash_and_restart();
+    let key = body["idempotency_key"].as_str().unwrap().to_owned();
+    let lookup = format!("{path}/intent/{key}");
+    assert!(h.api("GET", &lookup, Value::Null)["message"].is_null());
+    h.api("POST", &format!("/api/sessions/{sid}/stop"), Value::Null);
+    let first = h.api("POST", &path, body.clone());
+    h.crash_and_restart();
+    let replay = h.api("POST", &path, body.clone());
+    assert_eq!(replay["created"], false);
+    assert_eq!(first["message"]["id"], replay["message"]["id"]);
+    assert_eq!(replay["message"]["state"], "queued");
+    h.api("POST", &format!("{path}/resume"), Value::Null);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let delivered = loop {
+        let inbox = h.api("GET", &path, Value::Null);
+        if inbox["messages"][0]["state"] == "delivered" {
+            break inbox;
+        }
+        assert!(Instant::now() < deadline, "{inbox}");
+        thread::sleep(Duration::from_millis(20));
+    };
+    h.crash_and_restart();
+    assert_eq!(h.api("POST", &path, body)["message"]["state"], "delivered");
+    assert_eq!(
+        h.api("GET", &path, Value::Null)["deliveries"],
+        delivered["deliveries"]
+    );
+    let records = std::fs::read_to_string(&trace).unwrap();
+    let prompts = records
+        .lines()
+        .filter(|line| line.contains("session/prompt"))
+        .count();
+    assert_eq!(prompts, 2);
+    assert_eq!(records.matches("once-only").count(), 1);
+    let delivery = &delivered["deliveries"][0];
+    eprintln!(
+        "request={key} inbox={} delivery={} run={} attempt={} prompts={prompts}",
+        first["message"]["id"], delivery["id"], delivery["run_id"], delivery["attempt_id"]
+    );
+    h.api("POST", &format!("/api/sessions/{sid}/stop"), Value::Null);
+    for (body, patch, reason) in [
+        ("old permissions", json!({"permissions":"workspace_write"}), "审批策略"),
+        ("old native mode", json!({"mode":"read-only"}), "权限模式"),
+        ("old isolation", json!({"require_file_isolation":true}), "文件隔离"),
+    ] {
+        let queued = h.api(
+            "POST",
+            &path,
+            json!({"delivery_mode":"queue","body":body,"config_snapshot":{"require_file_isolation":false}}),
+        );
+        let id = queued["message"]["id"].as_str().unwrap();
+        if body == "old permissions" {
+            assert_eq!(queued["message"]["config_snapshot"]["permissions"], "full_access");
+        }
+        h.api(
+            "PUT",
+            &format!("/api/sessions/{sid}/config"),
+            json!({"config":patch}),
+        );
+        h.api("POST", &format!("{path}/resume"), Value::Null);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let inbox = h.api("GET", &path, Value::Null);
+            if inbox["session_state"]["auto_dispatch_paused"] == true {
+                assert!(inbox["session_state"]["pause_reason"].as_str().unwrap().contains(reason), "{inbox}");
+                assert_eq!(inbox["messages"].as_array().unwrap().last().unwrap()["state"], "queued");
+                assert_eq!(inbox["deliveries"], delivered["deliveries"]);
+                break;
+            }
+            assert!(Instant::now() < deadline, "{inbox}");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!std::fs::read_to_string(&trace).unwrap().contains(body));
+        h.api("DELETE", &format!("{path}/{id}"), Value::Null);
+        h.api("POST", &format!("/api/sessions/{sid}/stop"), Value::Null);
+    }
+}
+
+#[test]
+fn acp_inbox_crash_after_steer_receive_before_ack_never_resends() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "coder");
+    let gate = h.0.path().join("hold-ack");
+    std::fs::write(&gate, "").unwrap();
+    let trace = h.0.path().join("steer-trace");
+    let mut cfg: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "coder"])).unwrap();
+    cfg["env"] = json!({
+        "REIN_FAKE_ACP_VERSION":"2", "REIN_FAKE_TRACE":trace,
+        "REIN_FAKE_STEER_BARRIER":gate, "REIN_FAKE_STEER_WINDOW_MS":"15000"
+    });
+    h.api("PUT", "/api/agents/coder", cfg);
+    let run = h.start("coder", "steer-window", None);
+    let sid = run["session_id"].as_str().unwrap();
+    let path = format!("/api/sessions/{sid}/inbox");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.api("GET", &path, Value::Null)["session_state"]["available_actions"]["steer"]["enabled"]
+        != true
+    {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let key = Uuid::new_v4();
+    let intent = json!({"delivery_mode":"steer","body":"awaiting-ack","idempotency_key":key});
+    thread::scope(|scope| {
+        let pending = scope.spawn(|| {
+            let response = tokio::runtime::Runtime::new().unwrap().block_on(async {
+                reqwest::Client::new()
+                    .post(format!("{}{path}", h.url()))
+                    .json(&intent)
+                    .send()
+                    .await
+            });
+            assert!(response.is_err(), "expected interrupted HTTP response");
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(&trace)
+            .unwrap_or_default()
+            .contains("awaiting-ack")
+        {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        let before = h.api("GET", &path, Value::Null);
+        assert_eq!(before["messages"][0]["state"], "delivering");
+        assert_eq!(before["deliveries"][0]["state"], "sending");
+        h.crash_and_restart();
+        // The original connection can close before an HTTP status is returned.
+        pending.join().unwrap();
+    });
+    let replay = h.api("POST", &path, intent);
+    assert_eq!(replay["created"], false);
+    assert_eq!(replay["message"]["state"], "uncertain");
+    let after = h.api("GET", &path, Value::Null);
+    assert_eq!(after["session_state"]["auto_dispatch_paused"], true);
+    assert_eq!(after["deliveries"][0]["state"], "uncertain");
+    assert_eq!(
+        h.http("POST", &format!("{path}/resume"), Value::Null).0,
+        400
+    );
+    assert_eq!(
+        std::fs::read_to_string(trace)
+            .unwrap()
+            .matches("awaiting-ack")
+            .count(),
+        1
+    );
+    let delivery = &after["deliveries"][0];
+    eprintln!(
+        "request={key} inbox={} delivery={} run={} attempt={} state=uncertain receives=1",
+        replay["message"]["id"], delivery["id"], delivery["run_id"], delivery["attempt_id"]
+    );
+}
+
+#[test]
+fn acp_inbox_stop_while_steer_ack_is_pending_preserves_queue_and_prevents_replay() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "coder");
+    let gate = h.0.path().join("hold-ack");
+    std::fs::write(&gate, "").unwrap();
+    let trace = h.0.path().join("steer-trace");
+    let mut cfg: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "coder"])).unwrap();
+    cfg["env"] = json!({
+        "REIN_FAKE_ACP_VERSION":"2", "REIN_FAKE_TRACE":trace,
+        "REIN_FAKE_STEER_BARRIER":gate, "REIN_FAKE_STEER_WINDOW_MS":"15000"
+    });
+    h.api("PUT", "/api/agents/coder", cfg);
+    let run = h.start("coder", "steer-window", None);
+    let sid = run["session_id"].as_str().unwrap();
+    let path = format!("/api/sessions/{sid}/inbox");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.api("GET", &path, Value::Null)["session_state"]["available_actions"]["steer"]["enabled"]
+        != true
+    {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let key = Uuid::new_v4();
+    let intent = json!({"delivery_mode":"steer","body":"race-ack","idempotency_key":key});
+    h.api(
+        "POST",
+        &path,
+        json!({"delivery_mode":"queue","body":"hold-queue"}),
+    );
+    thread::scope(|scope| {
+        let pending = scope.spawn(|| h.http("POST", &path, intent.clone()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(&trace)
+            .unwrap_or_default()
+            .contains("race-ack")
+        {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        let stopped =
+            scope.spawn(|| h.api("POST", &format!("/api/sessions/{sid}/stop"), Value::Null));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while h.api("GET", &path, Value::Null)["session_state"]["auto_dispatch_paused"] != true {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::remove_file(&gate).unwrap();
+        stopped.join().unwrap();
+        let status = pending.join().unwrap().0;
+        assert!(matches!(status, 200 | 400));
+    });
+    let after = h.api("GET", &path, Value::Null);
+    assert_eq!(after["session_state"]["auto_dispatch_paused"], true);
+    assert_eq!(after["messages"][0]["state"], "queued");
+    assert!(matches!(
+        after["messages"][1]["state"].as_str(),
+        Some("accepted" | "uncertain")
+    ));
+    let replay = h.api("POST", &path, intent);
+    assert_eq!(replay["created"], false);
+    assert_eq!(replay["message"]["id"], after["messages"][1]["id"]);
+    let records = std::fs::read_to_string(&trace).unwrap();
+    assert_eq!(records.matches("race-ack").count(), 1);
+    assert!(!records.contains("hold-queue"));
+    let delivery = &after["deliveries"][0];
+    eprintln!(
+        "request={key} inbox={} delivery={} run={} attempt={} state={} receives=1",
+        replay["message"]["id"],
+        delivery["id"],
+        delivery["run_id"],
+        delivery["attempt_id"],
+        replay["message"]["state"]
+    );
+}
+
+#[test]
 fn acp_inbox_dispatch_recovers_and_slow_steer_does_not_lock_workflow() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
@@ -6833,12 +8008,13 @@ fn acp_inbox_dispatch_recovers_and_slow_steer_does_not_lock_workflow() {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(20));
     }
+    let steer = json!({"delivery_mode":"steer","body":"delayed ack","idempotency_key":Uuid::new_v4()});
     thread::scope(|scope| {
         let pending = scope.spawn(|| {
             h.api(
                 "POST",
                 &inbox_path,
-                json!({"delivery_mode":"steer","body":"delayed ack"}),
+                steer.clone(),
             )
         });
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -6861,6 +8037,10 @@ fn acp_inbox_dispatch_recovers_and_slow_steer_does_not_lock_workflow() {
         h.wait(&run, &["completed", "failed"])["run"]["state"],
         "completed"
     );
+
+    let replay = h.api("POST",&inbox_path,steer);
+    assert_eq!(replay["created"],false);
+    assert_eq!(std::fs::read_to_string(&trace).unwrap().matches("delayed ack").count(),1);
 
     let auto_run = h.start("recover-v2", "autonomous-after-idle", Some(sid));
     assert_eq!(
@@ -8244,8 +9424,156 @@ fn acp_quota_context_turn_usage_cost_dedup_fork_exhausted_and_cli() {
     assert!((t_usage["cost_by_currency"]["USD"].as_f64().unwrap() - 0.04).abs() < 1e-6);
 }
 
-#[test]
-fn system_one_shadow_confirmed_actions_and_discussion_use_durable_group_routes() {
+struct SystemOneFixture {
+    _runtime: tokio::runtime::Runtime,
+    h: Harness,
+    requirement: Uuid,
+    path: String,
+    url: String,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    saved: Value,
+}
+
+impl SystemOneFixture {
+    fn prompts(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.h.0.path().join("agent-trace.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|entry| entry["method"] == "session/prompt")
+            .map(|entry| entry["details"]["prompt"].clone())
+            .collect()
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn configure(&self, enabled: bool, require_confirmation: bool) {
+        let settings = self.h.api(
+            "PUT",
+            "/api/decision/settings",
+            json!({
+                "enabled": enabled,
+                "require_confirmation": require_confirmation,
+                "url": self.url,
+                "api_key": "mock"
+            }),
+        );
+        assert_eq!(settings["enabled"], enabled);
+        assert_eq!(settings["require_confirmation"], require_confirmation);
+    }
+
+    fn restore(&self) {
+        let mut settings = self.saved.clone();
+        settings.as_object_mut().unwrap().remove("api_key_hint");
+        settings["api_key"] = json!("");
+        assert_eq!(
+            self.h.api("PUT", "/api/decision/settings", settings),
+            self.saved
+        );
+        assert_eq!(
+            self.h.api("GET", "/api/decision/settings", Value::Null),
+            self.saved
+        );
+    }
+
+    fn post(&self, content: &str) -> Value {
+        self.h.api("POST", &self.path, system_one_message(content))
+    }
+
+    fn wait_route(&self, message: &Value, status: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let group = self.h.api("GET", &self.path, Value::Null);
+            if let Some(route) = group["routes"].as_array().unwrap().iter().find(|route| {
+                route["message_id"] == message["message_id"] && route["status"] == status
+            }) {
+                return route.clone();
+            }
+            assert!(Instant::now() < deadline, "waiting for {status}: {group}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn control(&self, message: &Value, command: &str) -> Value {
+        self.h
+            .api("POST", &self.endpoint(message), json!({"command": command}))
+    }
+
+    fn endpoint(&self, message: &Value) -> String {
+        format!(
+            "{}/routes/{}",
+            self.path,
+            message["message_id"].as_str().unwrap()
+        )
+    }
+}
+
+fn system_one_message(content: &str) -> Value {
+    json!({
+        "request_id": Uuid::new_v4(),
+        "routing": "auto",
+        "parts": [{"type":"mention","agent_id":"worker"},{"type":"text","text":content}]
+    })
+}
+
+async fn system_one_answers(body: &Value) -> Value {
+    let message = body["state"]["message"].as_str().unwrap_or("");
+    if message.contains("slow route") {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+    }
+    if message.contains("invalid response") {
+        return json!({"answers":{}});
+    }
+    let create = message.contains("create login")
+        || message.contains("实现登录") && !message.contains("多久") && !message.contains("先别");
+    let mut answers = serde_json::Map::new();
+    for (key, question) in body["questions"].as_object().unwrap() {
+        let criteria = question["criteria"].as_object().unwrap();
+        let selected = match key.as_str() {
+            "intent" if create => "create_task",
+            "intent" if message.contains("status of login") => "task_status",
+            "intent" if message.contains("discuss topic") => "discuss",
+            "intent" => "consult",
+            "atomic" if create => "yes",
+            "atomic" => "no",
+            "interaction" if message.contains("discuss topic") => "discussion",
+            "interaction" => "single",
+            "continuity" if message.contains("那性能呢") => "continue",
+            "continuity" => "new",
+            "recipient" if message.contains("那性能呢") => criteria
+                .iter()
+                .find(|(_, value)| **value == "worker")
+                .map(|(key, _)| key.as_str())
+                .unwrap_or("none"),
+            "state" => "summary",
+            "discussion_context" if message.contains("补充约束") => "continue",
+            _ => "none",
+        };
+        assert!(criteria.contains_key(selected), "{key} {selected}");
+        let probabilities: serde_json::Map<String, Value> = criteria
+            .keys()
+            .map(|option| {
+                (
+                    option.clone(),
+                    json!(if option == selected { 1.0 } else { 0.0 }),
+                )
+            })
+            .collect();
+        let confidence = if key == "intent" && message.contains("那性能呢") {
+            0.82
+        } else {
+            0.99
+        };
+        answers.insert(key.clone(), json!({
+            "type":"choice", "choice":selected, "confidence":confidence, "probabilities":probabilities
+        }));
+    }
+    json!({"answers":answers})
+}
+
+fn system_one_fixture() -> SystemOneFixture {
     use axum::{Json, Router, routing::post};
     use std::sync::{
         Arc,
@@ -8258,46 +9586,19 @@ fn system_one_shadow_confirmed_actions_and_discussion_use_durable_group_routes()
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = calls.clone();
     runtime.spawn(async move {
-        let listener=tokio::net::TcpListener::from_std(listener).unwrap();
-        axum::serve(listener, Router::new().route("/systemone",post(move |headers:axum::http::HeaderMap,Json(body):Json<Value>| {
-            let counted=counted.clone();
-            async move {
-                assert_eq!(headers["authorization"],"Bearer mock");
-                assert_eq!(headers["ark-beta-systemone-api"],"true");
-                counted.fetch_add(1,Ordering::SeqCst);
-                let message=body["state"]["message"].as_str().unwrap_or("");
-                if message.contains("slow route") {tokio::time::sleep(Duration::from_millis(800)).await;}
-
-                if message.contains("invalid response") {
-                    return Json(json!({"answers":{}}));
-                }
-                let mut answers=serde_json::Map::new();
-                for (key,question) in body["questions"].as_object().unwrap() {
-                    let criteria=question["criteria"].as_object().unwrap();
-                    let selected=match key.as_str() {
-                        "intent" if message.contains("create login") || message.contains("实现登录") && !message.contains("多久") && !message.contains("先别")=>"create_task",
-                        "intent" if message.contains("status of login")=>"task_status",
-                        "intent" if message.contains("discuss topic")=>"discuss",
-                        "intent"=>"consult",
-                        "atomic" if message.contains("create login") || message.contains("实现登录") && !message.contains("多久") && !message.contains("先别")=>"yes",
-                        "atomic"=>"no",
-                        "interaction" if message.contains("discuss topic")=>"discussion",
-                        "interaction"=>"single",
-                         "continuity" if message.contains("那性能呢")=>"continue",
-                        "continuity"=>"new",
-                        "recipient" if message.contains("那性能呢")=>criteria.iter().find(|(_,value)|**value=="worker").map(|(key,_)|key.as_str()).unwrap_or("none"),
-                        "state"=>"summary",
-                        "discussion_context" if message.contains("补充约束")=>"continue",
-                        _=>"none",
-                    };
-                    assert!(criteria.contains_key(selected),"{key} {selected}");
-                    let probabilities:serde_json::Map<String,Value>=criteria.keys().map(|option|(option.clone(),json!(if option==selected {1.0}else{0.0}))).collect();
-                    let confidence=if key=="intent" && message.contains("那性能呢"){0.82}else{0.99};
-                    answers.insert(key.clone(),json!({"type":"choice","choice":selected,"confidence":confidence,"probabilities":probabilities}));
-                }
-                Json(json!({"answers":answers}))
-            }
-        }))).await.unwrap();
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        let router = Router::new().route(
+            "/systemone",
+            post(
+                move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
+                    assert_eq!(headers["authorization"], "Bearer mock");
+                    assert_eq!(headers["ark-beta-systemone-api"], "true");
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    async move { Json(system_one_answers(&body).await) }
+                },
+            ),
+        );
+        axum::serve(listener, router).await.unwrap();
     });
 
     let h = Harness::new();
@@ -8313,86 +9614,263 @@ fn system_one_shadow_confirmed_actions_and_discussion_use_durable_group_routes()
     h.api("POST","/api/projects",json!({"project":{"id":project,"name":"Decision test","directories":[h.0.path().join("worker")]}}));
     let requirement = h.requirement(project, "Group decisions");
     let path = format!("/api/requirements/{requirement}/chat");
-    let config = |enabled: bool, shadow: bool| {
-        h.api("PUT","/api/decision/settings",json!({"enabled":enabled,"shadow":shadow,"url":format!("http://{address}/systemone"),"api_key":"mock"}))
-    };
-    let post = |content: &str| {
-        h.api("POST",&path,json!({"request_id":Uuid::new_v4(),"routing":"auto","parts":[{"type":"mention","agent_id":"worker"},{"type":"text","text":content}]}))
-    };
-    let wait_route = |message: &Value, status: &str| {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            let group = h.api("GET", &path, Value::Null);
-            if let Some(route) = group["routes"].as_array().unwrap().iter().find(|route| {
-                route["message_id"] == message["message_id"] && route["status"] == status
-            }) {
-                break route.clone();
-            }
-            assert!(Instant::now() < deadline, "waiting for {status}: {group}");
-            thread::sleep(Duration::from_millis(50));
-        }
-    };
-    config(false, true);
-    let plain = post("create login");
-    h.group_reply(requirement, &plain);
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    config(true, true);
-    let shadow = post("create login");
-    wait_route(&shadow, "dispatched");
-    h.group_reply(requirement, &shadow);
+    let saved = h.api("GET", "/api/decision/settings", Value::Null);
+    assert_eq!(saved["enabled"], false);
+    assert_eq!(saved["require_confirmation"], false);
+    assert!(saved["api_key_hint"].is_null());
+    SystemOneFixture {
+        _runtime: runtime,
+        h,
+        requirement,
+        path,
+        url: format!("http://{address}/systemone"),
+        calls,
+        saved,
+    }
+}
+
+#[test]
+fn system_one_disabled_uses_basic_routes_and_rejects_unknown_settings() {
+    let fixture = system_one_fixture();
+    let h = &fixture.h;
+    let (status, error) = h.http(
+        "PUT",
+        "/api/decision/settings",
+        json!({"url":fixture.url, "enabled":true, "shadow":false}),
+    );
+    assert_eq!(status, 422);
+    assert!(
+        error["text"]
+            .as_str()
+            .unwrap()
+            .contains("unknown field `shadow`")
+    );
+    assert_eq!(
+        h.api("GET", "/api/decision/settings", Value::Null),
+        fixture.saved
+    );
+    let message = fixture.post("create login");
+    let run = h.group_reply(fixture.requirement, &message);
+    assert_eq!(h.get(&run)["agent_id"], "worker");
+    assert_eq!(fixture.prompts().len(), 1);
+    assert_eq!(fixture.calls(), 0);
     assert!(h.workflow()["tasks"].as_array().unwrap().is_empty());
-    config(true, false);
-    let create = post("create login");
-    let route = wait_route(&create, "awaiting_confirmation");
+    let defaults = h.api(
+        "PUT",
+        "/api/decision/settings",
+        json!({"url":fixture.url, "enabled":true, "api_key":"mock"}),
+    );
+    assert_eq!(defaults["require_confirmation"], false);
+    fixture.restore();
+}
+
+#[test]
+fn system_one_auto_confirms_and_starts_once_after_replay_and_restart() {
+    let fixture = system_one_fixture();
+    let h = &fixture.h;
+    fixture.configure(true, false);
+    let body = system_one_message("create login");
+    let message = h.api("POST", &fixture.path, body.clone());
+    let route = fixture.wait_route(&message, "dispatched");
+    assert_eq!(route["action"]["task_id"], message["message_id"]);
+    assert_eq!(route["action"]["agent_id"], "worker");
+    assert_eq!(route["recipients"], json!([]));
+    let done = h.wait_workflow(|state| state["tasks"][0]["status"] == "done");
+    let task = &done["tasks"][0];
+    assert_eq!(task["id"], message["message_id"]);
+    assert_eq!(task["preferred_agent"], "worker");
+    assert_eq!(task["attempt"], 1);
+    let run = task["last_run_id"].as_str().unwrap();
+    assert_eq!(
+        h.api("GET", &format!("/api/runs/{run}"), Value::Null)["agent_id"],
+        "worker"
+    );
+    for restart in [false, true] {
+        if restart {
+            h.ok(&["daemon", "stop"]);
+            h.ok(&["daemon", "start"]);
+        }
+        assert_eq!(h.api("POST", &fixture.path, body.clone()), message);
+        let tasks = h.workflow()["tasks"].clone();
+        assert_eq!(tasks.as_array().unwrap().len(), 1);
+        assert_eq!(tasks[0]["attempt"], 1);
+        assert_eq!(tasks[0]["last_run_id"], run);
+        let audit = h.api(
+            "GET",
+            &format!("{}/decision-audit", fixture.path),
+            Value::Null,
+        );
+        assert_eq!(audit["entries"].as_array().unwrap().len(), 1);
+        let entry = &audit["entries"][0];
+        assert_eq!(entry["message_id"], message["message_id"]);
+        assert_eq!(entry["status"], "dispatched");
+        assert_eq!(entry["action"]["task_id"], task["id"]);
+        assert_eq!(
+            entry["decision"]["answers"]["intent"]["choice"],
+            "create_task"
+        );
+        assert_eq!(fixture.calls(), 1);
+        assert_eq!(fixture.prompts().len(), 1);
+    }
+    eprintln!(
+        "request={} task={} run={run} attempts=1 calls=1 prompts=1",
+        body["request_id"], task["id"]
+    );
+    fixture.restore();
+}
+
+#[test]
+fn system_one_manual_confirmation_and_discussion_use_durable_group_routes() {
+    let fixture = system_one_fixture();
+    let h = &fixture.h;
+    let path = &fixture.path;
+    let requirement = fixture.requirement;
+    fixture.configure(true, true);
+    let direct = h.group_post(requirement, "create login", Some("worker"));
+    let member = h.group_reply(requirement, &direct);
+    assert_eq!(h.get(&member)["agent_id"], "worker");
+    let prompts = fixture.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Rein execution role: Group.")
+    );
+    assert_eq!(fixture.calls(), 0);
+    let cancelled = fixture.post("create login to cancel");
+    fixture.wait_route(&cancelled, "awaiting_confirmation");
+    assert!(h.workflow()["tasks"].as_array().unwrap().is_empty());
+    fixture.control(&cancelled, "cancel");
+    fixture.wait_route(&cancelled, "cancelled");
+    assert_eq!(
+        h.http(
+            "POST",
+            &fixture.endpoint(&cancelled),
+            json!({"command":"confirm"})
+        )
+        .0,
+        400
+    );
+    assert!(h.workflow()["tasks"].as_array().unwrap().is_empty());
+
+    let outsider = h.api("POST", path, json!({
+        "request_id": Uuid::new_v4(), "routing":"auto",
+        "parts":[{"type":"mention","agent_id":"coordinator"},{"type":"text","text":"create login"}]
+    }));
+    let route = fixture.wait_route(&outsider, "dispatched");
+    assert_ne!(route["action"]["kind"], "create_task");
+    assert_eq!(
+        h.get(&h.group_reply(requirement, &outsider))["agent_id"],
+        "coordinator"
+    );
+    assert!(h.workflow()["tasks"].as_array().unwrap().is_empty());
+    assert_eq!(fixture.calls(), 2);
+    assert_eq!(fixture.prompts().len(), 2);
+
+    let stale = fixture.post("create login with changed roles");
+    fixture.wait_route(&stale, "awaiting_confirmation");
+    let roles = h.api("GET", "/api/agents/roles", Value::Null)["settings"].clone();
+    let mut changed = roles.clone();
+    changed["coding_agents"] = json!([]);
+    h.api("POST", "/api/agents/roles", changed);
+    let (status, error) = h.http(
+        "POST",
+        &fixture.endpoint(&stale),
+        json!({"command":"confirm_start"}),
+    );
+    assert_eq!(status, 400);
+    assert!(
+        error["error"].as_str().unwrap().contains("执行人不在角色池"),
+        "{error}"
+    );
+    assert!(h.workflow()["tasks"].as_array().unwrap().is_empty());
+    fixture.control(&stale, "cancel");
+    h.api("POST", "/api/agents/roles", roles);
+
+    let create = fixture.post("create login");
+    let route = fixture.wait_route(&create, "awaiting_confirmation");
     assert_eq!(route["action"]["agent_id"], "worker");
     assert!(h.workflow()["tasks"].as_array().unwrap().is_empty());
-    let confirm = format!("{path}/routes/{}", create["message_id"].as_str().unwrap());
-    let receipt = h.api("POST", &confirm, json!({"command":"confirm"}));
+    let receipt = fixture.control(&create, "confirm");
     assert_eq!(receipt["status"], "dispatched");
-    h.api("POST", &confirm, json!({"command":"confirm"}));
+    assert_eq!(fixture.control(&create, "confirm"), receipt);
+    assert_eq!(fixture.control(&create, "confirm_start"), receipt);
     let workflow = h.workflow();
     let tasks = workflow["tasks"].as_array().unwrap();
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0]["preferred_agent"], "worker");
-    let task_id = tasks[0]["id"].as_str().unwrap();
-    let query=h.api("POST",&path,json!({"request_id":Uuid::new_v4(),"routing":"auto","parts":[{"type":"reference","kind":"task","id":task_id,"label":"login"},{"type":"text","text":" status of login"}]}));
+    assert_eq!(tasks[0]["paused"], true);
+    assert_eq!(tasks[0]["attempt"], 0);
+    assert!(tasks[0]["last_run_id"].is_null());
     assert_eq!(
-        wait_route(&query, "dispatched")["action"]["kind"],
+        fixture.wait_route(&create, "dispatched")["recipients"],
+        json!([])
+    );
+    assert_eq!(fixture.calls(), 4);
+    assert_eq!(fixture.prompts().len(), 2);
+    let task_id = tasks[0]["id"].as_str().unwrap();
+    assert_eq!(tasks[0]["id"], create["message_id"]);
+    let query = h.api(
+        "POST",
+        path,
+        json!({
+            "request_id": Uuid::new_v4(), "routing":"auto",
+            "parts": [
+                {"type":"reference","kind":"task","id":task_id,"label":"login"},
+                {"type":"text","text":" status of login"}
+            ]
+        }),
+    );
+    assert_eq!(
+        fixture.wait_route(&query, "dispatched")["action"]["kind"],
         "task_status"
     );
-    let fallback = post("invalid response");
-    wait_route(&fallback, "dispatched");
-    h.group_reply(requirement, &fallback);
-    let consult = post("how long would login take?");
-    wait_route(&consult, "dispatched");
+    let fallback = fixture.post("invalid response");
+    assert_eq!(
+        fixture.wait_route(&fallback, "dispatched")["fallback"],
+        true
+    );
+    assert_eq!(
+        h.get(&h.group_reply(requirement, &fallback))["agent_id"],
+        "worker"
+    );
+    let consult = fixture.post("how long would login take?");
+    fixture.wait_route(&consult, "dispatched");
     h.group_reply(requirement, &consult);
     assert_eq!(h.workflow()["tasks"].as_array().unwrap().len(), 1);
 
     for text in ["实现登录需要多久？", "先别实现登录"] {
-        let message = post(text);
-        wait_route(&message, "dispatched");
+        let message = fixture.post(text);
+        fixture.wait_route(&message, "dispatched");
         h.group_reply(requirement, &message);
     }
     assert_eq!(h.workflow()["tasks"].as_array().unwrap().len(), 1);
-    let continued=h.api("POST",&path,json!({"request_id":Uuid::new_v4(),"routing":"auto","parts":[{"type":"text","text":"那性能呢？"}]}));
+    let continued = h.api(
+        "POST",
+        path,
+        json!({
+            "request_id": Uuid::new_v4(), "routing":"auto",
+            "parts": [{"type":"text","text":"那性能呢？"}]
+        }),
+    );
     assert_eq!(
-        wait_route(&continued, "dispatched")["action"]["kind"],
+        fixture.wait_route(&continued, "dispatched")["action"]["kind"],
         "continue"
     );
     assert_eq!(
         h.get(&h.group_reply(requirement, &continued))["agent_id"],
         "worker"
     );
-    let cancel = post("slow route create login");
-    let endpoint = format!("{path}/routes/{}", cancel["message_id"].as_str().unwrap());
-    h.api("POST", &endpoint, json!({"command":"cancel"}));
-    wait_route(&cancel, "cancelled");
-    let restart = post("slow route consult");
+    let cancel = fixture.post("slow route create login");
+    fixture.control(&cancel, "cancel");
+    fixture.wait_route(&cancel, "cancelled");
+    let restart = fixture.post("slow route consult");
     h.ok(&["daemon", "stop"]);
     h.ok(&["daemon", "start"]);
-    wait_route(&restart, "dispatched");
+    fixture.wait_route(&restart, "dispatched");
     h.group_reply(requirement, &restart);
-    let history = h.api("GET", &path, Value::Null);
+    let history = h.api("GET", path, Value::Null);
     assert_eq!(
         history["messages"]
             .as_array()
@@ -8411,19 +9889,41 @@ fn system_one_shadow_confirmed_actions_and_discussion_use_durable_group_routes()
             .count(),
         1
     );
-    config(false, true);
-    let stopped=h.api("POST",&path,json!({"request_id":Uuid::new_v4(),"target":{"type":"discussion"},"parts":[{"type":"mention","agent_id":"worker"},{"type":"mention","agent_id":"coordinator"},{"type":"text","text":" stop this discussion"}]}));
+    fixture.configure(false, true);
+    let stopped = h.api(
+        "POST",
+        path,
+        json!({
+            "request_id": Uuid::new_v4(), "target":{"type":"discussion"},
+            "parts": [
+                {"type":"mention","agent_id":"worker"},
+                {"type":"mention","agent_id":"coordinator"},
+                {"type":"text","text":" stop this discussion"}
+            ]
+        }),
+    );
     let stop_path = format!(
         "{path}/discussions/{}",
         stopped["message_id"].as_str().unwrap()
     );
     h.api("POST", &stop_path, json!({"command":"stop"}));
     h.api("POST", &stop_path, json!({"command":"stop"}));
-    assert!(h.api("GET", &path, Value::Null)["discussion"].is_null());
-    let discussed=h.api("POST",&path,json!({"request_id":Uuid::new_v4(),"target":{"type":"discussion"},"parts":[{"type":"mention","agent_id":"worker"},{"type":"mention","agent_id":"coordinator"},{"type":"text","text":" explicit discussion"}]}));
+    assert!(h.api("GET", path, Value::Null)["discussion"].is_null());
+    let discussed = h.api(
+        "POST",
+        path,
+        json!({
+            "request_id": Uuid::new_v4(), "target":{"type":"discussion"},
+            "parts": [
+                {"type":"mention","agent_id":"worker"},
+                {"type":"mention","agent_id":"coordinator"},
+                {"type":"text","text":" explicit discussion"}
+            ]
+        }),
+    );
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        let history = h.api("GET", &path, Value::Null);
+        let history = h.api("GET", path, Value::Null);
         if history["discussion"].is_null() {
             let messages = history["messages"].as_array().unwrap();
             let first = messages
@@ -8434,6 +9934,8 @@ fn system_one_shadow_confirmed_actions_and_discussion_use_durable_group_routes()
                 .iter()
                 .find(|m| m["reply_to"] == first["id"] && m["kind"] == "assistant")
                 .unwrap();
+            assert_eq!(first["agent_id"], "worker");
+            assert_eq!(first["record"]["run"]["session_id"], member["session_id"]);
             assert_ne!(first["agent_id"], second["agent_id"]);
             assert!(
                 messages
@@ -8448,15 +9950,26 @@ fn system_one_shadow_confirmed_actions_and_discussion_use_durable_group_routes()
         );
         thread::sleep(Duration::from_millis(100));
     }
-    config(true, false);
-    let smart=h.api("POST",&path,json!({"request_id":Uuid::new_v4(),"routing":"auto","parts":[{"type":"mention","agent_id":"worker"},{"type":"mention","agent_id":"coordinator"},{"type":"text","text":" discuss topic"}]}));
+    fixture.configure(true, true);
+    let smart = h.api(
+        "POST",
+        path,
+        json!({
+            "request_id": Uuid::new_v4(), "routing":"auto",
+            "parts": [
+                {"type":"mention","agent_id":"worker"},
+                {"type":"mention","agent_id":"coordinator"},
+                {"type":"text","text":" discuss topic"}
+            ]
+        }),
+    );
     assert_eq!(
-        wait_route(&smart, "dispatched")["action"]["kind"],
+        fixture.wait_route(&smart, "dispatched")["action"]["kind"],
         "discussion"
     );
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        let history = h.api("GET", &path, Value::Null);
+        let history = h.api("GET", path, Value::Null);
         if history["discussion"].is_null() {
             break;
         }
@@ -8467,21 +9980,81 @@ fn system_one_shadow_confirmed_actions_and_discussion_use_durable_group_routes()
         thread::sleep(Duration::from_millis(100));
     }
     assert_eq!(h.workflow()["tasks"].as_array().unwrap().len(), 1);
-    let start = post("create login and execute");
-    wait_route(&start, "awaiting_confirmation");
-    let endpoint = format!("{path}/routes/{}", start["message_id"].as_str().unwrap());
-    h.api("POST", &endpoint, json!({"command":"confirm_start"}));
-    h.api("POST", &endpoint, json!({"command":"confirm_start"}));
-    h.wait_workflow(|state| {
-        state["tasks"]
+    assert_eq!(h.workflow()["tasks"][0]["attempt"], 0);
+    let audit = h.api("GET", &format!("{path}/decision-audit"), Value::Null);
+    assert!(
+        audit["discussion_decisions"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|task| task["id"] == start["message_id"] && task["status"] == "done")
-    });
-    assert_eq!(h.workflow()["tasks"].as_array().unwrap().len(), 2);
+            .any(|turn| {
+                turn["discussion_id"] == smart["message_id"]
+                    && turn["decision"]["answers"]["state"]["choice"] == "summary"
+            })
+    );
+    eprintln!(
+        "task={task_id} attempts=0 calls={} discussion_decisions={}",
+        fixture.calls(),
+        audit["discussion_decisions"].as_array().unwrap().len()
+    );
+    fixture.restore();
 }
 
+#[test]
+fn system_one_confirm_start_requires_separate_tool_approval() {
+    let fixture = system_one_fixture();
+    let h = &fixture.h;
+    let worker = h.0.path().join("agents/worker.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&worker).unwrap()).unwrap();
+    config["permissions"] = json!("workspace_write");
+    std::fs::write(&worker, config.to_string()).unwrap();
+    fixture.configure(true, true);
+    let start = fixture.post("create login and execute");
+    fixture.wait_route(&start, "awaiting_confirmation");
+    assert!(h.workflow()["tasks"].as_array().unwrap().is_empty());
+    let id = start["message_id"].as_str().unwrap();
+    let directory = h.0.path().join("tasks").join(id);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("require-approval"), "").unwrap();
+    let receipt = fixture.control(&start, "confirm_start");
+    assert_eq!(receipt["status"], "dispatched");
+    let waiting =
+        h.wait_workflow(|state| state["tasks"][0]["execution_state"] == "waiting_approval");
+    let task = &waiting["tasks"][0];
+    assert_eq!(task["id"], id);
+    assert_eq!(task["agent_id"], "worker");
+    assert_eq!(task["attempt"], 1);
+    let run_id = task["run_id"].as_str().unwrap();
+    let record = h.api("GET", &format!("/api/runs/{run_id}"), Value::Null);
+    let interaction = &record["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["event"]["type"] == "interaction")
+        .unwrap()["event"];
+    assert_eq!(interaction["method"], "session/request_permission");
+    assert_eq!(fixture.control(&start, "confirm_start"), receipt);
+    assert_eq!(h.get(&record["run"])["run"]["state"], "waiting_approval");
+    assert_eq!(
+        h.control(
+            &record["run"],
+            "reply",
+            json!({
+                "interaction_id": interaction["interaction_id"], "response":{"option_id":"allow"}
+            })
+        )
+        .0,
+        200
+    );
+    let done = h.wait_workflow(|state| state["tasks"][0]["status"] == "done");
+    assert_eq!(done["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(done["tasks"][0]["attempt"], 1);
+    assert_eq!(done["tasks"][0]["last_run_id"], run_id);
+    assert_eq!(fixture.calls(), 1);
+    assert_eq!(fixture.prompts().len(), 1);
+    eprintln!("task={id} run={run_id} attempts=1 prompts=1 tool_approvals=1");
+    fixture.restore();
+}
 #[test]
 #[ignore = "uses the configured live System One API with synthetic messages"]
 fn system_one_live_synthetic_group_smoke() {
@@ -8500,7 +10073,8 @@ fn system_one_live_synthetic_group_smoke() {
     assert_eq!(url.host_str(), Some("ark.cn-beijing.volces.com"));
     assert_eq!(url.path().trim_end_matches('/'), "/api/v1/systemone");
     config["enabled"] = json!(true);
-    config["shadow"] = json!(false);
+    config.as_object_mut().unwrap().remove("shadow");
+    config["require_confirmation"] = json!(true);
     let h = Harness::new();
     let settings = h.0.path().join("decision.json");
     std::fs::write(&settings, serde_json::to_vec(&config).unwrap()).unwrap();

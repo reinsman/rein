@@ -441,6 +441,7 @@ fn with_list_options(cmd: clap::Command, parent: String) -> clap::Command {
         cmd = cmd.arg(
             Arg::new("cursor")
                 .long("cursor")
+                .allow_hyphen_values(true)
                 .help("Continue with pagination.next_cursor from the same query"),
         );
     }

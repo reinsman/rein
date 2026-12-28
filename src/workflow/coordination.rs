@@ -182,8 +182,7 @@ impl Workflow {
                         title,
                         description,
                         role,
-                        Some(key),
-                        Some(origin),
+                        (Some(key), Some(origin)),
                         None,
                     )
                     .await?;

@@ -697,6 +697,7 @@ impl AcpRuntime {
             );
             tokio::pin!(execution);
             let mut result = None;
+            let mut mode_drift = false;
             let mut open = true;
             loop {
                 let next = if result.is_some() {
@@ -799,16 +800,22 @@ impl AcpRuntime {
                         stream.state(event::RunState::Running).await?;
                     }
                     Event::Update(notification) => {
-                        if stream.current_state == event::RunState::WaitingApproval
+                        if matches!(stream.current_state, event::RunState::WaitingApproval | event::RunState::WaitingInput)
                             && control.0.lock().unwrap().pending.is_empty()
                         {
                             stream.state(event::RunState::Running).await?;
                         }
                         stream.notification(notification.update).await?
                     }
+                    Event::ModeDrift => {
+                        mode_drift = true;
+                        control.0.lock().unwrap().instructions.clear();
+                    }
                     Event::Permission { request, reply } => {
                         stream.anonymous_text = None;
+                        let question = request.meta.as_ref().is_some_and(|meta| meta.get("rein.user_question") == Some(&Value::Bool(true)));
                         let automatic = match self.permissions {
+                            _ if question => None,
                             Permissions::ReadOnly
                                 if scoped_review_cli(
                                     request.tool_call.fields.raw_input.as_ref().or_else(|| {
@@ -875,18 +882,21 @@ impl AcpRuntime {
                             stream
                                 .send(Payload::Interaction(event::InteractionEvent {
                                     interaction_id: id,
-                                    approval_required: true,
+                                    approval_required: !question,
                                     method: "session/request_permission".into(),
                                     parameters_json: parameters,
                                 }))
                                 .await?;
-                            stream.state(event::RunState::WaitingApproval).await?;
+                            stream.state(if question { event::RunState::WaitingInput } else { event::RunState::WaitingApproval }).await?;
                         }
                     }
                 }
             }
             stream.finish_text().await?;
-            let result = result.context("ACP execution did not return")?;
+            let mut result = result.context("ACP execution did not return")?;
+            if mode_drift {
+                result = Err(anyhow::anyhow!("Agent 原生模式已变化，已停止本轮执行，请检查权限后重新发送"));
+            }
             let (turn_state, proto_ver, stop_label, msg_id) = match &result {
                 Ok(response) if response.stop_reason_label.starts_with("error") => (
                     "failed",

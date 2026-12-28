@@ -37,6 +37,12 @@ impl LocalStore {
         sqlx::raw_sql(include_str!("../migrations/0009_group_decision.sql"))
             .execute(&pool)
             .await?;
+        sqlx::raw_sql(include_str!("../migrations/0010_inbox_intents.sql"))
+            .execute(&pool)
+            .await?;
+        sqlx::raw_sql(include_str!("../migrations/0011_agent_diagnostics.sql"))
+            .execute(&pool)
+            .await?;
         for (table, column, definition) in [
             ("group_messages", "target", "TEXT"),
             ("group_messages", "reply_to_message_id", "TEXT"),

@@ -2,7 +2,7 @@
 pub mod events;
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -38,6 +38,8 @@ pub struct LocalRun {
     pub acp_session_id: Option<String>,
     #[serde(default)]
     pub requested_config: Value,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub execution_plan: Value,
     #[serde(default)]
     pub effective_config: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,6 +53,8 @@ pub struct LocalRun {
     pub fork: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_directory: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_reason: Option<String>,
     pub last_sequence: u64,
     #[serde(default)]
     pub finished_at: Option<u64>,
@@ -76,16 +80,8 @@ pub enum DirectoryLockMode {
     Exclusive,
 }
 
-/// Shared directory locks are granted ONLY when the effective permission policy
-/// is explicitly `Permissions::ReadOnly`. Review, Spec, and Coding never relax
-/// directory locks based on role or ACP mode names.
-pub fn directory_lock_mode(permissions: Option<crate::agents::Permissions>) -> DirectoryLockMode {
-    if permissions == Some(crate::agents::Permissions::ReadOnly) {
-        DirectoryLockMode::Shared
-    } else {
-        DirectoryLockMode::Exclusive
-    }
-}
+/// A native mode or an approval rule cannot prove filesystem isolation.
+pub const LOCAL_LOCK_MODE: DirectoryLockMode = DirectoryLockMode::Exclusive;
 
 #[derive(Clone)]
 struct ActiveExecution {
@@ -107,7 +103,7 @@ struct SchedulerState {
     max_processes: usize,
     active: HashMap<String, ActiveExecution>,
     sessions: HashMap<String, ActiveExecution>,
-    background: HashSet<String>,
+    background: HashMap<String, ActiveExecution>,
     waiters: VecDeque<QueuedWaiter>,
 }
 
@@ -117,21 +113,19 @@ impl SchedulerState {
             max_processes: max_processes.max(1),
             active: HashMap::new(),
             sessions: HashMap::new(),
-            background: HashSet::new(),
+            background: HashMap::new(),
             waiters: VecDeque::new(),
         }
     }
 
     fn capacity_used(&self) -> usize {
-        self.active.len() + self.background.iter().filter(|session| {
+        self.active.len() + self.background.keys().filter(|session| {
             !self.active.values().any(|entry| &entry.session_key == *session)
         }).count()
     }
 
     fn directory_conflicts(&self, directories: &[PathBuf], mode: DirectoryLockMode, session_key: &str) -> bool {
-        self.active.values().chain(self.background.iter().filter_map(|key| {
-            (key != session_key).then(|| self.sessions.get(key)).flatten()
-        })).any(|entry| {
+        self.active.values().chain(self.background.iter().filter_map(|(key, entry)| (key != session_key).then_some(entry))).any(|entry| {
             if mode == DirectoryLockMode::Shared && entry.mode == DirectoryLockMode::Shared {
                 return false;
             }
@@ -144,7 +138,7 @@ impl SchedulerState {
     }
 
     fn blocker(&self, directories: &[PathBuf], mode: DirectoryLockMode, session_key: &str) -> Option<&'static str> {
-        if self.capacity_used() >= self.max_processes && !self.background.contains(session_key) {
+        if self.capacity_used() >= self.max_processes && !self.background.contains_key(session_key) {
             return Some("CAPACITY_REACHED");
         }
         if self.directory_conflicts(directories, mode, session_key) {
@@ -321,6 +315,12 @@ impl ExecutionManager {
         }
     }
 
+    pub(crate) fn wait_reason(&self, id: &str) -> Option<&'static str> {
+        let state = self.0.lock().unwrap();
+        let waiter = state.waiters.iter().find(|waiter| waiter.id == id)?;
+        state.blocker(&waiter.directories, waiter.mode, &waiter.session_key)
+    }
+
     pub fn cancel_queued(&self, id: &str) -> bool {
         let mut state = self.0.lock().unwrap();
         let before = state.waiters.len();
@@ -334,9 +334,12 @@ impl ExecutionManager {
 
     pub(crate) fn update_background(&self, session_key: &str, busy: bool) {
         let mut state = self.0.lock().unwrap();
-        if busy && state.sessions.contains_key(session_key) {
-            state.background.insert(session_key.to_owned());
-        } else if state.background.remove(session_key) {
+        if busy {
+            if let Some(entry) = state.sessions.get(session_key).cloned() {
+                // A rejected replacement must not release the original worker's directories.
+                state.background.entry(session_key.to_owned()).or_insert(entry);
+            }
+        } else if state.background.remove(session_key).is_some() {
             state.drain_runnable(self);
         }
     }
@@ -346,7 +349,7 @@ impl ExecutionManager {
         if !state.active.values().any(|entry| entry.session_key == session_key) {
             state.sessions.remove(session_key);
         }
-        if state.background.remove(session_key) {
+        if state.background.remove(session_key).is_some() {
             state.drain_runnable(self);
         }
     }
@@ -414,7 +417,7 @@ pub(crate) fn local_event(event: pb::ExecutionEvent) -> LocalEvent {
             json!({"type":"tool","call_id":v.call_id,"name":v.name,"input":parse_json(&v.input_json),"output":parse_json(&v.output_json),"complete":v.complete,"is_error":v.is_error})
         }
         execution_event::Payload::Interaction(v) => {
-            json!({"type":"interaction","interaction_id":v.interaction_id,"approval_required":v.approval_required,"method":v.method,"parameters":parse_json(&v.parameters_json)})
+            json!({"type":"interaction","created_at":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),"interaction_id":v.interaction_id,"approval_required":v.approval_required,"method":v.method,"parameters":parse_json(&v.parameters_json)})
         }
         execution_event::Payload::Error(v) => {
             json!({"type":"error","code":v.code,"message":v.message})
@@ -517,6 +520,10 @@ mod tests {
         let reused = manager.try_reserve("reused".into(), "bg".into(), vec![workspace.clone()], DirectoryLockMode::Exclusive).unwrap();
         drop(reused);
         drop(second);
+        let replacement = manager.try_reserve("replacement".into(), "bg".into(),
+            vec![PathBuf::from("/tmp/replacement")], DirectoryLockMode::Exclusive).unwrap();
+        drop(replacement);
+        assert_eq!(manager.pickup_blocker(std::slice::from_ref(&workspace), DirectoryLockMode::Exclusive), Some("DIRECTORY_BUSY"));
         manager.forget_session("bg");
         assert_eq!(manager.pickup_blocker(&[workspace], DirectoryLockMode::Exclusive), None);
     }

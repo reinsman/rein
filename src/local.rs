@@ -49,6 +49,7 @@ struct Active {
     task: Option<JoinHandle<()>>,
     token: String,
     quota_auth_scope: String,
+    fingerprint: String,
     context: AgentContext,
 }
 #[derive(Clone)]
@@ -449,7 +450,36 @@ impl LocalRuntime {
             let _guard = self.operations.lock().await;
             let config = self.agents.get(name)?;
             let fingerprint = self.agent_probe_fingerprint(&config)?;
-            let launch = config.probe_launch(&self.directory)?;
+            let mut launch = match config.probe_launch(&self.directory) {
+                Ok(launch) => launch,
+                Err(error) => {
+                    let diagnostic = crate::acp::presentation::probe_failure(&format!("{error:#}"));
+                    self.record_diagnostic(
+                        name,
+                        &fingerprint,
+                        config.directory.as_deref().unwrap_or(&self.directory),
+                        &diagnostic,
+                    )
+                    .await?;
+                    return Err(Self::probe_error(&diagnostic));
+                }
+            };
+            let defaults =
+                crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider);
+            let selected =
+                crate::agents::type_defaults::resolve_new_session_baseline(defaults.as_ref(), &config);
+            let bypass = crate::agents::type_defaults::sandbox_bypass_args(defaults.as_ref(), &config);
+            let plan = crate::agents::permissions::ExecutionPlan::resolve(
+                &config,
+                &selected,
+                "probe",
+                bypass.as_deref(),
+                &Value::Null,
+            );
+            if let Some(reason) = plan.blocked_reason {
+                anyhow::bail!("{reason}");
+            }
+            launch.args = plan.launch_args;
             (config, fingerprint, launch)
         };
         if let Some(dir) = cwd_override {
@@ -460,6 +490,17 @@ impl LocalRuntime {
             launch.cwd = dir.canonicalize()?;
         }
         let cwd = launch.cwd.clone();
+        let cacheable = auth_scope == "default"
+            && config
+                .directory
+                .as_ref()
+                .map_or_else(
+                    || self.directory.join("workspaces").join(name),
+                    Clone::clone,
+                )
+                .canonicalize()
+                .ok()
+                == cwd.canonicalize().ok();
         let agent_scope = self.agent_auth_scope(&config);
         let key = crate::acp::pool::ProbeKey {
             agent_id: config.name.clone(),
@@ -477,9 +518,19 @@ impl LocalRuntime {
         let stale_write = current_fingerprint.as_deref() != Some(fingerprint.as_str());
         match output {
             Ok(outcome) => {
-                if !stale_write && auth_scope == "default" {
+                if !stale_write && cacheable {
                     sqlx::query("INSERT INTO acp_agent_capabilities (agent_id,initialized,session_options,config_fingerprint,working_directory,last_error) VALUES(?,?,?,?,?,NULL) ON CONFLICT(agent_id) DO UPDATE SET initialized=excluded.initialized,session_options=excluded.session_options,config_fingerprint=excluded.config_fingerprint,working_directory=excluded.working_directory,last_error=NULL,probed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
                         .bind(name).bind(serde_json::to_string(&outcome.initialized.raw)?).bind(serde_json::to_string(&outcome.options)?).bind(&fingerprint).bind(cwd.to_string_lossy().as_ref()).execute(&self.store.pool).await?;
+                    self.record_diagnostic(
+                        name,
+                        &fingerprint,
+                        &cwd,
+                        &json!({
+                            "stage":"session_new","protocol":outcome.initialized.protocol_version,
+                            "next_step":"可发送首条消息，验证实际回复。"
+                        }),
+                    )
+                    .await?;
                     let quota_outcome = match outcome.quota_error {
                         Some(err) => Err(Self::redact_agent_error(&config, &err)),
                         None => Ok(outcome.quota.clone()),
@@ -493,33 +544,68 @@ impl LocalRuntime {
                     )
                     .await;
                     self.touch();
-                } else if auth_scope != "default" {
+                } else if !cacheable || stale_write {
                     return Ok(json!({
                         "agent": name,
                         "capabilities": crate::acp::presentation::capabilities(&outcome.initialized.raw, &serde_json::to_value(&outcome.options)?),
                         "initialized": outcome.initialized.raw,
                         "config_options": serde_json::to_value(&outcome.options)?,
                         "working_directory": cwd.to_string_lossy(),
-                        "auth_scope": auth_scope,
+                        "diagnostic": {"stage":"session_new","protocol":outcome.initialized.protocol_version,"directory":cwd},
                         "stale": stale_write,
                     }));
                 }
             }
             Err(error) => {
-                if !stale_write && auth_scope == "default" {
-                    // Error strings may contain credential values returned by external programs.
-                    // Store a diagnostic category only and preserve the last successful snapshot.
-                    sqlx::query("INSERT INTO acp_agent_capabilities(agent_id,initialized,last_error) VALUES(?,'null',?) ON CONFLICT(agent_id) DO UPDATE SET last_error=excluded.last_error")
-                        .bind(name).bind("ACP probe failed").execute(&self.store.pool).await?;
+                let mut diagnostic = crate::acp::presentation::probe_failure(&format!("{error:#}"));
+                if let Some(index) = diagnostic["argument_index"].as_u64() {
+                    if index < config.args.len() as u64 {
+                        diagnostic["next_step"] =
+                            json!(format!("请检查第 {} 个启动参数，再重新检测。", index + 1));
+                    } else {
+                        diagnostic.as_object_mut().unwrap().remove("argument_index");
+                    }
+                }
+                if !stale_write && cacheable {
+                    self.record_diagnostic(name, &fingerprint, &cwd, &diagnostic)
+                        .await?;
+                    sqlx::query("INSERT INTO acp_agent_capabilities(agent_id,initialized,last_error) VALUES(?,'null',?) ON CONFLICT(agent_id) DO UPDATE SET last_error=excluded.last_error,config_fingerprint=NULL")
+                        .bind(name).bind(diagnostic["reason"].as_str()).execute(&self.store.pool).await?;
                     self.touch();
                 }
-                return Err(anyhow::anyhow!(Self::redact_agent_error(
-                    &config,
-                    &format!("{error:#}")
-                )));
+                return Err(Self::probe_error(&diagnostic));
             }
         }
         self.agent_capabilities(name).await
+    }
+
+    fn probe_error(diagnostic: &Value) -> anyhow::Error {
+        let reason = diagnostic["reason"].as_str().unwrap_or("unknown");
+        let stage = diagnostic["failure_stage"].as_str().unwrap_or("command");
+        let message = diagnostic["next_step"].as_str().unwrap_or("请重新检测。");
+        crate::agent_access::error(
+            &format!("ACP_PROBE_{}", reason.to_ascii_uppercase()),
+            &format!("{stage} · {message}"),
+        )
+    }
+
+    async fn record_diagnostic(
+        &self,
+        name: &str,
+        fingerprint: &str,
+        cwd: &Path,
+        diagnostic: &Value,
+    ) -> Result<()> {
+        sqlx::query("INSERT INTO acp_agent_diagnostics(agent_id,fingerprint,working_directory,diagnostic) VALUES(?,?,?,?)
+            ON CONFLICT(agent_id) DO UPDATE SET fingerprint=excluded.fingerprint,working_directory=excluded.working_directory,
+            diagnostic=excluded.diagnostic,sampled_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+            WHERE acp_agent_diagnostics.fingerprint<>excluded.fingerprint
+               OR acp_agent_diagnostics.working_directory<>excluded.working_directory
+               OR json_extract(acp_agent_diagnostics.diagnostic,'$.stage')<>'first_reply'
+               OR json_extract(excluded.diagnostic,'$.stage')<>'session_new'")
+            .bind(name).bind(fingerprint).bind(cwd.to_string_lossy().as_ref()).bind(diagnostic.to_string())
+            .execute(&self.store.pool).await?;
+        Ok(())
     }
 
     fn redact_agent_error(config: &AgentConfig, error: &str) -> String {
@@ -543,7 +629,7 @@ impl LocalRuntime {
         message
     }
 
-    fn agent_probe_fingerprint(&self, config: &AgentConfig) -> Result<String> {
+    pub(crate) fn agent_probe_fingerprint(&self, config: &AgentConfig) -> Result<String> {
         let environment = config.environment().unwrap_or_default();
         let working_directory = config
             .directory
@@ -599,7 +685,8 @@ impl LocalRuntime {
                 ))
             })
             .collect();
-        let bytes = serde_json::to_vec(&(config, self.agent_auth_scope(config), files))?;
+        let defaults = crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider);
+        let bytes = serde_json::to_vec(&(config, defaults, self.agent_auth_scope(config), files))?;
         Ok(format!("{:x}", Sha256::digest(bytes)))
     }
 
@@ -686,6 +773,27 @@ impl LocalRuntime {
         } else {
             json!({"agent":name,"initialized":null,"config_options":[],"stale":true})
         };
+        let diagnostic: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT diagnostic,sampled_at,working_directory FROM acp_agent_diagnostics WHERE agent_id=? AND fingerprint=?"
+        ).bind(name).bind(&fingerprint).fetch_optional(&self.store.pool).await?;
+        let mut diagnostic = if let Some((raw, sampled, cwd)) = diagnostic {
+            let mut value: Value = serde_json::from_str(&raw)?;
+            value["sampled_at"] = json!(sampled);
+            value["directory"] = json!(cwd);
+            value
+        } else {
+            json!({"stage":"registered","next_step":"请检测当前命令和工作目录。"})
+        };
+        if result["stale"] == true {
+            result["initialized"] = Value::Null;
+            result["config_options"] = json!([]);
+        }
+        diagnostic["command"] = json!(config.command);
+        diagnostic["argument_count"] = json!(config.args.len());
+        if diagnostic["directory"].is_null() {
+            diagnostic["directory"] = json!(config.directory.clone().unwrap_or_else(|| self.directory.join("workspaces").join(name)));
+        }
+        result["diagnostic"] = diagnostic;
         result["capabilities"] = crate::acp::presentation::capabilities(
             &result["initialized"],
             &result["config_options"],
@@ -696,8 +804,15 @@ impl LocalRuntime {
             type_default.as_ref(),
             &config,
         );
+        let bypass = crate::agents::type_defaults::sandbox_bypass_args(type_default.as_ref(), &config);
+        let source = if config.permissions.is_some() { "agent" } else if baseline.permissions.is_some() { "type_default" } else { "default" };
+        let options = if result["stale"] == true { &Value::Null } else { &result["config_options"] };
+        let plan = crate::agents::permissions::ExecutionPlan::resolve(&config, &baseline, source, bypass.as_deref(), options);
+        result["permission_choices"] = crate::agents::permissions::ExecutionPlan::choices(&config, options, bypass.as_deref());
+        result["execution_plan"] = json!(plan);
+        result["diagnostic"]["inherits_type_defaults"] = json!(type_default.is_some());
         result["baseline"] = json!(baseline);
-        result["permissions"] = json!(baseline.permissions.unwrap_or_default());
+        result["permissions"] = json!(plan.approval);
         result["read_only_mode"] = json!(config.read_only_mode);
         Ok(result)
     }
@@ -768,6 +883,7 @@ impl LocalRuntime {
             && self.has_active_session(id).await;
         let uncertain: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM acp_inbox_messages WHERE session_id=? AND state='uncertain')")
             .bind(id).fetch_one(&self.store.pool).await?;
+        result["instance_id"] = json!(sqlx::query_scalar::<_, String>("SELECT instance_id FROM local_instance WHERE id=1").fetch_one(&self.store.pool).await?);
         result["available_actions"] = json!({
             "steer": {"enabled":steer,"reason": if protocol == Some(1) {"unsupported"} else if steer {"available"} else {"session_not_ready"}},
             "stop_background": {"enabled": !active && matches!(result["background_state"].as_str(), Some("active" | "anomalous"))},
@@ -801,10 +917,13 @@ impl LocalRuntime {
     pub(crate) async fn inbox_send_authorized(
         &self,
         session_id: &str,
-        input: crate::acp::inbox::EnqueueInput,
+        mut input: crate::acp::inbox::EnqueueInput,
         release_workflow: impl FnOnce() + Send,
     ) -> Result<Value> {
         use crate::acp::inbox::{self, DeliveryMode};
+        if let Some(msg) = inbox::replay_intent(&self.store.pool, session_id, &input).await? {
+            return Ok(json!({"message":msg,"created":false}));
+        }
         if input.delivery_mode == DeliveryMode::Notify {
             let (msg, created) = inbox::insert_message(
                 &self.store.pool,
@@ -827,6 +946,7 @@ impl LocalRuntime {
         let agent_id: String = row.get("agent_id");
         let agent = self.agents.get(&agent_id)?;
 
+        input.agent_fingerprint = Some(self.agent_probe_fingerprint(&agent)?);
         match input.delivery_mode {
             DeliveryMode::Notify => unreachable!(),
             DeliveryMode::Steer => {
@@ -843,11 +963,16 @@ impl LocalRuntime {
                         .map(|v| format!("v{v}"))
                         .unwrap_or_else(|| "inactive".into())
                 );
+                let cfg_view = self.session_config(session_id).await?;
+                if let Some(reason) = cfg_view["execution_plan"]["blocked_reason"].as_str() {
+                    anyhow::bail!("{reason}");
+                }
                 // Reject any config override conflicting with the active turn's effective configuration.
                 if let Some(req_cfg) = &input.config_snapshot
                     && !req_cfg.is_empty()
                 {
-                    let cfg_view = self.session_config(session_id).await?;
+                    ensure!(req_cfg.require_file_isolation != Some(true) && req_cfg.permissions.is_none_or(|p| json!(p) == cfg_view["permissions"]),
+                        "Steer cannot change permissions during an active turn; use Queue instead");
                     let effective_opts: Vec<
                         agent_client_protocol::v1::schema::SessionConfigOption,
                     > = serde_json::from_value(cfg_view["effective"].clone()).unwrap_or_default();
@@ -894,6 +1019,14 @@ impl LocalRuntime {
                         .map(|(id, _)| id.clone())
                         .context("active run ended")?
                 };
+                let active_plan = self.get(&active_run_id, 0).await?.run.execution_plan;
+                ensure!(
+                    active_plan["approval"] == cfg_view["execution_plan"]["approval"]
+                        && active_plan["bypass"] == cfg_view["execution_plan"]["bypass"]
+                        && (cfg_view["execution_plan"]["mode_source"] != "configured"
+                            || active_plan["native_mode"] == cfg_view["execution_plan"]["native_mode"]),
+                    "当前轮次的权限已变化，请使用排队消息"
+                );
                 let active_turn_id = active_turn_id.context("active turn has not started")?;
                 let run_attempt: String =
                     sqlx::query_scalar("SELECT attempt_id FROM acp_turns WHERE id=?")
@@ -906,8 +1039,7 @@ impl LocalRuntime {
                     &input,
                     &ConfigOverrides::default(),
                     "delivering",
-                    input.task_id.as_deref(),
-                    input.attempt_id.as_deref(),
+                    (input.task_id.as_deref(), input.attempt_id.as_deref()),
                     Some((&active_run_id, &run_attempt, &active_turn_id)),
                 )
                 .await?;
@@ -918,7 +1050,7 @@ impl LocalRuntime {
                 let runtime = self.clone();
                 let session_id = session_id.to_owned();
                 // Complete the durable reservation even if the HTTP caller disconnects.
-                return tokio::spawn(async move {
+                tokio::spawn(async move {
                     let blocks = vec![agent_client_protocol::v1::schema::ContentBlock::Text(
                         agent_client_protocol::v1::schema::TextContent::new(msg.body.clone()),
                     )];
@@ -954,20 +1086,18 @@ impl LocalRuntime {
                         }
                     }
                 })
-                .await?;
+                .await?
             }
             DeliveryMode::Queue => {
-                let mut snapshot = ConfigOverrides {
-                    model: agent.model,
-                    thought_level: agent.reasoning_effort,
-                    mode: agent.mode,
-                    permissions: agent.permissions,
-                    options: agent.config_options,
-                };
                 let desired = self.session_config(session_id).await?;
+                let mut snapshot = crate::agents::type_defaults::resolve_new_session_baseline(None, &agent);
                 snapshot.overlay(serde_json::from_value(desired["desired"].clone())?);
+                snapshot.permissions = Some(snapshot.permissions.unwrap_or_default());
                 if let Some(explicit) = &input.config_snapshot {
                     snapshot.overlay(explicit.clone());
+                }
+                if let Some(config) = input.planning.as_ref().and_then(|p| p.config.as_ref()) {
+                    snapshot.overlay(config.clone());
                 }
                 let (msg, created) = inbox::insert_message(
                     &self.store.pool,
@@ -1141,7 +1271,7 @@ impl LocalRuntime {
                     reconcile_at = tokio::time::Instant::now() + Duration::from_secs(1);
                 }
                 let sessions = sqlx::query_scalar::<_, String>(
-                    "SELECT DISTINCT m.session_id FROM acp_inbox_messages m JOIN local_sessions l ON l.id=m.session_id AND l.task_id IS NULL LEFT JOIN acp_session_state s ON s.session_id=m.session_id WHERE m.state='queued' AND m.delivery_mode='queue' AND m.task_id IS NULL AND COALESCE(s.auto_dispatch_paused,0)=0 AND COALESCE(s.foreground_state,'idle')='idle' AND COALESCE(s.replaying,0)=0"
+                    "SELECT DISTINCT m.session_id FROM acp_inbox_messages m JOIN local_sessions l ON l.id=m.session_id AND l.task_id IS NULL LEFT JOIN acp_session_state s ON s.session_id=m.session_id WHERE m.state='queued' AND m.delivery_mode='queue' AND m.task_id IS NULL AND json_extract(l.chat_context,'$.spec_id') IS NULL AND NOT EXISTS(SELECT 1 FROM acp_inbox_intents i WHERE i.message_id=m.id AND i.spec_binding IS NOT NULL) AND COALESCE(s.auto_dispatch_paused,0)=0 AND COALESCE(s.foreground_state,'idle')='idle' AND COALESCE(s.replaying,0)=0"
                 ).fetch_all(&runtime.store.pool).await;
                 match sessions {
                     Ok(sessions) => {
@@ -1177,6 +1307,64 @@ impl LocalRuntime {
             .any(|active| active.session_id == session_id)
     }
 
+    pub(crate) async fn queued_config(
+        &self,
+        msg: &crate::acp::inbox::InboxMessage,
+        agent_id: &str,
+    ) -> Result<ConfigOverrides> {
+        let agent = self.agents.get(agent_id)?;
+        let saved: Option<String> =
+            sqlx::query_scalar("SELECT agent_fingerprint FROM acp_inbox_intents WHERE message_id=?")
+                .bind(&msg.id)
+                .fetch_optional(&self.store.pool)
+                .await?
+                .flatten();
+        if let Some(saved) = saved {
+            ensure!(
+                saved == self.agent_probe_fingerprint(&agent)?,
+                "Agent 命令、目录、账号或配置已变化，请撤回并重新确认"
+            );
+        }
+        let cfg: ConfigOverrides = serde_json::from_value(msg.config_snapshot.clone())?;
+        let view = self.session_config(&msg.session_id).await?;
+        Self::check_queued_policy(&view["execution_plan"], &cfg)?;
+        let available: Vec<agent_client_protocol::v1::schema::SessionConfigOption> =
+            serde_json::from_value(view["available"].clone())?;
+        if !available.is_empty() {
+            let mut check = cfg.clone();
+            if check.model.as_ref().is_some_and(|model| {
+                available.iter().any(|option| {
+                    option.category
+                        == Some(agent_client_protocol::v1::schema::SessionConfigOptionCategory::Model)
+                        && serde_json::to_value(option)
+                            .is_ok_and(|o| o["currentValue"] != model.as_str())
+                })
+            }) {
+                // The Agent can change the thought choices after applying the model.
+                check.thought_level = None;
+            }
+            check
+                .validate_available(&available)
+                .context("queued message config invalid")?;
+        }
+        Ok(cfg)
+    }
+
+    fn check_queued_policy(current: &Value, snapshot: &ConfigOverrides) -> Result<()> {
+        if let Some(reason) = current["blocked_reason"].as_str() {
+            anyhow::bail!("{reason}");
+        }
+        ensure!(
+            snapshot.permissions.is_none_or(|p| json!(p) == current["approval"]),
+            "排队后审批策略已变化，请撤回并重新确认"
+        );
+        ensure!(
+            current["mode_source"] != "configured" || json!(snapshot.mode) == current["native_mode"],
+            "排队后 Agent 权限模式已变化，请撤回并重新确认"
+        );
+        Ok(())
+    }
+
     pub async fn try_dispatch_next_inbox(&self, session_id: &str) -> Result<Option<LocalRun>> {
         if self.stopping.load(Ordering::SeqCst) {
             return Ok(None);
@@ -1197,17 +1385,7 @@ impl LocalRuntime {
                 .await?;
             let row = row.context("session not found")?;
             let agent_id: String = row.get("agent_id");
-            let cfg: ConfigOverrides = serde_json::from_value(msg.config_snapshot.clone())?;
-            // Validate saved config snapshot against current available configOptions before dispatching.
-            let cfg_view = self.session_config(session_id).await?;
-            let available: Vec<agent_client_protocol::v1::schema::SessionConfigOption> =
-                serde_json::from_value(cfg_view["available"].clone()).unwrap_or_default();
-            if !available.is_empty()
-                && !cfg.is_empty()
-                && let Err(err) = cfg.validate_available(&available)
-            {
-                return Err(err.context("queued message config invalid"));
-            }
+            let cfg = self.queued_config(&msg, &agent_id).await?;
             self.start_in_directory_locked(
                 agent_id,
                 Some(session_id.to_owned()),
@@ -1239,7 +1417,7 @@ impl LocalRuntime {
     }
 
     pub async fn session_config(&self, id: &str) -> Result<Value> {
-        let row = sqlx::query("SELECT agent_id,revision,desired,effective FROM local_sessions s LEFT JOIN acp_session_config c ON s.id=c.session_id WHERE s.id=?")
+        let row = sqlx::query("SELECT agent_id,revision,desired,effective,sandbox_bypass FROM local_sessions s LEFT JOIN acp_session_config c ON s.id=c.session_id WHERE s.id=?")
             .bind(id).fetch_optional(&self.store.pool).await?.context("session not found")?;
         let agent_id: String = row.get("agent_id");
         let desired: Option<String> = row.get("desired");
@@ -1259,10 +1437,38 @@ impl LocalRuntime {
             capabilities["config_options"].clone()
         };
         let state = self.session_state(id).await?;
+        let config = self.agents.get(&agent_id)?;
+        let mut selected = crate::agents::type_defaults::resolve_new_session_baseline(None, &config);
+        let desired = desired
+            .as_deref()
+            .map(serde_json::from_str::<ConfigOverrides>)
+            .transpose()?
+            .unwrap_or_default();
+        let source = if desired.permissions.is_some() {
+            "session"
+        } else if config.permissions.is_some() {
+            "agent"
+        } else {
+            "default"
+        };
+        selected.overlay(desired.clone());
+        let bypass = row
+            .get::<Option<String>, _>("sandbox_bypass")
+            .map(|raw| serde_json::from_str::<Option<Vec<String>>>(&raw))
+            .transpose()?
+            .flatten();
+        let plan = crate::agents::permissions::ExecutionPlan::resolve(
+            &config,
+            &selected,
+            source,
+            bypass.as_deref(),
+            &available,
+        );
         Ok(
             json!({"session_id":id,"agent_id":agent_id,"revision":row.get::<Option<i64>,_>("revision").unwrap_or_default(),
-            "desired":desired.as_deref().map(serde_json::from_str::<Value>).transpose()?.unwrap_or(json!({})),
-            "effective":effective,"available":available,"permissions":capabilities["permissions"],"read_only_mode":capabilities["read_only_mode"],"session_state":state}),
+            "desired":desired,"effective":effective,"available":available,"permissions":plan.approval,
+            "execution_plan":plan,"permission_choices":crate::agents::permissions::ExecutionPlan::choices(&config, &available, bypass.as_deref()),
+            "read_only_mode":capabilities["read_only_mode"],"session_state":state}),
         )
     }
 
@@ -1286,8 +1492,23 @@ impl LocalRuntime {
             serde_json::from_value(current["desired"].clone())?
         };
         desired.overlay(patch);
-        sqlx::query("INSERT INTO acp_session_config(session_id,revision,desired) VALUES(?,?,?) ON CONFLICT(session_id) DO UPDATE SET desired=excluded.desired,revision=excluded.revision")
-            .bind(id).bind(current_revision+1).bind(serde_json::to_string(&desired)?).execute(&self.store.pool).await?;
+        let policy = desired
+            .permissions
+            .or(self
+                .agents
+                .get(current["agent_id"].as_str().unwrap())?
+                .permissions)
+            .unwrap_or_default();
+        if policy != Permissions::FullAccess
+            && desired
+                .mode
+                .as_deref()
+                .is_some_and(crate::agents::permissions::bypass_mode)
+        {
+            desired.mode = None;
+        }
+        sqlx::query("INSERT INTO acp_session_config(session_id,revision,desired) VALUES(?,?,?) ON CONFLICT(session_id) DO UPDATE SET desired=excluded.desired,revision=excluded.revision,sandbox_bypass=CASE WHEN ? THEN sandbox_bypass ELSE 'null' END")
+            .bind(id).bind(current_revision+1).bind(serde_json::to_string(&desired)?).bind(policy == Permissions::FullAccess).execute(&self.store.pool).await?;
         self.touch();
         self.session_config(id).await
     }
@@ -1374,16 +1595,6 @@ impl LocalRuntime {
     ) -> Result<Value> {
         let _guard = self.operations.lock().await;
         crate::decision::save_settings(&self.directory, edit)
-    }
-
-    pub(crate) fn effective_new_session_permissions(
-        &self,
-        config: &AgentConfig,
-    ) -> Option<Permissions> {
-        config.permissions.or_else(|| {
-            crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider)
-                .and_then(|defaults| defaults.permissions)
-        })
     }
 
     pub(crate) async fn agent_type_defaults(&self) -> Result<Value> {
@@ -1859,6 +2070,7 @@ impl LocalRuntime {
             return Ok(serde_json::from_str(row.get("snapshot"))?);
         }
         let mut config = self.agents.get(&agent_id)?;
+        config.validate()?;
         let directory = fork_directory
             .or(context.directory)
             .map(|path| -> Result<PathBuf> {
@@ -1989,6 +2201,7 @@ impl LocalRuntime {
             cancel_requested: false,
             acp_session_id: acp_id.clone(),
             requested_config: json!([]),
+            execution_plan: Value::Null,
             effective_config: json!([]),
             spec_revision: context.spec_revision.clone(),
             spec_turn: context.spec_turn,
@@ -1996,6 +2209,7 @@ impl LocalRuntime {
             fork: is_fork,
             working_directory: None,
             last_sequence: 0,
+            wait_reason: None,
             finished_at: None,
             error: None,
             mentions: Default::default(),
@@ -2021,6 +2235,7 @@ impl LocalRuntime {
             thought_level: config.reasoning_effort.clone(),
             mode: config.mode.clone(),
             permissions: config.permissions,
+            require_file_isolation: None,
             options: config.config_options.clone(),
         };
         let stored = sqlx::query_as::<_, (String, Option<String>)>(
@@ -2033,12 +2248,12 @@ impl LocalRuntime {
         // Older sessions have SQL NULL until their first run after upgrade.
         // JSON null records disabled bypass, while an array records the launch flags.
         let stored_bypass = stored_bypass.flatten();
-        let type_default = if stored_bypass.is_none() {
+        let type_default = if existing.is_none() {
             crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider)
         } else {
             None
         };
-        let sandbox_bypass = match stored_bypass {
+        let mut sandbox_bypass = match stored_bypass {
             Some(raw) => serde_json::from_str::<Option<Vec<String>>>(&raw)?,
             None => crate::agents::type_defaults::sandbox_bypass_args(type_default.as_ref(), &config),
         };
@@ -2060,10 +2275,50 @@ impl LocalRuntime {
         } else {
             selected.overlay(context.config.clone());
         }
-        let effective_permissions = selected
-            .permissions
-            .or(config.permissions)
-            .unwrap_or_default();
+        let source = if context.config.permissions.is_some() {
+            if context.inbox_message_id.is_some() { "inbox" } else { "request" }
+        } else if context.session_config.as_ref().is_some_and(|patch| patch.permissions.is_some()) {
+            "session"
+        } else if desired.permissions.is_some() {
+            if existing.is_some() { "session" } else { "type_default" }
+        } else if config.permissions.is_some() { "agent" } else { "default" };
+        selected.permissions = selected.permissions.or(config.permissions);
+        let options = if existing.is_some() {
+            // Recheck under the operations lock, including workflow dispatches that
+            // prepared their snapshot before acquiring the lock.
+            let view = self.session_config(&session_id).await?;
+            if context.inbox_message_id.is_some() {
+                selected.permissions = Some(selected.permissions.unwrap_or_default());
+                Self::check_queued_policy(&view["execution_plan"], &selected)?;
+                ensure!(
+                    view["execution_plan"]["bypass"] == true
+                        || !selected.mode.as_deref().is_some_and(crate::agents::permissions::bypass_mode),
+                    "排队后权限绕过已关闭，请撤回并重新确认"
+                );
+            } else if let Some(reason) = view["execution_plan"]["blocked_reason"].as_str() {
+                anyhow::bail!("{reason}");
+            }
+            view["available"].clone()
+        } else {
+            let caps = self.agent_capabilities(&agent_id).await?;
+            if caps["stale"] == true { Value::Null } else { caps["config_options"].clone() }
+        };
+        let plan = crate::agents::permissions::ExecutionPlan::resolve(
+            &config, &selected, source, sandbox_bypass.as_deref(), &options,
+        );
+        if let Some(reason) = plan.blocked_reason { anyhow::bail!("{reason}"); }
+        let effective_permissions = plan.approval;
+        if effective_permissions != Permissions::FullAccess {
+            sandbox_bypass = None;
+            if desired.mode.as_deref().is_some_and(crate::agents::permissions::bypass_mode) {
+                desired.mode = None;
+            }
+        }
+        run.execution_plan = json!(plan);
+        selected.permissions = Some(effective_permissions);
+        if effective_permissions != Permissions::ReadOnly || selected.mode.as_deref().is_some_and(crate::agents::permissions::bypass_mode) {
+            selected.mode = plan.native_mode.clone();
+        }
         let agent_context = AgentContext {
             role,
             agent_id: agent_id.clone(),
@@ -2095,7 +2350,7 @@ impl LocalRuntime {
         };
         let token = Uuid::new_v4().to_string();
         let mut additional_directories = Vec::new();
-        let mut writable_directories = Vec::new();
+
         let workspace = config
             .directory
             .clone()
@@ -2129,18 +2384,20 @@ impl LocalRuntime {
             }
         }
         let directory = workspace;
-        if effective_permissions != Permissions::ReadOnly {
-            writable_directories.clone_from(&additional_directories);
-        }
+        let mut writable_directories = additional_directories.clone();
         run.requested_config = serde_json::to_value(&selected)?;
         let control = ControlHandle::default();
         control.prepare(attempt, acp_id.clone());
+        let fingerprint = self.agent_probe_fingerprint(&config)?;
         let scope = serde_json::to_string(&json!({
+            "fingerprint":fingerprint,
             "role":role, "agent":agent_id, "project":agent_context.project_id,
             "requirement":agent_context.requirement_id, "spec":agent_context.spec_id,
             "task":agent_context.task_id, "permissions":agent_context.permission_policy,
+            "configured_mode":if plan.mode_source == "configured" { plan.native_mode.as_deref() } else { None },
+            "bypass":plan.bypass,
         }))?;
-        let lock_mode = crate::execution::directory_lock_mode(Some(effective_permissions));
+        let lock_mode = crate::execution::LOCAL_LOCK_MODE;
         writable_directories.push(directory.clone());
         let session_key = format!("{agent_id}:{session_id}");
         let reservation = if context.fail_fast_if_busy {
@@ -2161,6 +2418,7 @@ impl LocalRuntime {
         };
         if matches!(reservation, crate::execution::ReserveOutcome::Queued(_)) {
             run.state = "queued".into();
+            run.wait_reason = self.execution.wait_reason(&run.run_id).map(str::to_owned);
         }
         run.working_directory = Some(directory.clone());
         let mut system_instructions = Vec::new();
@@ -2282,70 +2540,8 @@ impl LocalRuntime {
         .map(|value| serde_json::from_str(&value))
         .transpose()?
         .unwrap_or_default();
-        let caps = self.agent_capabilities(&agent_id).await.ok();
-        let mode_value_supported = |mode_id: &str| -> Option<bool> {
-            let options = caps.as_ref()?.get("config_options")?.as_array()?;
-            if options.is_empty() {
-                return None;
-            }
-            Some(options.iter().any(|option| {
-                option["category"] == "mode"
-                    && option["options"].as_array().is_some_and(|items| {
-                        items.iter().any(|item| {
-                            item["value"] == mode_id
-                                || item["options"].as_array().is_some_and(|group| {
-                                    group.iter().any(|choice| choice["value"] == mode_id)
-                                })
-                        })
-                    })
-            }))
-        };
-        let bypass_args = sandbox_bypass
-            .as_deref()
-            .filter(|_| effective_permissions != Permissions::ReadOnly);
-        let launch_args = crate::agents::type_defaults::effective_launch_args(
-            &config,
-            bypass_args.unwrap_or_default(),
-        );
-        let required_mode = if effective_permissions == Permissions::ReadOnly {
-            if let Some(explicit) = config.read_only_mode.clone() {
-                Some(explicit)
-            } else if mode_value_supported("read-only").unwrap_or(true) {
-                Some("read-only".into())
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        if selected.mode.is_none() && required_mode.is_none() {
-            let candidates: &[&str] = if bypass_args.is_some() {
-                &[
-                    "agent-full-access",
-                    "full-access",
-                    "bypassPermissions",
-                    "auto",
-                ]
-            } else {
-                match effective_permissions {
-                    Permissions::AskForApproval => &["workspace-write", "default"],
-                    Permissions::ApproveForMe => &["agent", "accept-edits"],
-                    Permissions::FullAccess => &[
-                        "agent-full-access",
-                        "full-access",
-                        "bypassPermissions",
-                        "auto",
-                    ],
-                    Permissions::ReadOnly => &["read-only"],
-                }
-            };
-            if let Some(matched) = candidates
-                .iter()
-                .find(|candidate| mode_value_supported(candidate) == Some(true))
-            {
-                selected.mode = Some((*matched).to_owned());
-            }
-        }
+        let required_mode = plan.native_mode.clone();
+        let launch_args = plan.launch_args;
         let backend = AcpRuntime {
             pool: self.acp_pool.clone(),
             scope,
@@ -2488,6 +2684,7 @@ impl LocalRuntime {
                 task: None,
                 token,
                 quota_auth_scope: self.agent_auth_scope(&config),
+                fingerprint,
                 context: agent_context,
             },
         );
@@ -2508,6 +2705,7 @@ impl LocalRuntime {
                     }
                 }
             };
+            run.wait_reason = None;
             if permit.is_none() || control.is_cancelled() || runtime.stopping.load(Ordering::SeqCst)
             {
                 drop(permit);
@@ -2907,6 +3105,23 @@ impl LocalRuntime {
             sqlx::query("INSERT INTO acp_agent_capabilities(agent_id,initialized) SELECT agent_id,? FROM local_runs WHERE id=? ON CONFLICT(agent_id) DO UPDATE SET initialized=excluded.initialized, probed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
                 .bind(serde_json::to_string(&event.event["capabilities"])?).bind(&run.run_id).execute(&mut *tx).await?;
         }
+        if event.event["type"] == "text" && event.event["reasoning"] != true
+            && event.event["text"].as_str().is_some_and(|text| !text.is_empty())
+            && let Some((agent, fingerprint)) = self.active.lock().await.get(&run.run_id)
+                .map(|active| (active.agent.clone(), active.fingerprint.clone()))
+            && let Ok(config) = self.agents.get(&agent)
+            && self.agent_probe_fingerprint(&config).is_ok_and(|current| current == fingerprint)
+            && let Some(directory) = &run.working_directory
+        {
+            let protocol: Option<i64> = sqlx::query_scalar("SELECT protocol_version FROM acp_attempts WHERE id=?")
+                .bind(&run.attempt_id).fetch_optional(&mut *tx).await?.flatten();
+            let diagnostic = json!({"stage":"first_reply","protocol":protocol,"next_step":"已收到回复。"});
+            sqlx::query("INSERT INTO acp_agent_diagnostics(agent_id,fingerprint,working_directory,diagnostic) VALUES(?,?,?,?)
+                ON CONFLICT(agent_id) DO UPDATE SET fingerprint=excluded.fingerprint,working_directory=excluded.working_directory,
+                diagnostic=excluded.diagnostic,sampled_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                WHERE acp_agent_diagnostics.fingerprint<>excluded.fingerprint OR json_extract(acp_agent_diagnostics.diagnostic,'$.stage')<>'first_reply'")
+                .bind(&agent).bind(&fingerprint).bind(directory.to_string_lossy().as_ref()).bind(diagnostic.to_string()).execute(&mut *tx).await?;
+        }
         if event.event["type"] == "configuration_baseline" {
             sqlx::query("UPDATE acp_session_config SET baseline=? WHERE session_id=?")
                 .bind(serde_json::to_string(&event.event["options"])?)
@@ -2916,6 +3131,15 @@ impl LocalRuntime {
         }
         if event.event["type"] == "configuration" {
             run.effective_config = event.event["options"].clone();
+            if let Some(mode) = run.effective_config.as_array().into_iter().flatten()
+                .find(|option| option["category"] == "mode")
+                .and_then(|option| option["currentValue"].as_str())
+            {
+                if run.execution_plan["native_mode"].is_null() {
+                    run.execution_plan["mode_source"] = json!("negotiated");
+                }
+                run.execution_plan["native_mode"] = json!(mode);
+            }
             let config = serde_json::to_string(&run.effective_config)?;
             sqlx::query(
                 "UPDATE acp_session_config SET effective=?,revision=revision+1 WHERE session_id=?",
@@ -3085,17 +3309,19 @@ impl LocalRuntime {
         Ok(())
     }
     pub async fn get(&self, id: &str, events_after: u64) -> Result<RunRecord> {
+        let mut tx = self.store.pool.begin().await?;
         let row = sqlx::query("SELECT * FROM local_runs WHERE id=?")
             .bind(id)
-            .fetch_optional(&self.store.pool)
+            .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(|| crate::agent_access::error("NOT_FOUND", "run not found"))?;
+        let run: LocalRun = serde_json::from_str(row.get("snapshot"))?;
         let events: Vec<String> = sqlx::query_scalar(
             "SELECT payload FROM local_events WHERE run_id=? AND sequence>? ORDER BY sequence",
         )
         .bind(id)
         .bind(events_after as i64)
-        .fetch_all(&self.store.pool)
+        .fetch_all(&mut *tx)
         .await?;
         let events: Vec<LocalEvent> = events
             .iter()
@@ -3115,7 +3341,7 @@ impl LocalRuntime {
             .bind(id)
             .bind(events_after as i64)
             .bind(serde_json::to_string(&tool_ids)?)
-            .fetch_all(&self.store.pool)
+            .fetch_all(&mut *tx)
             .await?;
             previous_events = previous
                 .iter()
@@ -3125,14 +3351,14 @@ impl LocalRuntime {
         let acks: Vec<String> =
             sqlx::query_scalar("SELECT ack FROM local_commands WHERE run_id=? ORDER BY rowid")
                 .bind(id)
-                .fetch_all(&self.store.pool)
+                .fetch_all(&mut *tx)
                 .await?;
-        let mut run: LocalRun = serde_json::from_str(row.get("snapshot"))?;
+        tx.commit().await?;
+        let mut run = run;
         let mut tools: HashMap<String, Value> = HashMap::new();
         let mut normalized = Vec::new();
         for mut event in previous_events.into_iter().chain(events) {
-            if event.event["type"] == "tool" {
-                if let Some(id) = event.event["call_id"].as_str().map(str::to_owned) {
+            if event.event["type"] == "tool" && let Some(id) = event.event["call_id"].as_str().map(str::to_owned) {
                     let previous = tools.entry(id).or_insert(json!({}));
                     crate::acp::presentation::normalize_tool(&mut event.event, previous);
                     *previous = event.event.clone();
@@ -3140,16 +3366,13 @@ impl LocalRuntime {
                         .as_object_mut()
                         .expect("tool event object")
                         .remove("file_changes");
-                }
             }
-            if event.event["type"] == "error" {
-                if let Some(message) = event.event["message"].as_str().map(str::to_owned) {
-                    if let Some(code) = crate::acp::presentation::error_code(&message) {
+            if event.event["type"] == "error"
+                && let Some(message) = event.event["message"].as_str().map(str::to_owned)
+                && let Some(code) = crate::acp::presentation::error_code(&message) {
                         event.event["code"] = json!(code);
                         event.event["message"] =
                             json!(crate::acp::presentation::error_message(&message));
-                    }
-                }
             }
             if event.sequence > events_after {
                 normalized.push(event);
@@ -3411,10 +3634,16 @@ impl LocalRuntime {
                 thought_level: agent.reasoning_effort,
                 mode: agent.mode,
                 permissions: agent.permissions,
+                require_file_isolation: None,
                 options: agent.config_options,
             };
             let desired = self.session_config(&session).await?;
+            if let Some(reason) = desired["execution_plan"]["blocked_reason"].as_str() {
+                anyhow::bail!("{reason}");
+            }
             config.overlay(serde_json::from_value(desired["desired"].clone())?);
+            let active = self.get(id, 0).await?.run;
+            ensure!(active.execution_plan["approval"] == json!(config.permissions.unwrap_or_default()), "approval policy changed; start a new turn");
             Some((session, instruction.clone(), config))
         } else {
             None
@@ -3434,6 +3663,9 @@ impl LocalRuntime {
                     .as_millis() as u64
             );
         }
+        if let Some(pb::control_command::Payload::InteractionReply(reply)) = &command.payload {
+            value["interactionId"] = json!(reply.interaction_id);
+        }
         let mut transaction = self.store.pool.begin().await?;
         sqlx::query("INSERT INTO local_commands VALUES(?,?,?,?)")
             .bind(&command_id)
@@ -3445,6 +3677,10 @@ impl LocalRuntime {
         if let Some((session, instruction, config)) = &queued {
             sqlx::query("INSERT INTO acp_queued_prompts(id,session_id,run_id,prompt,config_snapshot,interrupt) VALUES(?,?,?,?,?,?)")
                 .bind(&command_id).bind(session).bind(id).bind(&instruction.instruction).bind(serde_json::to_string(config)?).bind(instruction.interrupt).execute(&mut *transaction).await?;
+        }
+        if value["interactionId"].is_string() {
+            sqlx::query("UPDATE local_runs SET version=version+1 WHERE id=?")
+                .bind(id).execute(&mut *transaction).await?;
         }
         transaction.commit().await?;
         if let Some((_, instruction, _)) = queued

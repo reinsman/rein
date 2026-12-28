@@ -165,6 +165,7 @@ pub fn resolve_new_session_baseline(
             thought_level: defaults.reasoning_effort.clone(),
             mode: defaults.mode.clone(),
             permissions: defaults.permissions,
+            require_file_isolation: None,
             options: Default::default(),
         },
         None => ConfigOverrides::default(),
@@ -174,6 +175,7 @@ pub fn resolve_new_session_baseline(
         thought_level: agent.reasoning_effort.clone(),
         mode: agent.mode.clone(),
         permissions: agent.permissions,
+        require_file_isolation: None,
         options: agent.config_options.clone(),
     });
     baseline
@@ -216,6 +218,7 @@ pub fn new_session_type_seed(
         thought_level,
         mode,
         permissions,
+        require_file_isolation: None,
         options: Default::default(),
     }
 }

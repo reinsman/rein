@@ -109,12 +109,12 @@ impl Workflow {
             let blocker = match pickup_agent(state, task, &agents, &busy) {
                 Err("NOT_PENDING") => None,
                 Err(code) => Some(code),
-                Ok(agent) => {
+                Ok(_) => {
                     let project = projects
                         .iter()
                         .find(|p| p.requirements.iter().any(|r| r.id == task.requirement_id));
                     match project {
-                        Some(project) => self.directory_blocker(project, agent),
+                        Some(project) => self.directory_blocker(project),
                         None => Some("REQUIREMENT_UNAVAILABLE"),
                     }
                 }
@@ -132,10 +132,8 @@ impl Workflow {
     fn directory_blocker(
         &self,
         project: &crate::local::Project,
-        agent: &crate::agents::AgentConfig,
     ) -> Option<&'static str> {
-        let permissions = self.local.effective_new_session_permissions(agent);
-        let Some(main) = project
+        let Some(_) = project
             .preferred_directory
             .as_ref()
             .or(project.directories.first())
@@ -150,7 +148,7 @@ impl Workflow {
             if !canonical.is_dir() {
                 return Some("DIRECTORY_UNAVAILABLE");
             }
-            let mode = crate::execution::directory_lock_mode(permissions);
+            let mode = crate::execution::LOCAL_LOCK_MODE;
             return self.local.execution.pickup_blocker(&[canonical], mode);
         };
         let mut paths = Vec::new();
@@ -161,11 +159,9 @@ impl Workflow {
             if !canonical.is_dir() {
                 return Some("DIRECTORY_UNAVAILABLE");
             }
-            if path == main || permissions != Some(crate::agents::Permissions::ReadOnly) {
-                paths.push(canonical);
-            }
+            paths.push(canonical);
         }
-        let mode = crate::execution::directory_lock_mode(permissions);
+        let mode = crate::execution::LOCAL_LOCK_MODE;
         self.local.execution.pickup_blocker(&paths, mode)
     }
 
@@ -183,7 +179,6 @@ impl Workflow {
             request_id,
             None,
             Default::default(),
-            None,
         )
         .await
     }
@@ -194,10 +189,11 @@ impl Workflow {
         run_id: &str,
         prompt: String,
         request_id: String,
-        expected_session: Option<&str>,
+        group: Option<(&str, &str)>,
         config: crate::acp::config::ConfigOverrides,
-        source_message_id: Option<String>,
     ) -> Result<crate::execution::LocalRun> {
+        let expected_session = group.map(|(session, _)| session);
+        let source_message_id = group.map(|(_, message)| message.to_owned());
         let state = self.state.lock().await;
         let task = state
             .tasks
@@ -382,15 +378,8 @@ impl Workflow {
                 }
                 crate::acp::inbox::TaskSettlementAction::DispatchNext(msg) => {
                     let result: Result<crate::execution::LocalRun> = async {
-                        let cfg: crate::acp::config::ConfigOverrides =
-                            serde_json::from_value(msg.config_snapshot.clone())?;
-                        let cfg_view = self.local.session_config(&run.session_id).await?;
-                        let available: Vec<agent_client_protocol::v1::schema::SessionConfigOption> =
-                            serde_json::from_value(cfg_view["available"].clone())?;
-                        if !available.is_empty() && !cfg.is_empty() {
-                            cfg.validate_available(&available)?;
-                        }
                         let agent = task.agent_id.clone().context("task has no agent")?;
+                        let cfg = self.local.queued_config(&msg, &agent).await?;
                         let (project, _) = self.requirement(&task.requirement_id)?;
                         let cwd = self.local.ensure_project_workspace(&project)?;
                         let mut ctx = self.task_run_context(task);
@@ -970,6 +959,25 @@ impl Workflow {
                     "agent cannot deliver inbox messages outside its authorized requirement scope",
                 ));
             }
+        }
+
+        if agent_ctx.is_none() {
+            ensure!(input.sender_kind == crate::acp::inbox::SenderKind::User && input.sender_id.is_empty(),
+                "sender identity must come from the authenticated connection");
+        }
+        if let Some(spec) = target_spec {
+            ensure!(spec.agent_id.as_ref() == state.settings.main_agent.as_ref() && spec.agent_id.is_some(),
+                "Spec 主 Agent 已变化，请重新选择会话");
+            if input.delivery_mode == crate::acp::inbox::DeliveryMode::Queue {
+                bounded(&input.body, 32 * 1024)?;
+                let options = input.planning.clone().unwrap_or_default();
+                input.spec_binding = Some(self.spec_inbox_binding(spec, &options, input.idempotency_key.as_deref())?);
+            }
+        } else {
+            ensure!(input.planning.is_none(), "planning options require an active Spec session");
+            let historical: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM local_sessions WHERE id=? AND json_extract(chat_context,'$.spec_id') IS NOT NULL)")
+                .bind(session_id).fetch_one(&self.local.store.pool).await?;
+            ensure!(!historical, "Spec 会话已切换或删除，请重新选择会话");
         }
 
         if let Some(task) = bound_task {

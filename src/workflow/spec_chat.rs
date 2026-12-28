@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::json;
+use serde_json::{json, Value};
 
 pub(super) const USER_MESSAGE: &str = "\nREIN_SPEC_USER_MESSAGE:\n";
 
@@ -16,7 +16,7 @@ struct PlanningContext {
     template: SpecKind,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PlanningOptions {
     pub edited_document: Option<String>,
@@ -430,6 +430,102 @@ impl Workflow {
         Ok(Some(name.into()))
     }
 
+    pub(super) fn spec_inbox_binding(
+        &self,
+        spec: &Spec,
+        options: &PlanningOptions,
+        key: Option<&str>,
+    ) -> Result<Value> {
+        let progress: PlanningState =
+            serde_json::from_str(&read_text(&self.spec_dir(spec).join(".spec-state.json"))?)?;
+        let mut revisions = HashMap::new();
+        for name in ["requirements.md", "design.md", "tasks.md"] {
+            let path = self.spec_dir(spec).join(name);
+            let content = if path.try_exists()? {
+                read_text(&path)?
+            } else {
+                String::new()
+            };
+            revisions.insert(name, markdown::artifact_revision(name, &content));
+        }
+        Ok(json!({
+            "spec_id":spec.id, "session_id":spec.session_id, "agent_id":spec.agent_id,
+            "phase":progress.phase, "revision":spec.document_revision, "revisions":revisions,
+            "options":options, "request_id":key
+        }))
+    }
+
+    pub(super) async fn dispatch_spec_inbox(&self) -> Result<()> {
+        use crate::acp::inbox;
+        let pool = &self.local.store.pool;
+        let sessions: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT m.session_id FROM acp_inbox_messages m
+             LEFT JOIN local_sessions l ON l.id=m.session_id
+             LEFT JOIN acp_inbox_intents i ON i.message_id=m.id
+             LEFT JOIN acp_session_state s ON s.session_id=m.session_id
+             WHERE m.state='queued' AND m.delivery_mode='queue' AND m.task_id IS NULL
+             AND (i.spec_binding IS NOT NULL OR json_extract(l.chat_context,'$.spec_id') IS NOT NULL)
+             AND COALESCE(s.auto_dispatch_paused,0)=0 AND COALESCE(s.foreground_state,'idle')='idle'
+             AND COALESCE(s.replaying,0)=0",
+        )
+        .fetch_all(pool)
+        .await?;
+        for session in sessions {
+            if self.local.has_active_session(&session).await {
+                continue;
+            }
+            let Some(msg) = inbox::claim_spec_queue(pool, &session).await? else {
+                continue;
+            };
+            let result: Result<()> = async {
+                let raw: Option<String> =
+                    sqlx::query_scalar("SELECT spec_binding FROM acp_inbox_intents WHERE message_id=?")
+                        .bind(&msg.id)
+                        .fetch_optional(pool)
+                        .await?
+                        .flatten();
+                let saved: Value =
+                    serde_json::from_str(&raw.context("缺少 Spec 投递绑定，请撤回并重新确认")?)?;
+                let id = saved["spec_id"].as_str().context("缺少 Spec ID")?;
+                let main = saved["agent_id"].as_str().context("缺少主 Agent")?;
+                let mut options: PlanningOptions = serde_json::from_value(saved["options"].clone())?;
+                let config = self.local.queued_config(&msg, main).await?;
+                // Compare the original planning options before applying the frozen execution config.
+                let state = self.state.lock().await;
+                let spec = state
+                    .specs
+                    .iter()
+                    .find(|s| s.id == id)
+                    .context("Spec 已删除，请撤回消息")?;
+                ensure!(
+                    spec.session_id == session
+                        && spec.agent_id.as_deref() == Some(main)
+                        && state.settings.main_agent.as_deref() == Some(main),
+                    "Spec 会话或主 Agent 已变化，请撤回并重新确认"
+                );
+                drop(state);
+                options.config = Some(config);
+                self.chat_with_options_for(
+                    id,
+                    msg.body.clone(),
+                    msg.id.clone(),
+                    options,
+                    Some(&session),
+                    Some(main),
+                    Some(&msg),
+                )
+                .await?;
+                Ok(())
+            }
+            .await;
+            if let Err(error) = result {
+                inbox::requeue_message_with_pause(pool, &msg.id, Some(&format!("{error:#}"))).await?;
+                self.local.touch();
+            }
+        }
+        Ok(())
+    }
+
     pub async fn begin_spec(&self, id: &str) -> Result<crate::execution::LocalRun> {
         self.begin_spec_for(id, None).await
     }
@@ -461,12 +557,12 @@ impl Workflow {
                 PlanningOptions::default(),
                 None,
                 expected_main,
+                None,
             )
             .await;
         if let Err(error) = &result {
             self.edit(|state| {
-                if expected_main
-                    .is_some_and(|name| state.settings.main_agent.as_deref() != Some(name))
+                if expected_main.is_some_and(|name| state.settings.main_agent.as_deref() != Some(name))
                 {
                     return Ok(());
                 }
@@ -503,10 +599,11 @@ impl Workflow {
         options: PlanningOptions,
         session_id: Option<&str>,
     ) -> Result<crate::execution::LocalRun> {
-        self.chat_with_options_for(id, prompt, request_id, options, session_id, None)
+        self.chat_with_options_for(id, prompt, request_id, options, session_id, None, None)
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn chat_with_options_for(
         &self,
         id: &str,
@@ -515,6 +612,7 @@ impl Workflow {
         options: PlanningOptions,
         session_id: Option<&str>,
         expected_main: Option<&str>,
+        inbox: Option<&crate::acp::inbox::InboxMessage>,
     ) -> Result<crate::execution::LocalRun> {
         bounded(&prompt, 32 * 1024)?;
         ensure!(
@@ -540,6 +638,17 @@ impl Workflow {
             }),
             "Spec 会话已切换，请检查排队消息"
         );
+        if let Some(msg) = inbox {
+            let raw: Option<String> = sqlx::query_scalar("SELECT spec_binding FROM acp_inbox_intents WHERE message_id=?")
+                .bind(&msg.id).fetch_optional(&self.local.store.pool).await?.flatten();
+            let saved: Value = serde_json::from_str(&raw.context("缺少 Spec 投递绑定，请撤回并重新确认")?)?;
+            let original: PlanningOptions = serde_json::from_value(saved["options"].clone())?;
+            let actual = self.spec_inbox_binding(spec, &original, msg.idempotency_key.as_deref())?;
+            for (key, name) in [("session_id", "会话"), ("agent_id", "主 Agent"), ("phase", "阶段"), ("revisions", "文档版本"), ("revision", "Spec 版本"), ("request_id", "请求"), ("options", "规划选项")] {
+                ensure!(saved[key] == actual[key], "Spec {name}已变化，请撤回并重新确认");
+            }
+            ensure!(!spec.paused, "Spec 已暂停，请恢复后重新确认");
+        }
         if let Some(name) = &options.edited_document {
             ensure!(
                 matches!(name.as_str(), "requirements.md" | "design.md" | "tasks.md"),
@@ -652,6 +761,7 @@ impl Workflow {
                     chat_context: Some(chat_context),
                     role: crate::agent_access::RunRole::Spec,
                     spec_turn: Some(turn),
+                    inbox_message_id: inbox.map(|msg| msg.id.clone()),
                     spec_revision: spec.document_revision.clone(),
                     session_config: options.session_config,
                     config: options.config.unwrap_or_default(),

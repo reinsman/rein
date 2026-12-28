@@ -329,10 +329,10 @@ pub(crate) async fn evaluate(directory: &Path, state: Value, questions: Value) -
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         ensure!(
-            !health
+            health
                 .get(directory)
                 .and_then(|entry| entry.retry_after)
-                .is_some_and(|until| until > Instant::now()),
+                .is_none_or(|until| until <= Instant::now()),
             "decision temporarily unavailable"
         );
     }

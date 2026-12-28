@@ -1243,8 +1243,7 @@ impl Workflow {
             title,
             description,
             role,
-            receipt_key,
-            None,
+            (receipt_key, None),
             preferred,
         )
         .await
@@ -1255,10 +1254,10 @@ impl Workflow {
         title: String,
         description: String,
         role: Role,
-        receipt_key: Option<String>,
-        delegation: Option<CoordinationOrigin>,
+        origin: (Option<String>, Option<CoordinationOrigin>),
         preferred: Option<String>,
     ) -> Result<QueueTask> {
+        let (receipt_key, delegation) = origin;
         self.requirement(&requirement_id)?;
         bounded(&title, 240)?;
         ensure!(description.len() <= 12000, "description too long");
@@ -2000,6 +1999,7 @@ mod deletion_tests {
                 cancel_requested: true,
                 acp_session_id: None,
                 requested_config: serde_json::Value::Null,
+                execution_plan: serde_json::Value::Null,
                 effective_config: serde_json::Value::Null,
                 spec_revision: None,
                 spec_turn: None,
@@ -2008,6 +2008,7 @@ mod deletion_tests {
                 working_directory: None,
                 mentions: Default::default(),
                 last_sequence: 0,
+                wait_reason: None,
                 finished_at: None,
                 error: None,
                 usage: None,

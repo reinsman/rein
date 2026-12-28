@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Row, SqlitePool};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +112,23 @@ pub struct EnqueueInput {
     pub attempt_id: Option<String>,
     #[serde(default)]
     pub reply_to_message_id: Option<String>,
+    #[serde(default)]
+    pub planning: Option<crate::workflow::PlanningOptions>,
+    #[serde(skip)]
+    pub(crate) spec_binding: Option<Value>,
+    #[serde(skip)]
+    pub(crate) agent_fingerprint: Option<String>,
+}
+
+impl EnqueueInput {
+    fn digest(&self) -> Result<String> {
+        let original = json!({
+            "body": self.body, "config": self.config_snapshot, "planning":self.planning,
+            "mode":self.delivery_mode, "sender":self.sender_kind, "sender_id":self.sender_id,
+            "reply":self.reply_to_message_id, "task":self.task_id, "attempt":self.attempt_id
+        });
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&original)?)))
+    }
 }
 
 fn default_sender_kind() -> SenderKind {
@@ -197,6 +215,9 @@ pub async fn recover_on_startup(pool: &SqlitePool) -> Result<()> {
         requeue_in_transaction(&mut tx, &id).await?;
     }
     reconcile_terminal_runs(&mut tx).await?;
+    // A claim without a delivery is still local. No protocol send can have occurred.
+    sqlx::query("UPDATE acp_inbox_messages SET state='queued' WHERE state='delivering' AND delivery_mode='queue' AND NOT EXISTS(SELECT 1 FROM acp_message_deliveries d WHERE d.message_id=acp_inbox_messages.id AND d.state IN ('sending','acked','uncertain')) AND EXISTS(SELECT 1 FROM acp_inbox_intents i WHERE i.message_id=acp_inbox_messages.id)")
+        .execute(&mut *tx).await?;
     let affected_sessions: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT session_id FROM acp_inbox_messages WHERE state='delivering'",
     )
@@ -309,8 +330,7 @@ pub async fn insert_message(
         input,
         config_snapshot,
         initial_state,
-        task_id,
-        attempt_id,
+        (task_id, attempt_id),
         None,
     )
     .await
@@ -322,11 +342,12 @@ pub(crate) async fn insert_message_with_delivery(
     input: &EnqueueInput,
     config_snapshot: &ConfigOverrides,
     initial_state: &str,
-    task_id: Option<&str>,
-    attempt_id: Option<&str>,
+    task_scope: (Option<&str>, Option<&str>),
     steer: Option<(&str, &str, &str)>,
 ) -> Result<(InboxMessage, bool)> {
-    let body = input.body.trim();
+    let (task_id, attempt_id) = task_scope;
+    let body = if input.spec_binding.is_some() { input.body.as_str() } else { input.body.trim() };
+    let digest = input.digest()?;
     ensure!(
         !body.is_empty() && body.len() <= 48 * 1024,
         "message body must contain 1-48 KiB"
@@ -342,16 +363,21 @@ pub(crate) async fn insert_message_with_delivery(
         .await?
     {
         let msg = row_to_message(&existing);
-        ensure!(
-            msg.body == body
+        let original: Option<String> = sqlx::query_scalar("SELECT digest FROM acp_inbox_intents WHERE message_id=?")
+            .bind(&msg.id).fetch_optional(&mut *tx).await?;
+        let same = match original {
+            Some(saved) => saved == digest,
+            None => msg.body == body
                 && msg.delivery_mode == input.delivery_mode.as_str()
                 && msg.sender_kind == input.sender_kind.as_str()
                 && msg.sender_id == input.sender_id
                 && msg.task_id.as_deref() == task_id.or(input.task_id.as_deref())
                 && msg.attempt_id.as_deref() == attempt_id.or(input.attempt_id.as_deref())
-                && msg.reply_to_message_id == input.reply_to_message_id,
-            "idempotency_key reused with different message identity or content"
-        );
+                && msg.reply_to_message_id == input.reply_to_message_id
+                && input.planning.is_none()
+                && input.config_snapshot.as_ref().is_none_or(|cfg| json!(cfg) == msg.config_snapshot),
+        };
+        ensure!(same, "idempotency_key reused with different message identity, configuration or content");
         tx.commit().await?;
         return Ok((msg, false));
     }
@@ -381,6 +407,9 @@ pub(crate) async fn insert_message_with_delivery(
     .bind(initial_state)
     .execute(&mut *tx)
     .await?;
+    sqlx::query("INSERT INTO acp_inbox_intents(message_id,digest,spec_binding,agent_fingerprint) VALUES(?,?,?,?)")
+        .bind(&id).bind(digest).bind(input.spec_binding.as_ref().map(Value::to_string))
+        .bind(&input.agent_fingerprint).execute(&mut *tx).await?;
     if let Some((run_id, run_attempt, turn_id)) = steer {
         let result = sqlx::query("INSERT INTO acp_message_deliveries(id,message_id,session_id,run_id,attempt_id,turn_id,delivery_mode,protocol_version,state) SELECT ?,?,?,?,?,?,'steer',2,'sending' WHERE EXISTS(SELECT 1 FROM acp_session_state WHERE session_id=? AND active_turn_id=? AND foreground_state IN ('running','requires_action') AND replaying=0) AND EXISTS(SELECT 1 FROM acp_turns t JOIN acp_attempts a ON a.id=t.attempt_id WHERE t.id=? AND t.attempt_id=? AND t.state='running' AND a.run_id=?)")
             .bind(Uuid::new_v4().to_string()).bind(&id).bind(session_id).bind(run_id).bind(run_attempt).bind(turn_id).bind(session_id).bind(turn_id).bind(turn_id).bind(run_attempt).bind(run_id).execute(&mut *tx).await?;
@@ -428,6 +457,12 @@ pub async fn edit_queued_message(
         mode == "queue" && state == "queued",
         "only unsent queued messages can be edited (current state: {state})"
     );
+    let is_spec: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM acp_inbox_intents WHERE message_id=? AND spec_binding IS NOT NULL)")
+        .bind(msg_id).fetch_one(&mut *tx).await?;
+    if is_spec {
+        ensure!(body.len() <= 32 * 1024, "Spec message exceeds 32 KiB");
+        ensure!(new_config.is_none(), "withdraw and confirm a new Spec message to change configuration");
+    }
     let cfg_json = match new_config {
         Some(cfg) => serde_json::to_string(cfg)?,
         None => current.get("config_snapshot"),
@@ -469,6 +504,18 @@ pub async fn withdraw_queued_message(
         updated == 1,
         "message cannot be withdrawn (not found or already dispatched)"
     );
+    // A dispatch failure only blocks the rejected queue head. Explicit stops and
+    // uncertain deliveries need their own user action even when the queue is empty.
+    sqlx::query(
+        "UPDATE acp_session_state SET auto_dispatch_paused=0,pause_reason=NULL
+         WHERE session_id=? AND pause_reason=(SELECT error FROM acp_inbox_messages WHERE id=?)
+         AND NOT EXISTS(SELECT 1 FROM acp_inbox_messages WHERE session_id=? AND state IN ('queued','delivering','uncertain'))",
+    )
+    .bind(session_id)
+    .bind(msg_id)
+    .bind(session_id)
+    .execute(&mut *tx)
+    .await?;
     let row = sqlx::query(
         "SELECT id,session_id,seq,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE id=?",
     )
@@ -729,6 +776,8 @@ pub(crate) async fn requeue_message_with_pause(
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     requeue_in_transaction(&mut tx, message_id).await?;
     if let Some(reason) = reason {
+        sqlx::query("UPDATE acp_inbox_messages SET error=? WHERE id=? AND state='queued'")
+            .bind(reason).bind(message_id).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO acp_session_state(session_id,auto_dispatch_paused,pause_reason) SELECT session_id,1,? FROM acp_inbox_messages WHERE id=? ON CONFLICT(session_id) DO UPDATE SET auto_dispatch_paused=1,pause_reason=excluded.pause_reason")
             .bind(reason).bind(message_id).execute(&mut *tx).await?;
     }
@@ -768,9 +817,63 @@ pub async fn claim_next_queued(
         tx.commit().await?;
         return Ok(None);
     }
-    let message = claim_ready_message(&mut tx, session_id, attempt_filter).await?;
+    let message = claim_ready_message(&mut tx, session_id, attempt_filter, false).await?;
     tx.commit().await?;
     Ok(message)
+}
+
+pub(crate) async fn claim_spec_queue(pool: &SqlitePool, session_id: &str) -> Result<Option<InboxMessage>> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let message = if dispatch_ready(&mut tx, session_id).await? {
+        claim_ready_message(&mut tx, session_id, None, true).await?
+    } else { None };
+    tx.commit().await?;
+    Ok(message)
+}
+
+/// Resolve retries before checking transient conditions such as an active Steer turn.
+pub(crate) async fn replay_intent(
+    pool: &SqlitePool,
+    session_id: &str,
+    input: &EnqueueInput,
+) -> Result<Option<InboxMessage>> {
+    let Some(key) = input
+        .idempotency_key
+        .as_deref()
+        .filter(|key| !key.is_empty())
+    else {
+        return Ok(None);
+    };
+    let row = sqlx::query(
+        "SELECT m.*, i.digest FROM acp_inbox_messages m JOIN acp_inbox_intents i ON i.message_id=m.id
+         WHERE m.session_id=? AND m.idempotency_key=?",
+    )
+    .bind(session_id)
+    .bind(key)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    ensure!(
+        row.get::<String, _>("digest") == input.digest()?,
+        "idempotency_key reused with different message identity, configuration or content"
+    );
+    Ok(Some(row_to_message(&row)))
+}
+
+pub(crate) async fn lookup_intent(
+    pool: &SqlitePool,
+    session: &str,
+    key: &str,
+) -> Result<Option<InboxMessage>> {
+    let row =
+        sqlx::query("SELECT * FROM acp_inbox_messages WHERE session_id=? AND idempotency_key=?")
+            .bind(session)
+            .bind(key)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.as_ref().map(row_to_message))
 }
 
 async fn dispatch_ready(
@@ -787,10 +890,11 @@ async fn claim_ready_message(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     session_id: &str,
     attempt_filter: Option<&str>,
+    spec: bool,
 ) -> Result<Option<InboxMessage>> {
     let next_row = if let Some(attempt_id) = attempt_filter {
         sqlx::query(
-            "SELECT id,session_id,seq,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE session_id=? AND delivery_mode='queue' AND state='queued' AND (attempt_id=? OR attempt_id IS NULL) ORDER BY seq ASC LIMIT 1",
+            "SELECT id,session_id,seq,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE session_id=? AND delivery_mode='queue' AND state='queued' AND attempt_id=? AND task_id IS NOT NULL ORDER BY seq ASC LIMIT 1",
         )
         .bind(session_id)
         .bind(attempt_id)
@@ -808,6 +912,11 @@ async fn claim_ready_message(
         return Ok(None);
     };
     let mut msg = row_to_message(&row);
+    if attempt_filter.is_none() {
+        let scoped: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM acp_inbox_intents WHERE message_id=? AND spec_binding IS NOT NULL) OR EXISTS(SELECT 1 FROM local_sessions WHERE id=? AND json_extract(chat_context,'$.spec_id') IS NOT NULL)")
+            .bind(&msg.id).bind(session_id).fetch_one(&mut **tx).await?;
+        if scoped != spec { return Ok(None); }
+    }
     sqlx::query(
         "UPDATE acp_inbox_messages SET state='delivering', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND state='queued'",
     )
@@ -903,7 +1012,25 @@ pub async fn evaluate_task_settlement(
             pending_count: pending as usize,
         });
     }
-    if let Some(msg) = claim_ready_message(&mut tx, session_id, Some(attempt_id)).await? {
+    let unbound: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM acp_inbox_messages WHERE session_id=? AND state='queued'
+         AND delivery_mode='queue' AND (attempt_id IS NULL OR (attempt_id=? AND task_id IS NULL)))",
+    )
+    .bind(session_id)
+    .bind(attempt_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if unbound {
+        sqlx::query("INSERT INTO acp_session_state(session_id,auto_dispatch_paused,pause_reason)
+            VALUES(?,1,'缺少任务尝试绑定，请撤回并重新确认')
+            ON CONFLICT(session_id) DO UPDATE SET auto_dispatch_paused=1,pause_reason=excluded.pause_reason")
+            .bind(session_id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        return Ok(TaskSettlementAction::PauseStoppedOrFailed {
+            preserved_queued: queued_count as usize,
+        });
+    }
+    if let Some(msg) = claim_ready_message(&mut tx, session_id, Some(attempt_id), false).await? {
         tx.commit().await?;
         return Ok(TaskSettlementAction::DispatchNext(Box::new(msg)));
     }
@@ -918,28 +1045,93 @@ mod tests {
     use crate::store::LocalStore;
 
     #[tokio::test]
+    async fn migration_keeps_old_terminal_messages_and_pauses_unbound_spec_queue() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("previous.sqlite");
+        let store = crate::store::LocalStore::open(db.clone()).await?;
+        sqlx::raw_sql(r#"DROP TABLE acp_inbox_intents; DROP TABLE local_instance;
+            INSERT INTO local_sessions(id,agent_id,config_hash,chat_context) VALUES('s','a','x','{"spec_id":"spec"}');
+            INSERT INTO acp_inbox_messages(id,session_id,seq,sender_kind,delivery_mode,body,state)
+            VALUES('one','s',1,'user','queue','pending','queued'),('two','s',2,'user','queue','withdrawn','withdrawn'),
+            ('three','s',3,'user','queue','unknown','delivering');"#)
+            .execute(&store.pool).await?;
+        store.pool.close().await;
+        for _ in 0..2 {
+            let store = crate::store::LocalStore::open(db.clone()).await?;
+            recover_on_startup(&store.pool).await?;
+            let messages = list_messages(&store.pool, "s").await?;
+            assert_eq!(messages.len(), 3);
+            assert_eq!(messages[0].state, "queued");
+            assert_eq!(messages[1].state, "withdrawn");
+            assert_eq!(messages[2].state, "uncertain");
+            assert!(claim_next_queued(&store.pool, "s", None).await?.is_none());
+            assert!(list_deliveries(&store.pool, "s").await?.is_empty());
+            assert!(
+                claim_next_queued(&store.pool, "s", Some("new-attempt"))
+                    .await?
+                    .is_none()
+            );
+            store.pool.close().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn recovery_distinguishes_capacity_waiters_from_started_deliveries() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = LocalStore::open(dir.path().join("waiters.sqlite")).await?;
         let pool = &store.pool;
         for state in ["queued", "dispatched"] {
-            sqlx::query("INSERT INTO local_runs(id,request_id,agent_id,session_id,prompt,snapshot)
-                         VALUES(?,?,'agent',?,'test',json_object('state',?))")
-                .bind(state).bind(state).bind(state).bind(state).execute(pool).await?;
-            sqlx::query("INSERT INTO acp_attempts(id,run_id,session_id,requested_config,state)
-                         VALUES(?,?,?,'{}',?)")
-                .bind(state).bind(state).bind(state).bind(state).execute(pool).await?;
-            sqlx::query("INSERT INTO acp_inbox_messages(id,session_id,seq,sender_kind,delivery_mode,body,state)
-                         VALUES(?,?,1,'user','queue','test','delivering')")
-                .bind(state).bind(state).execute(pool).await?;
-            record_delivery(pool, state, state, Some(state), Some(state), None,
-                DeliveryMode::Queue, 1, "sending", None).await?;
+            sqlx::query(
+                "INSERT INTO local_runs(id,request_id,agent_id,session_id,prompt,snapshot)
+                         VALUES(?,?,'agent',?,'test',json_object('state',?))",
+            )
+            .bind(state)
+            .bind(state)
+            .bind(state)
+            .bind(state)
+            .execute(pool)
+            .await?;
+            sqlx::query(
+                "INSERT INTO acp_attempts(id,run_id,session_id,requested_config,state)
+                         VALUES(?,?,?,'{}',?)",
+            )
+            .bind(state)
+            .bind(state)
+            .bind(state)
+            .bind(state)
+            .execute(pool)
+            .await?;
+            sqlx::query(
+                "INSERT INTO acp_inbox_messages(id,session_id,seq,sender_kind,delivery_mode,body,state)
+                         VALUES(?,?,1,'user','queue','test','delivering')",
+            )
+            .bind(state)
+            .bind(state)
+            .execute(pool)
+            .await?;
+            record_delivery(
+                pool,
+                state,
+                state,
+                Some(state),
+                Some(state),
+                None,
+                DeliveryMode::Queue,
+                1,
+                "sending",
+                None,
+            )
+            .await?;
         }
         recover_on_startup(pool).await?;
         recover_on_startup(pool).await?;
         assert_eq!(get_message(pool, "queued", "queued").await?.state, "queued");
         assert_eq!(list_deliveries(pool, "queued").await?[0].state, "cancelled");
-        assert_eq!(get_message(pool, "dispatched", "dispatched").await?.state, "uncertain");
+        assert_eq!(
+            get_message(pool, "dispatched", "dispatched").await?.state,
+            "uncertain"
+        );
         assert!(resume_session(pool, "dispatched").await.is_err());
         Ok(())
     }
@@ -961,6 +1153,9 @@ mod tests {
             task_id: Some("task".into()),
             attempt_id: Some("attempt".into()),
             reply_to_message_id: None,
+            planning: None,
+            spec_binding: None,
+            agent_fingerprint: None,
         };
         let (msg, _) = insert_message(
             pool,
@@ -1076,6 +1271,9 @@ mod tests {
                     task_id: None,
                     attempt_id: None,
                     reply_to_message_id: None,
+                    planning: None,
+                    spec_binding: None,
+                    agent_fingerprint: None,
                 };
                 insert_message(
                     &pool,
@@ -1126,6 +1324,9 @@ mod tests {
             task_id: None,
             attempt_id: None,
             reply_to_message_id: None,
+            planning: None,
+            spec_binding: None,
+            agent_fingerprint: None,
         };
         let (m1, created) = insert_message(pool, "s1", &input1, &snap1, "queued", None, None)
             .await
@@ -1164,6 +1365,9 @@ mod tests {
                 task_id: None,
                 attempt_id: None,
                 reply_to_message_id: None,
+                planning: None,
+                spec_binding: None,
+                agent_fingerprint: None,
             },
             &ConfigOverrides::default(),
             "queued",
@@ -1219,6 +1423,9 @@ mod tests {
                 task_id: Some("t1".into()),
                 attempt_id: Some("a1".into()),
                 reply_to_message_id: None,
+                planning: None,
+                spec_binding: None,
+                agent_fingerprint: None,
             },
             &ConfigOverrides::default(),
             "unread",
@@ -1248,6 +1455,9 @@ mod tests {
                 task_id: Some("t1".into()),
                 attempt_id: Some("a1".into()),
                 reply_to_message_id: None,
+                planning: None,
+                spec_binding: None,
+                agent_fingerprint: None,
             },
             &ConfigOverrides::default(),
             "queued",

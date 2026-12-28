@@ -21,7 +21,6 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::Row;
 use std::{collections::HashMap, convert::Infallible, net::SocketAddr, time::Duration};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
@@ -50,10 +49,8 @@ struct SseHub {
 impl SseHub {
     fn subscribe_client(&self, client_id: &str) -> tokio::sync::watch::Receiver<SseSubscription> {
         let mut clients = self.clients.lock().unwrap();
-        if let Some(tx) = clients.get(client_id) {
-            return tx.subscribe();
-        }
-        let (tx, rx) = tokio::sync::watch::channel(SseSubscription::default());
+        let initial = clients.get(client_id).map(|tx| tx.borrow().clone()).unwrap_or_default();
+        let (tx, rx) = tokio::sync::watch::channel(initial);
         clients.insert(client_id.to_owned(), tx);
         rx
     }
@@ -75,9 +72,11 @@ impl SseHub {
         }
     }
 
-    fn remove_client(&self, client_id: &str) {
+    fn remove_client(&self, client_id: &str, stream: &tokio::sync::watch::Receiver<SseSubscription>) {
         let mut clients = self.clients.lock().unwrap();
-        clients.remove(client_id);
+        if clients.get(client_id).is_some_and(|tx| tx.subscribe().same_channel(stream)) {
+            clients.remove(client_id);
+        }
     }
 }
 
@@ -231,6 +230,7 @@ pub fn router(
             get(session_inbox).post(send_session_inbox),
         )
         .route("/api/sessions/{id}/inbox/events", get(session_inbox_events))
+        .route("/api/sessions/{id}/inbox/intent/{key}", get(session_inbox_intent))
         .route(
             "/api/sessions/{id}/inbox/resume",
             post(resume_session_inbox),
@@ -1654,6 +1654,14 @@ async fn session_inbox_events(
         },
     )
 }
+async fn session_inbox_intent(
+    State(s): State<WebState>,
+    Path((id, key)): Path<(String, String)>,
+) -> ApiResult {
+    let message = crate::acp::inbox::lookup_intent(&s.local.store.pool, &id, &key).await?
+        .filter(|message| message.sender_kind == "user" && message.sender_id.is_empty());
+    Ok(Json(json!({"message":message})))
+}
 async fn send_session_inbox(
     State(s): State<WebState>,
     Path(id): Path<String>,
@@ -2227,6 +2235,9 @@ async fn update_event_subscriptions(
     if body.client_id.trim().is_empty() {
         return Err(anyhow::anyhow!("client_id is required").into());
     }
+    if body.sessions.len() > 128 || body.sessions.iter().any(|id| uuid::Uuid::parse_str(id).is_err()) {
+        return Err(anyhow::anyhow!("invalid session subscription").into());
+    }
     s.sse_hub.update_client(
         &body.client_id,
         SseSubscription {
@@ -2250,12 +2261,130 @@ async fn send_sse_event(
     }
 }
 
+// Recent history is bounded independently from active runs and the selected sessions.
+// Include previously active runs once more to deliver a terminal update after eviction.
+async fn stream_runs(
+    pool: &sqlx::SqlitePool,
+    agent: &str,
+    sessions: &str,
+    versions: &mut HashMap<String, (i64, u64)>,
+) -> Result<Vec<(String, i64)>> {
+    let rows: Vec<(String, i64, bool)> = sqlx::query_as(
+        "WITH recent AS (
+            SELECT rowid FROM local_runs r WHERE agent_id=?1
+            AND NOT EXISTS (SELECT 1 FROM group_agent_sessions g WHERE g.session_id=r.session_id)
+            ORDER BY rowid DESC LIMIT 20
+        ), selected AS (
+            SELECT rowid FROM recent
+            UNION SELECT rowid FROM local_runs WHERE agent_id=?1 AND json_extract(snapshot,'$.state') NOT IN ('completed','failed','cancelled')
+            UNION SELECT max(rowid) FROM local_runs WHERE agent_id=?1 AND session_id IN (SELECT value FROM json_each(?2)) GROUP BY session_id
+        )
+        SELECT id,version,rowid IN (SELECT rowid FROM selected) FROM local_runs r
+        WHERE agent_id=?1 AND (rowid IN (SELECT rowid FROM selected) OR id IN (SELECT value FROM json_each(?3)))
+        AND NOT EXISTS (SELECT 1 FROM group_agent_sessions g WHERE g.session_id=r.session_id)
+        ORDER BY rowid"
+    ).bind(agent).bind(sessions).bind(serde_json::to_string(&versions.keys().collect::<Vec<_>>())?)
+        .fetch_all(pool).await?;
+    let mut keep = std::collections::HashSet::new();
+    let mut changes = Vec::new();
+    for (id, version, selected) in rows {
+        if selected {
+            keep.insert(id.clone());
+        }
+        if versions
+            .get(&id)
+            .is_none_or(|previous| previous.0 != version)
+        {
+            changes.push((id, version));
+        }
+    }
+    versions.retain(|id, _| keep.contains(id));
+    Ok(changes)
+}
+
+async fn pending_actions(s: &WebState, state: &crate::workflow::Snapshot) -> Result<Value> {
+    let pool = &s.local.store.pool;
+    let projects = s.local.projects()?;
+    let mut items = Vec::new();
+    type PendingRun = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+    );
+    let runs: Vec<PendingRun> = sqlx::query_as(
+        "SELECT r.id,r.session_id,r.agent_id,CASE WHEN json_extract(e.payload,'$.event.approval_required')=0
+                THEN 'waiting_input' ELSE 'waiting_approval' END,
+            COALESCE(json_extract(r.snapshot,'$.working_directory'),''),
+            json_extract(l.chat_context,'$.spec_id'),l.task_id,
+            json_extract(e.payload,'$.event.interaction_id'),json_extract(e.payload,'$.event.created_at'),
+            json_extract(l.instructions,'$.project_id')
+         FROM local_runs r JOIN local_sessions l ON l.id=r.session_id
+         JOIN local_events e ON e.run_id=r.id AND json_extract(e.payload,'$.event.type')='interaction'
+         WHERE json_extract(r.snapshot,'$.state') IN ('waiting_input','waiting_approval')
+         AND COALESCE(json_extract(r.snapshot,'$.cancel_requested'),0)=0
+         AND e.sequence>COALESCE((SELECT max(sequence) FROM local_events
+             WHERE run_id=r.id AND json_extract(payload,'$.event.type')='state'
+             AND json_extract(payload,'$.event.state')='running'),0)
+         AND NOT EXISTS(SELECT 1 FROM local_commands c WHERE c.run_id=r.id
+             AND json_extract(c.ack,'$.interactionId')=json_extract(e.payload,'$.event.interaction_id'))
+         ORDER BY r.rowid,e.sequence"
+    ).fetch_all(pool).await?;
+    for (run, session, agent, status, directory, spec, task, interaction, since, project) in runs {
+        let Some(interaction) = interaction else {
+            continue;
+        };
+        let project = projects.iter().find(|p| Some(&p.id) == project.as_ref());
+        items.push(json!({"id":interaction,"kind":status,"run_id":run,"session_id":session,"agent":agent,
+            "directory":directory,"project":project.map(|p| &p.name),"spec_id":spec,"task_id":task,"since":since}));
+    }
+    let routes: Vec<(String, String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT r.message_id,m.requirement_id,json_extract(r.action,'$.agent_id'),r.updated_at
+         FROM group_message_routes r JOIN group_messages m ON m.id=r.message_id
+         WHERE r.status='awaiting_confirmation'",
+    )
+    .fetch_all(pool)
+    .await?;
+    for (id, requirement, agent, since) in routes {
+        let Some(project) = projects
+            .iter()
+            .find(|p| p.requirements.iter().any(|r| r.id == requirement))
+        else {
+            continue;
+        };
+        items.push(json!({"id":id,"kind":"group_confirmation","agent":agent,"requirement_id":requirement,
+            "project":project.name,"directory":project.preferred_directory.as_ref().or(project.directories.first()),"since":since}));
+    }
+    for spec in &state.specs {
+        if spec.paused || !s.workflow.ready_for_next_phase(spec) {
+            continue;
+        }
+        let project = projects.iter().find(|p| p.id == spec.project_id);
+        let since = std::fs::metadata(s.workflow.spec_dir(spec).join(".spec-state.json"))
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis());
+        items.push(json!({"id":spec.id,"kind":"spec_review","agent":spec.agent_id,"spec_id":spec.id,
+            "requirement_id":spec.requirement_id,"title":spec.title,"project":project.map(|p| &p.name),
+            "directory":project.and_then(|p| p.preferred_directory.as_ref().or(p.directories.first())),"since":since}));
+    }
+    Ok(json!(items))
+}
+
 async fn state_events(
     State(s): State<WebState>,
     Query(query): Query<EventsQuery>,
 ) -> impl IntoResponse {
     let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<Event, Infallible>>(64);
 
+    let shared = query.client_id.is_some();
     // 1. Global state stream (agents, roles, projects, spec-index, task-index, chat-mentions)
     {
         let s = s.clone();
@@ -2290,6 +2419,14 @@ async fn state_events(
                     }),
                     Err(error) => json!({"error": format!("{error:#}")}),
                 };
+                if shared {
+                    let value = pending_actions(&s, &state).await.unwrap_or_else(event_error).to_string();
+                    if previous.get("pending-actions") != Some(&value) {
+                        let event = Event::default().event("pending-actions").data(value.clone());
+                        if !send_sse_event(&s.stop, &tx, event).await { return; }
+                        previous.insert("pending-actions", value);
+                    }
+                }
                 for (name, value) in [
                     ("agents", agents),
                     ("roles", json!({"settings":state.settings})),
@@ -2321,12 +2458,13 @@ async fn state_events(
             let stop = s.stop.clone();
             let tx_watch = tx.clone();
             let cid = client_id.clone();
+            let stream = sub_rx.clone();
             tokio::spawn(async move {
                 tokio::select! {
                     _ = stop.cancelled() => {}
                     _ = tx_watch.closed() => {}
                 }
-                hub.remove_client(&cid);
+                hub.remove_client(&cid, &stream);
             });
         }
 
@@ -2342,7 +2480,9 @@ async fn state_events(
                 let mut interval = tokio::time::interval(Duration::from_secs(5));
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
-                    let agents = sub.borrow().agents.clone();
+                    let subscription = sub.borrow().clone();
+                    let agents = subscription.agents;
+                    let sessions = serde_json::to_string(&subscription.sessions).unwrap_or_default();
                     versions.retain(|agent, _| agents.contains(agent));
                     deleted_cursors.retain(|agent, _| agents.contains(agent));
                     for name in &agents {
@@ -2367,15 +2507,8 @@ async fn state_events(
                                     return Ok(());
                                 }
                             }
-                            let rows = sqlx::query(
-                                "SELECT id,version FROM local_runs WHERE agent_id=? AND NOT EXISTS (SELECT 1 FROM group_agent_sessions g WHERE g.session_id=local_runs.session_id) ORDER BY rowid DESC LIMIT 20",
-                            )
-                            .bind(name)
-                            .fetch_all(&s.local.store.pool)
-                            .await?;
-                            for row in rows.into_iter().rev() {
-                                let id: String = row.get("id");
-                                let version: i64 = row.get("version");
+                            let rows = stream_runs(&s.local.store.pool, name, &sessions, agent_versions).await?;
+                            for (id, version) in rows {
                                 let previous = agent_versions.get(&id).copied();
                                 if previous.is_some_and(|v| v.0 == version) {
                                     continue;
@@ -2574,10 +2707,8 @@ async fn events(State(s): State<WebState>, Path(name): Path<String>) -> impl Int
                     let event = Event::default().event("sessions_deleted").json_data(ids)?;
                     tokio::select! { _ = s.stop.cancelled() => return Ok(()), result = tx.send(Ok(event)) => { result?; } }
                 }
-                let rows = sqlx::query("SELECT id,version FROM local_runs WHERE agent_id=? AND NOT EXISTS (SELECT 1 FROM group_agent_sessions g WHERE g.session_id=local_runs.session_id) ORDER BY rowid DESC LIMIT 20").bind(&name).fetch_all(&s.local.store.pool).await?;
-                for row in rows.into_iter().rev() {
-                    let id: String = row.get("id");
-                    let version: i64 = row.get("version");
+                let rows = stream_runs(&s.local.store.pool, &name, "[]", &mut versions).await?;
+                for (id, version) in rows {
                     let previous = versions.get(&id).copied();
                     if previous.is_some_and(|v| v.0 == version) { continue; }
                     let record = match s.local.get(&id, previous.map_or(0,|v| v.1)).await {

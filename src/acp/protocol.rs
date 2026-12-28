@@ -34,11 +34,28 @@ pub struct NegotiatedInit {
     pub supports_quota: bool,
 }
 
+/// A capability snapshot is also stored in run history. Authentication payloads
+/// can contain signed URLs, and vendor extensions can include private data.
+fn public_initialize(mut response: Value) -> Value {
+    if let Some(fields) = response.as_object_mut() {
+        for name in ["authMethods", "authentication", "auth", "_meta"] {
+            fields.remove(name);
+        }
+        if let Some(info) = fields.get_mut("agentInfo").and_then(Value::as_object_mut) {
+            info.remove("_meta");
+        }
+        if let Some(info) = fields.get_mut("info").and_then(Value::as_object_mut) {
+            info.remove("_meta");
+        }
+    }
+    response
+}
+
 impl NegotiatedInit {
     pub fn from_v1(response: &v1::schema::InitializeResponse) -> Result<Self> {
         let caps = &response.agent_capabilities;
         let sc = &caps.session_capabilities;
-        let raw = serde_json::to_value(response)?;
+        let raw = public_initialize(serde_json::to_value(response)?);
         Ok(Self {
             protocol_version: 1,
             raw,
@@ -60,7 +77,7 @@ impl NegotiatedInit {
         let caps = &response.capabilities;
         let sc = caps.session.as_ref();
         let mcp = sc.and_then(|s| s.mcp.as_ref());
-        let mut raw = serde_json::to_value(response)?;
+        let mut raw = public_initialize(serde_json::to_value(response)?);
         if let Some(obj) = raw.as_object_mut() {
             obj.entry("protocolVersion".to_string())
                 .or_insert_with(|| json!(2));
@@ -425,11 +442,13 @@ pub fn v2_permission_to_v1(
             )
         })
         .collect();
-    v1::schema::RequestPermissionRequest::new(
+    let mut mapped = v1::schema::RequestPermissionRequest::new(
         request.session_id.to_string(),
         v1::schema::ToolCallUpdate::new(call_id, fields),
         options,
-    )
+    );
+    mapped.meta = request.meta.clone();
+    mapped
 }
 
 pub fn v1_outcome_to_v2(
@@ -615,10 +634,24 @@ pub fn v2_update_to_v1(
 pub struct ManagedSlot {
     process: Arc<Mutex<Option<Process>>>,
     spawn_count: Arc<AtomicUsize>,
+    probe_protocol: Arc<AtomicUsize>,
     replaced: Arc<Notify>,
 }
 
 impl ManagedSlot {
+    pub(crate) fn initialized(&self, protocol: u16) {
+        self.probe_protocol.store(protocol.into(), Ordering::Release);
+    }
+
+    pub(crate) fn probe_stage(&self) -> &'static str {
+        match self.probe_protocol.load(Ordering::Acquire) {
+            1 => "session_new:v1",
+            2 => "session_new:v2",
+            _ if self.spawn_count() > 0 => "initialize",
+            _ => "command",
+        }
+    }
+
     pub fn spawn_count(&self) -> usize {
         self.spawn_count.load(Ordering::Acquire)
     }
@@ -699,6 +732,18 @@ impl ConnectTo<Client> for ManagedTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initialize_snapshot_excludes_auth_urls_and_private_metadata() {
+        let raw = public_initialize(json!({
+            "protocolVersion":1,"agentCapabilities":{"loadSession":true},
+            "authMethods":[{"url":"https://example.invalid/?token=fixture-secret"}],
+            "_meta":{"secret":"fixture-secret"},"agentInfo":{"name":"fixture","_meta":{"token":"fixture-secret"}}
+        }));
+        assert_eq!(raw["agentCapabilities"]["loadSession"], true);
+        assert_eq!(raw["agentInfo"]["name"], "fixture");
+        assert!(!raw.to_string().contains("fixture-secret"));
+    }
 
     #[test]
     fn v2_text_updates_preserve_protocol_message_ids() {

@@ -1,5 +1,6 @@
 //! Small, editable agent configurations. Execution history belongs in SQLite.
 pub mod memory;
+pub(crate) mod permissions;
 pub mod skills;
 pub mod type_defaults;
 
@@ -15,8 +16,8 @@ use std::{
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Permissions {
-    #[default]
     FullAccess,
+    #[default]
     #[serde(rename = "workspace_write", alias = "ask_for_approval")]
     AskForApproval,
     ApproveForMe,
@@ -131,6 +132,13 @@ impl AgentConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.validate_config()?;
+        ensure!(self.directory.as_ref().is_none_or(|path| path.is_dir()),
+            "directory must be an existing absolute directory");
+        Ok(())
+    }
+
+    fn validate_config(&self) -> Result<()> {
         ensure!(
             !self.name.is_empty()
                 && self.name.chars().count() <= 64
@@ -148,7 +156,7 @@ impl AgentConfig {
         ensure!(
             self.directory
                 .as_ref()
-                .is_none_or(|path| path.is_absolute() && path.is_dir()),
+                .is_none_or(|path| path.is_absolute()),
             "directory must be an existing absolute directory"
         );
         for key in self
@@ -222,7 +230,7 @@ impl AgentFiles {
             if path.extension().is_some_and(|e| e == "json") {
                 let config: AgentConfig = read_json(&path)?;
                 config
-                    .validate()
+                    .validate_config()
                     .with_context(|| format!("invalid agent config {}", path.display()))?;
                 ensure!(
                     path.file_stem().and_then(|s| s.to_str()) == Some(&config.name),
@@ -398,7 +406,11 @@ impl AgentConfig {
             .directory
             .clone()
             .unwrap_or_else(|| runtime_directory.join("workspaces").join(&self.name));
-        fs::create_dir_all(&cwd)?;
+        if self.directory.is_some() {
+            ensure!(cwd.is_dir(), "directory unavailable");
+        } else {
+            fs::create_dir_all(&cwd).context("directory unavailable")?;
+        }
         let mut env = self.environment()?;
         for name in [
             crate::AGENT_TOKEN,
@@ -432,7 +444,7 @@ mod tests {
     use super::Permissions;
 
     #[test]
-    fn default_permissions_is_full_access() {
-        assert_eq!(Permissions::default(), Permissions::FullAccess);
+    fn default_permissions_require_approval() {
+        assert_eq!(Permissions::default(), Permissions::AskForApproval);
     }
 }

@@ -384,6 +384,11 @@ pub async fn run_v2() -> Result<()> {
                     let steers = steers.clone();
                     let mid = format!("v2-steer-{seq}");
                     connection.clone().spawn(async move {
+                        if let Some(gate) = std::env::var_os("REIN_FAKE_STEER_BARRIER") {
+                            while std::path::Path::new(&gate).exists() {
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                        }
                         if let Some(ms) = std::env::var("REIN_FAKE_STEER_DELAY_MS")
                             .ok()
                             .and_then(|v| v.parse::<u64>().ok())

@@ -364,6 +364,7 @@ fn config_selection(
         thought_level,
         mode,
         permissions: None,
+        require_file_isolation: None,
         options,
     })
 }
@@ -804,6 +805,9 @@ pub(crate) async fn execute(
                     task_id,
                     attempt_id,
                     reply_to_message_id: reply_to,
+                    planning: None,
+                    spec_binding: None,
+                    agent_fingerprint: None,
                 };
                 workflow.send_session_inbox(&id, ctx, input).await
             }
@@ -950,10 +954,10 @@ async fn health(local: &LocalRuntime) -> Result<Value> {
 
 pub(crate) async fn permission_view(local: &LocalRuntime, name: &str) -> Result<Value> {
     let config = local.agents.get(name)?;
-    let default = crate::agents::Permissions::default();
+    let caps = local.agent_capabilities(name).await?;
     Ok(
         json!({"agent":name,"provider":config.provider,"configured_permissions":config.permissions,
-        "effective_permissions":config.permissions.unwrap_or(default),"main_agent":local.main_agent().as_deref()==Some(name)}),
+        "effective_permissions":caps["permissions"],"execution_plan":caps["execution_plan"],"permission_choices":caps["permission_choices"],"diagnostic":caps["diagnostic"],"main_agent":local.main_agent().as_deref()==Some(name)}),
     )
 }
 

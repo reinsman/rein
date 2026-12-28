@@ -131,6 +131,7 @@ pub enum Event {
     AutonomousTurnStarted,
     QuotaSnapshot(serde_json::Value),
     Update(SessionNotification),
+    ModeDrift,
     Permission {
         request: RequestPermissionRequest,
         reply: oneshot::Sender<RequestPermissionOutcome>,
@@ -358,12 +359,10 @@ pub(crate) async fn open_session(
             request.system_instructions.clone(),
         )));
     }
-    if !existing {
-        if let Some(context) = &request.rebuild_context {
-            initial_context.push(ContentBlock::Text(TextContent::new(context.clone())));
-            if recovery == "new" {
-                recovery = "context_rebuild".into();
-            }
+    if !existing && let Some(context) = &request.rebuild_context {
+        initial_context.push(ContentBlock::Text(TextContent::new(context.clone())));
+        if recovery == "new" {
+            recovery = "context_rebuild".into();
         }
     }
     let baseline = if existing && !request.baseline.is_empty() {
@@ -516,12 +515,10 @@ pub(crate) async fn open_session_v2(
             request.system_instructions.clone(),
         )));
     }
-    if !existing {
-        if let Some(context) = &request.rebuild_context {
-            initial_context.push(ContentBlock::Text(TextContent::new(context.clone())));
-            if recovery == "new" {
-                recovery = "context_rebuild".into();
-            }
+    if !existing && let Some(context) = &request.rebuild_context {
+        initial_context.push(ContentBlock::Text(TextContent::new(context.clone())));
+        if recovery == "new" {
+            recovery = "context_rebuild".into();
         }
     }
     let baseline = if existing && !request.baseline.is_empty() {
@@ -589,6 +586,17 @@ fn prepare_requested_config(
     }
     if requested.mode.is_none() {
         requested.mode = baseline_value(baseline, SessionConfigOptionCategory::Mode);
+    }
+    if requested.permissions.is_some_and(|p| p != crate::agents::Permissions::FullAccess) {
+        for option in options.iter().filter(|option| option.category == Some(SessionConfigOptionCategory::Mode)) {
+            let value = requested.value_for(option).or_else(|| current_value(option));
+            if value.as_ref().and_then(|v| v.as_value_id()).is_some_and(|id| crate::agents::permissions::bypass_mode(&id.to_string())) {
+                return Err(Error::invalid_params().data(serde_json::json!({"reason":"unsafe_native_mode"})));
+            }
+        }
+    }
+    if required_mode.is_some() && !options.iter().any(|o| o.category == Some(SessionConfigOptionCategory::Mode)) {
+        return Err(Error::invalid_params().data(serde_json::json!({"reason":"required_mode_unavailable"})));
     }
     Ok(requested)
 }
@@ -723,7 +731,7 @@ pub(crate) async fn run_turn(
     )
     .await
     .map_err(Error::into_internal_error)??;
-    emit(events, Event::Config(options)).await?;
+    emit(events, Event::Config(options.clone())).await?;
     if cancel.is_cancelled() {
         return Ok(TurnResult {
             protocol_version: 1,
@@ -738,7 +746,7 @@ pub(crate) async fn run_turn(
         cancel: cancel.clone(),
         session: session.id.clone(),
         options: session.options.clone(),
-        required_mode: request.required_mode,
+        required_mode: baseline_value(&options, SessionConfigOptionCategory::Mode),
     });
     let mut content = std::mem::take(&mut session.initial_context);
     content.extend(request.prompt);
@@ -801,7 +809,7 @@ pub(crate) async fn run_turn_v2(
     )
     .await
     .map_err(Error::into_internal_error)??;
-    emit(events, Event::Config(options)).await?;
+    emit(events, Event::Config(options.clone())).await?;
     if cancel.is_cancelled() {
         return Ok(TurnResult {
             protocol_version: 2,
@@ -829,7 +837,7 @@ pub(crate) async fn run_turn_v2(
         cancel: cancel.clone(),
         session: session.id.clone(),
         options: session.options.clone(),
-        required_mode: request.required_mode,
+        required_mode: baseline_value(&options, SessionConfigOptionCategory::Mode),
     });
 
     let mut content = std::mem::take(&mut session.initial_context);
@@ -1034,6 +1042,7 @@ impl agent_client_protocol::ConnectTo<Agent> for V2ProbeClient {
                 let init = NegotiatedInit::from_v2(&initialized).map_err(|e| {
                     Error::internal_error().data(serde_json::json!({"message": format!("{e:#}")}))
                 })?;
+                slot.initialized(init.protocol_version);
                 let (quota, quota_error) = if init.supports_quota {
                     match connection
                         .send_request(v2s::QuotaStatusRequest::new())
@@ -1046,29 +1055,14 @@ impl agent_client_protocol::ConnectTo<Agent> for V2ProbeClient {
                 } else {
                     (None, None)
                 };
-                let options = if init.supports_options && launch.mcp_servers.is_empty() {
-                    let response = connection
-                        .send_request(v2s::SessionOptionsRequest::new(v2s::AbsolutePath::new(
-                            launch.cwd.clone(),
-                        )))
-                        .block_task()
-                        .await?;
-                    v2_configs_to_v1(&response.config_options)
-                } else {
-                    let mcp: Vec<_> = launch.mcp_servers.iter().filter_map(v1_mcp_to_v2).collect();
-                    let session = connection
-                        .send_request(
-                            v2s::NewSessionRequest::new(v2s::AbsolutePath::new(launch.cwd.clone()))
-                                .mcp_servers(mcp),
-                        )
-                        .block_task()
-                        .await?;
-                    let _ = connection
-                        .send_request(v2s::CloseSessionRequest::new(session.session_id))
-                        .block_task()
-                        .await;
-                    v2_configs_to_v1(&session.config_options)
-                };
+                let mcp = launch.mcp_servers.iter().filter_map(v1_mcp_to_v2).collect::<Vec<_>>();
+                let session = connection.send_request(
+                    v2s::NewSessionRequest::new(v2s::AbsolutePath::new(launch.cwd.clone())).mcp_servers(mcp)
+                ).block_task().await?;
+                let options = v2_configs_to_v1(&session.config_options);
+                if init.supports_close {
+                    let _ = connection.send_request(v2s::CloseSessionRequest::new(session.session_id)).block_task().await;
+                }
                 *out.lock().unwrap() = Some(ProbeResult {
                     initialized: init,
                     options,
@@ -1116,6 +1110,7 @@ impl agent_client_protocol::ConnectTo<Agent> for V1ProbeClient {
                 let init = NegotiatedInit::from_v1(&initialized).map_err(|e| {
                     Error::internal_error().data(serde_json::json!({"message": format!("{e:#}")}))
                 })?;
+                slot.initialized(init.protocol_version);
                 let (quota, quota_error) = if init.supports_quota {
                     match connection
                         .send_request(QuotaStatusRequest::new())
@@ -1128,28 +1123,13 @@ impl agent_client_protocol::ConnectTo<Agent> for V1ProbeClient {
                 } else {
                     (None, None)
                 };
-                let options = if init.supports_options && launch.mcp_servers.is_empty() {
-                    let response = connection
-                        .send_request(SessionOptionsRequest::new(launch.cwd.clone()))
-                        .block_task()
-                        .await?;
-                    response.config_options.unwrap_or_default()
-                } else {
-                    let session = connection
-                        .send_request(
-                            NewSessionRequest::new(launch.cwd.clone())
-                                .mcp_servers(launch.mcp_servers.clone()),
-                        )
-                        .block_task()
-                        .await?;
-                    if init.supports_close {
-                        let _ = connection
-                            .send_request(CloseSessionRequest::new(session.session_id))
-                            .block_task()
-                            .await;
-                    }
-                    session.config_options.unwrap_or_default()
-                };
+                let session = connection.send_request(
+                    NewSessionRequest::new(launch.cwd.clone()).mcp_servers(launch.mcp_servers.clone())
+                ).block_task().await?;
+                let options = session.config_options.unwrap_or_default();
+                if init.supports_close {
+                    let _ = connection.send_request(CloseSessionRequest::new(session.session_id)).block_task().await;
+                }
                 *out.lock().unwrap() = Some(ProbeResult {
                     initialized: init,
                     options,
@@ -1203,12 +1183,14 @@ pub async fn probe(launch: Launch) -> Result<ProbeResult> {
     )
     .await;
 
-    let shutdown = if connect_result.is_ok() {
+    let shutdown = if matches!(connect_result, Ok(Ok(()))) {
         slot.shutdown(Duration::from_secs(5)).await
     } else {
         slot.force_shutdown().await
     };
-    connect_result.context("ACP capability probe timed out")??;
+    let stage = slot.probe_stage();
+    connect_result.context("ACP capability probe timed out").and_then(|result| result.map_err(anyhow::Error::from))
+        .with_context(|| stage)?;
     shutdown?;
     result_box
         .lock()
