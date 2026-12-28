@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react'
+import { createContext, useCallback, useContext } from 'react'
 import type { Dispatch, KeyboardEvent, SetStateAction } from 'react'
 import { pushInputHistory, textareaCaretOnEdge, useInputHistory } from './inputHistory'
 
@@ -27,6 +27,17 @@ export function useChatDraft(key: string) {
       return next
     })
   }
+  const restoreDraft = useCallback(
+    (text: string) => {
+      setDrafts((previous) => {
+        if (previous.get(key)?.text) return previous
+        const next = new Map(previous)
+        writeDraft(next, key, { ...(previous.get(key) ?? emptyDraft), text })
+        return next
+      })
+    },
+    [key, setDrafts],
+  )
   function handleHistoryKeyDown(
     event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
   ): boolean {
@@ -68,6 +79,7 @@ export function useChatDraft(key: string) {
   }
   return {
     draft,
+    restoreDraft,
     setDraft: (text: string) => {
       history.reset()
       update({ text })

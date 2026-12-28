@@ -81,6 +81,7 @@ import { RunChanges } from './RunChanges'
 import { TaskArtifactSummary } from './HandoffLinks'
 import { chatEnter, steerShortcut, useChatDraft } from './chatDraft'
 import { SessionInboxPanel } from './SessionInboxPanel'
+import { useDirectIntent } from './directIntent'
 import { useSessionInbox } from './sessionInbox'
 import { SessionUsageBadge } from './UsageIndicator'
 import { BranchHeader, BranchHistory } from './ChatBranch'
@@ -204,6 +205,7 @@ export function AgentChat({
       : `agent:${agent.id}:${session}`
   const {
     draft,
+    restoreDraft,
     setDraft,
     sending,
     setSending,
@@ -231,7 +233,7 @@ export function AgentChat({
   const historyButton = useRef<HTMLButtonElement>(null)
   const [starting, setStarting] = useState(false)
   const [cancelling, setCancelling] = useState<string>()
-  const sendRequest = useRef<{ key: string; id: string } | null>(null)
+  const sendIntent = useDirectIntent(draftKey, restoreDraft)
   const log = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const freshSession = useRef(!contextId && selectedSession === '')
@@ -637,7 +639,7 @@ export function AgentChat({
   ].sort((a, b) => a.time - b.time)
   const active = visible.find((record) => !terminalRun(record.run))
   const inboxSessionId = active?.run.sessionId || persistedSession || undefined
-  const inbox = useSessionInbox(inboxSessionId, Boolean(active), spec ? draft : draft.trim(), finishSend)
+  const inbox = useSessionInbox(inboxSessionId, Boolean(active), spec ? draft : draft.trim(), finishSend, restoreDraft)
   const canGuide =
     !readOnly &&
     active?.run.state === 'RUN_STATE_RUNNING' &&
@@ -659,13 +661,13 @@ export function AgentChat({
       restoreScroll.current = null
     } else if (followBottom.current) panel.scrollTop = panel.scrollHeight
   }, [records, session, sessionMessages.length, historyOpen])
-  async function postChat(text: string, requestId: string) {
+  async function postChat(text: string, requestId: string, config: ConfigOverrides = {}, target = session) {
     if (spec && hasUnsavedSpec?.()) {
       throw new Error('请先保存右侧 Spec 草稿，再继续对话或确认阶段。')
     }
     const submittedFork =
       fork && !fork.id
-        ? await localService.submitFork(agent.id, fork.source_run_id, text, requestId, draftConfig)
+        ? await localService.submitFork(agent.id, fork.source_run_id, text, requestId, config)
         : undefined
     const response =
       submittedFork ??
@@ -674,10 +676,10 @@ export function AgentChat({
             spec.id,
             text,
             requestId,
-            { session_config: draftConfig },
-            session,
+            { session_config: config },
+            target,
           )
-        : await localService.create(agent.id, branchSession ?? session, text, requestId, session ? undefined : draftConfig))
+        : await localService.create(agent.id, target, text, requestId, target ? undefined : config))
     if (submittedFork) onForkSubmitted?.(submittedFork.fork)
     const record = cache.current.get(response.run.id) ?? pendingRecord(response.run, text)
     cache.current.set(response.run.id, record)
@@ -718,16 +720,11 @@ export function AgentChat({
     setError('')
     setSending(true)
     try {
-      const result = await inbox.submit({ delivery_mode: steer ? 'steer' : 'queue', body: text })
-      if (result === 'preserved') return
-      if (result === 'confirmed') {
-        finishSend()
-      } else {
-        const key = `${session}:${draft}`
-        if (sendRequest.current?.key !== key) sendRequest.current = { key, id: crypto.randomUUID() }
-        finishSend(await postChat(text, sendRequest.current.id))
-        sendRequest.current = null
-      }
+      const result = await sendIntent(text, branchSession ?? session, draftConfig,
+        () => inbox.submit({ delivery_mode: steer ? 'steer' : 'queue', body: text }),
+        (saved) => postChat(saved.body, saved.id, saved.config, saved.target),
+      )
+      if (result.confirmed) finishSend(result.nextKey)
     } catch (failure) {
       setError(
         failure instanceof Error

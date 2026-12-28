@@ -8,7 +8,7 @@ import {
 } from '../services/localService'
 import { sseHub } from '../services/sseHub'
 
-type PendingIntent = { id: string; digest: string; bodyDigest?: string }
+type PendingIntent = { id: string; digest: string; bodyDigest?: string; draft?: string }
 
 async function digest(value: string) {
   const bytes = new TextEncoder().encode(value)
@@ -20,6 +20,7 @@ export function useSessionInbox(
   active: boolean,
   draft: string,
   finishSend: () => void,
+  restoreDraft: (text: string) => void,
 ) {
   const [snapshot, setSnapshot] = useState<SessionInboxSnapshot | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -124,18 +125,22 @@ export function useSessionInbox(
     const raw = sessionStorage.getItem(intentKey)
     if (!raw) return
     const controller = new AbortController()
-    const { id } = JSON.parse(raw) as PendingIntent
+    const { id, draft: original } = JSON.parse(raw) as PendingIntent
     void localService
       .inboxIntent(sessionId, id, controller.signal)
       .then(({ message }) => {
-        if (!controller.signal.aborted && message) confirm(raw, message)
+        if (controller.signal.aborted || sessionStorage.getItem(intentKey) !== raw) return
+        if (message) confirm(raw, message)
+        else if (original) restoreDraft(original)
       })
       .catch(() => {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted && sessionStorage.getItem(intentKey) === raw) {
+          if (original) restoreDraft(original)
           setNotice({ key: intentKey, text: '无法查询原消息，请稍后重试。' })
+        }
       })
     return () => controller.abort()
-  }, [intentKey, sessionId, confirm, draft])
+  }, [intentKey, sessionId, confirm, draft, restoreDraft])
 
   async function discardPending() {
     const raw = intentKey && sessionStorage.getItem(intentKey)
@@ -182,6 +187,7 @@ export function useSessionInbox(
         id: previous?.id ?? crypto.randomUUID(),
         digest: await digest(JSON.stringify(payload)),
         bodyDigest: await digest(payload.body),
+        draft: payload.body,
       }
       if (previous && raw) {
         const { message } = await localService.inboxIntent(sessionId, previous.id)

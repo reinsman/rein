@@ -214,6 +214,8 @@ pub fn router(
             "/api/events/subscriptions",
             post(update_event_subscriptions),
         )
+        .route("/api/instance", get(instance_id))
+        .route("/api/run-requests/{id}", get(run_request))
         .route("/api/runs", post(create_run))
         .route("/api/runs/{id}", get(run))
         .route("/api/runs/{id}/fork", post(create_chat_fork))
@@ -1751,6 +1753,19 @@ struct CreateRun {
     #[serde(default)]
     session_config: Option<crate::acp::config::ConfigOverrides>,
 }
+async fn instance_id(State(s): State<WebState>) -> ApiResult {
+    let id: String = sqlx::query_scalar("SELECT instance_id FROM local_instance WHERE id=1")
+        .fetch_one(&s.local.store.pool).await.map_err(anyhow::Error::from)?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn run_request(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT id,session_id FROM local_runs WHERE request_id=?",
+    ).bind(id).fetch_optional(&s.local.store.pool).await.map_err(anyhow::Error::from)?;
+    Ok(Json(json!({"run": row.map(|(id, session)| json!({"id":id,"session":session}))})))
+}
+
 async fn create_run(State(s): State<WebState>, Json(body): Json<CreateRun>) -> ApiResult {
     let run = s
         .local

@@ -96,3 +96,28 @@ for (const edited of [true, false]) {
     },
   )
 }
+
+test('B2 - restore unsent original draft across reload without overwriting edits', async ({
+  page,
+  request,
+}) => {
+  const { composer, url } = await waitingForApproval(page)
+  const original = 'restore unsent draft'
+  await page.route('**/inbox/intent/*', (route) => route.abort())
+  await page.route('**/inbox', (route) =>
+    route.request().method() === 'POST' ? route.abort() : route.continue(),
+  )
+  await composer.fill(original)
+  await composer.press('Enter')
+  await expect(page.getByText(/提交待确认，草稿已保留/)).toBeVisible()
+  await page.unroute('**/inbox')
+  await page.unroute('**/inbox/intent/*')
+  await page.reload()
+  await page.getByRole('button', { name: '与pi对话', exact: true }).click()
+  await expect(composer).toHaveValue(original)
+  await composer.fill('edited after recovery')
+  await page.getByRole('button', { name: '放弃待确认消息' }).click()
+  await expect(page.getByText('已放弃待确认消息')).toBeVisible()
+  await expect(composer).toHaveValue('edited after recovery')
+  expect((await request.post(url.replace('/inbox', '/stop'))).ok()).toBeTruthy()
+})

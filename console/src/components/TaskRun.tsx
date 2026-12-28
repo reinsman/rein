@@ -19,6 +19,7 @@ import { AgentAvatar, ChatSendButton } from './shared'
 import { preferencesService } from '../services/preferences'
 import { chatEnter, steerShortcut, useChatDraft } from './chatDraft'
 import { SessionInboxPanel } from './SessionInboxPanel'
+import { useDirectIntent } from './directIntent'
 import { useSessionInbox } from './sessionInbox'
 import { SessionUsageBadge } from './UsageIndicator'
 
@@ -35,6 +36,7 @@ export function TaskRun({
 }) {
   const {
     draft,
+    restoreDraft,
     setDraft,
     sending,
     setSending,
@@ -47,7 +49,7 @@ export function TaskRun({
   const [error, setError] = useState('')
   const [sendError, setSendError] = useState('')
   const [stopping, setStopping] = useState(false)
-  const sendRequest = useRef<{ key: string; id: string } | null>(null)
+  const sendIntent = useDirectIntent(`task:${task.id}`, restoreDraft)
   const refresh = useRef<(runId?: string, reloadSession?: boolean) => Promise<void>>(async () => {})
   const reopenedWhileSending = useRef(sending)
   const loadOlder = useRef<() => Promise<void>>(async () => {})
@@ -160,7 +162,7 @@ export function TaskRun({
   const followup = !!current && current.run.id !== id
   const ended = !!current && terminalRun(current.run)
   const active = !!current && !ended
-  const inbox = useSessionInbox(current?.run.sessionId, active, draft, finishSend)
+  const inbox = useSessionInbox(current?.run.sessionId, active, draft, finishSend, restoreDraft)
   const canGuide =
     !!current &&
     (followup || (task.status === 'running' && !task.paused && task.run_id === current.run.id)) &&
@@ -171,10 +173,10 @@ export function TaskRun({
   const canChat = ended && task.status !== 'running' && !!agent?.online
   const canQueue = active && !!agent?.online
   const canSend = canChat || canQueue
-  async function postChat(prompt: string, request_id: string) {
+  async function postChat(prompt: string, request_id: string, target?: string) {
     const { run } = await request<{ run: { run_id: string } }>(`/api/tasks/${task.id}/chat`, {
       method: 'POST',
-      body: JSON.stringify({ run_id: id, prompt, request_id }),
+      body: JSON.stringify({ run_id: target, prompt, request_id }),
     })
     await refresh.current(run.run_id)
   }
@@ -190,20 +192,19 @@ export function TaskRun({
     setSending(true)
     try {
       followBottom.current = true
-      const result = await inbox.submit({
-        delivery_mode: steer ? 'steer' : 'queue',
-        body: text,
-        task_id: task.status === 'running' ? task.id : undefined,
-      })
-      if (result === 'preserved') return
-      if (result === 'confirmed') {
-        if (steer) await refresh.current()
-      } else {
-        const key = `${current.run.sessionId}:${text}`
-        if (sendRequest.current?.key !== key) sendRequest.current = { key, id: crypto.randomUUID() }
-        await postChat(text, sendRequest.current.id)
-        sendRequest.current = null
-      }
+      const result = await sendIntent(text, id ?? undefined, undefined,
+        () => inbox.submit({
+          delivery_mode: steer ? 'steer' : 'queue',
+          body: text,
+          task_id: task.status === 'running' ? task.id : undefined,
+        }),
+        async (saved) => {
+          await postChat(saved.body, saved.id, saved.target)
+          return undefined
+        },
+      )
+      if (!result.confirmed) return
+      if (steer) await refresh.current()
       finishSend()
     } catch (failure) {
       setSendError(
