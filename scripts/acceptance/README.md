@@ -17,6 +17,12 @@ python3 scripts/acceptance/phase87_ab.py
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/acceptance/phase852_inbox.py
 ```
 
-C verifies the deliberately failing calculator draft, failed review, same-task repair, unique per-criterion Review results, real Handoff files and CLI contents, and final Spec completion. A/B checks capabilities, real same-session model A/B switching and restart, model attribution, and OpenCode execution. Configure `CODEX_MODEL_A`, `CODEX_MODEL_B`, `PI_MODEL_A`, `PI_MODEL_B` for available models. A/B also accepts `GEMINI_ACP_BIN` and `OPENCODE_ACP_BIN` (the latter is an npx executable for `opencode-ai@1.19.6 acp`). If `GEMINI_API_KEY` is missing, A/B reports Gemini as blocked and exits 2 after available assertions pass. An assertion or execution failure exits 1. A complete pass exits 0.
+C checks the planning Agent’s acceptance criteria, freezes the deterministic fixture, starts the first review manually, restarts the isolated daemon with automatic pickup disabled after the failed receipt and before repair, and verifies the deliberately failing calculator draft, failed review, same-task repair, unique per-criterion Review results, real Handoff files and CLI contents, and final Spec completion. A/B checks capabilities, real same-session model A/B switching and restart, model attribution, and OpenCode execution. Configure `CODEX_MODEL_A`, `CODEX_MODEL_B`, `PI_MODEL_A`, `PI_MODEL_B` for available models.
 
-The Inbox regression runs real Codex Steer with a queued follow-up and Pi v1 rejection, Notify, Stop and resume. It verifies the actual recorded v2 insertion receipt, distinct queue Run and linked delivery, and that v1 preserves the queued message until resumed. It uses the same isolated harness and configuration as A/B.
+Only installed executable paths or names on PATH are used. Set `AGY_ACP_BIN`, `GEMINI_ACP_BIN` or `OPENCODE_ACP_BIN` to the actual binaries if needed. The scripts supply `acp` to agy and OpenCode and `--acp` to Gemini. No package runner is required. A/B can use an isolated Pi model catalog via `PI_CODING_AGENT_DIR`. Configure two distinct models supported by both the adapter and the provider.
+
+Missing executables produce SKIP. C needs both adapters. Exit 0 means that the checks which ran succeeded. Record skips separately. A failed probe, missing authorization or failed assertion for an installed agent is a failure. C only selects an explicit `allow_once` option in its temporary workspace. Checking the Run directory does not provide filesystem isolation. Use a disposable environment for untrusted agents.
+
+The Inbox regression checks v2 Steer and the insertion receipt, a distinct queued Run, v1 Steer rejection and Notify, and Stop followed by queue recovery on both transports.
+
+Run the credential-free acceptance harness tests with `python3 -B -m unittest discover -s scripts/acceptance -v`.

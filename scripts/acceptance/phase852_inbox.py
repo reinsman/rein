@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Production ACP Inbox regression for real v1 and v2 transports."""
+from local_cli import installed
 import os
 import shutil
 import time
@@ -70,53 +71,69 @@ def register(name, provider, command, model, extra_env, reasoning=None):
     checked("POST", f"/api/agents/{name}/probe", {})
 
 
+def stop_and_resume(run, version, marker):
+    sid = run["session_id"]
+    queued = send(sid, "queue", f"Reply only RESUME_{marker}")
+    stopped = checked("POST", f"/api/sessions/{sid}/stop")
+    assert stopped["auto_dispatch_paused"] and stopped["preserved_queued"] >= 1
+    stopped_run = wait_run(run["run_id"])
+    assert stopped_run["run"]["state"] == "cancelled", stopped_run["run"]["state"]
+    wait_message(sid, queued["id"], "queued")
+    checked("POST", f"/api/sessions/{sid}/inbox/resume")
+    _, deliveries = wait_message(sid, queued["id"], "delivered")
+    assert len(deliveries) == 1 and bool(deliveries[0]["protocol_message_id"]) == (version == 2)
+    queued_run = wait_run(deliveries[0]["run_id"])
+    assert queued_run["run"]["state"] == "completed" and f"RESUME_{marker}" in extract_text(queued_run)
+    log(f"v{version}", sid, "stopped", run["run_id"], "resumed", deliveries[0]["run_id"], "passed")
+
+
 def main():
+    codex, pi = installed(CODEX_BIN), installed(PI_BIN)
+    if not (codex or pi):
+        shutil.rmtree(ROOT, ignore_errors=True)
+        return
     try:
         start_daemon()
-        register("codex-real", "codex", CODEX_BIN, CODEX_MODEL, [], "low")
-        register("pi-real", "pi", PI_BIN, PI_MODEL, ["YICLOUD_API_KEY"])
         marker = uuid.uuid4().hex
         slow_prompt = 'Use a shell tool to run exactly python3 -c "import time; time.sleep(6)". After it ends, reply BASE_OK and follow any new message received during the work.'
-        run = start("codex-real", slow_prompt)
-        wait_active(run, 2)
-        sid = run["session_id"]
-        queued = send(sid, "queue", f"Reply only QUEUE_{marker}")
-        steered = send(sid, "steer", f"Also include STEER_{marker} in the current response.")
-        assert steered["state"] == "accepted" and steered["protocol_message_id"]
-        result = wait_run(run["run_id"])
-        assert result["run"]["state"] == "completed"
-        assert f"STEER_{marker}" in extract_text(result)
-        receipts = [e["event"]["receipt"] for e in result["events"] if e["event"]["type"] == "prompt_accepted"]
-        assert any(r.get("steer") and r["message_id"] == steered["protocol_message_id"] for r in receipts)
-        queued_result, deliveries = wait_message(sid, queued["id"], "delivered")
-        assert len(deliveries) == 1 and deliveries[0]["state"] == "acked"
-        assert deliveries[0]["protocol_message_id"] == queued_result["protocol_message_id"]
-        assert deliveries[0]["run_id"] != run["run_id"]
-        queued_run = wait_run(deliveries[0]["run_id"])
-        assert queued_run["run"]["state"] == "completed" and f"QUEUE_{marker}" in extract_text(queued_run)
-        log("v2", sid, "base", run["run_id"], "steer", steered["id"], steered["protocol_message_id"], "queue", queued["id"], deliveries[0]["run_id"], "accepted and delivered")
+        if codex:
+            register("codex-real", "codex", codex, CODEX_MODEL, [], "low")
+            run = start("codex-real", slow_prompt)
+            wait_active(run, 2)
+            sid = run["session_id"]
+            queued = send(sid, "queue", f"Reply only QUEUE_{marker}")
+            steered = send(sid, "steer", f"Also include STEER_{marker} in the current response.")
+            assert steered["state"] == "accepted" and steered["protocol_message_id"]
+            result = wait_run(run["run_id"])
+            assert result["run"]["state"] == "completed"
+            assert f"STEER_{marker}" in extract_text(result)
+            receipts = [e["event"]["receipt"] for e in result["events"] if e["event"]["type"] == "prompt_accepted"]
+            assert any(r.get("steer") and r["message_id"] == steered["protocol_message_id"] for r in receipts)
+            queued_result, deliveries = wait_message(sid, queued["id"], "delivered")
+            assert len(deliveries) == 1 and deliveries[0]["state"] == "acked"
+            assert deliveries[0]["protocol_message_id"] == queued_result["protocol_message_id"]
+            assert deliveries[0]["run_id"] != run["run_id"]
+            queued_run = wait_run(deliveries[0]["run_id"])
+            assert queued_run["run"]["state"] == "completed" and f"QUEUE_{marker}" in extract_text(queued_run)
+            log("v2", sid, "base", run["run_id"], "steer", steered["id"], steered["protocol_message_id"], "queue", queued["id"], deliveries[0]["run_id"], "accepted and delivered")
 
-        run = start("pi-real", slow_prompt)
-        wait_active(run, 1)
-        sid = run["session_id"]
-        status, rejection = api("POST", f"/api/sessions/{sid}/inbox", {"delivery_mode": "steer", "body": "unsupported"})
-        assert status != 200 and "Queue" in str(rejection)
-        notification = send(sid, "notify", f"NOTIFY_{marker}")
-        assert notification["state"] == "unread"
-        queued = send(sid, "queue", f"Reply only PI_QUEUE_{marker}")
-        stopped = checked("POST", f"/api/sessions/{sid}/stop")
-        assert stopped["auto_dispatch_paused"] and stopped["preserved_queued"] >= 1
-        stopped_run = wait_run(run["run_id"])
-        assert stopped_run["run"]["state"] == "cancelled", stopped_run["run"]["state"]
-        wait_message(sid, queued["id"], "queued")
-        checked("POST", f"/api/sessions/{sid}/inbox/resume")
-        _, deliveries = wait_message(sid, queued["id"], "delivered")
-        assert len(deliveries) == 1 and deliveries[0]["protocol_message_id"] is None
-        queued_run = wait_run(deliveries[0]["run_id"])
-        assert queued_run["run"]["state"] == "completed" and f"PI_QUEUE_{marker}" in extract_text(queued_run)
-        _, notification_deliveries = wait_message(sid, notification["id"], "unread")
-        assert not notification_deliveries
-        log("v1", sid, "stopped", run["run_id"], "queue", queued["id"], deliveries[0]["run_id"], "notify", notification["id"], "passed")
+            another = start("codex-real", slow_prompt, sid)
+            wait_active(another, 2)
+            stop_and_resume(another, 2, marker)
+
+        if pi:
+            register("pi-real", "pi", pi, PI_MODEL, ["YICLOUD_API_KEY"])
+            run = start("pi-real", slow_prompt)
+            wait_active(run, 1)
+            sid = run["session_id"]
+            status, rejection = api("POST", f"/api/sessions/{sid}/inbox", {"delivery_mode": "steer", "body": "unsupported"})
+            assert status != 200 and "Queue" in str(rejection)
+            notification = send(sid, "notify", f"NOTIFY_{marker}")
+            assert notification["state"] == "unread"
+            stop_and_resume(run, 1, marker)
+            _, notification_deliveries = wait_message(sid, notification["id"], "unread")
+            assert not notification_deliveries
+            log("v1", sid, "notify", notification["id"], "passed")
     except Exception as exc:
         log("FAILED", type(exc).__name__, str(exc))
         raise SystemExit(1) from None

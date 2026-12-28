@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Phase 8.7 Step C: Real Dual-Agent Workflow Loop with Non-ReadOnly Review Agent.
-- Coding Agent: codex-real (codex-acp 2.16.1, ACP v2, gpt-6-luna + low)
-- Review Agent: pi-real (pi-acp 0.0.36 + pi 1.4.0, ACP v1, NO mode / NO read-only mode, DeepSeek-V4.1-Flash)
+- Coding Agent: installed codex-acp
+- Review Agent: installed pi-acp
 - Full loop: Coding (attempt 1) -> Review (round 1 fail with evidence) -> Repair (attempt 2) -> Re-Review (round 2 pass) -> User confirmation (rein spec complete)
 """
+from local_cli import installed, once_option
 import json
 import os
 import socket
@@ -24,7 +25,7 @@ CODEX_BIN = os.environ.get("CODEX_ACP_BIN", "codex-acp")
 PI_BIN = os.environ.get("PI_ACP_BIN", "pi-acp")
 NODE24_BIN = os.environ.get("ACP_NODE_BIN_DIR", os.path.dirname(shutil.which("node") or ""))
 CODEX_MODEL = os.environ.get("CODEX_MODEL_B", "gpt-6-luna")
-PI_MODEL = os.environ.get("PI_MODEL_A", "yicloud/DeepSeek-V4.1-Flash")
+PI_MODEL = os.environ.get("PI_MODEL_A", "yicloud/glm-latest")
 ROOT = tempfile.mkdtemp(prefix="rein-phase87-c-")
 HOME_DIR = f"{ROOT}/home"
 WORK_DIR = f"{ROOT}/work"
@@ -105,6 +106,51 @@ def get_workflow():
     return {"specs": s_data.get("specs", []), "tasks": t_data.get("tasks", [])}
 
 
+APPROVED_INTERACTIONS = set()
+
+
+def approve_waiting_run(run_id: str, data=None):
+    if not run_id:
+        return
+    if data is None:
+        code, data = api("GET", f"/api/runs/{run_id}", timeout=15)
+        if code != 200:
+            return
+    run = data.get("run") or {}
+    if run.get("state") != "waiting_approval":
+        return
+    directory = run.get("working_directory")
+    if not directory or not Path(directory).resolve().is_relative_to(Path(WORK_DIR).resolve()):
+        raise RuntimeError("Approval outside the isolated acceptance workspace")
+    attempt_id = run.get("attempt_id")
+    for item in data.get("events") or []:
+        ev = item.get("event") if isinstance(item.get("event"), dict) else item
+        if ev.get("type") != "interaction" or not ev.get("approval_required"):
+            continue
+        iid = ev.get("interaction_id")
+        if not iid or iid in APPROVED_INTERACTIONS:
+            continue
+        params = ev.get("parameters") or {}
+        options = params.get("options") or []
+        option_id = once_option(options)
+        code, res = api(
+            "POST",
+            f"/api/runs/{run_id}/reply",
+            {
+                "attempt_id": attempt_id,
+                "interaction_id": iid,
+                "command_id": str(uuid.uuid4()),
+                "response": {"option_id": option_id},
+            },
+            timeout=15,
+        )
+        if code in (200, 201):
+            APPROVED_INTERACTIONS.add(iid)
+            log(f"  [approve {run_id}] interaction={iid} option={option_id} kind=allow_once")
+        else:
+            log(f"  [approve {run_id}] interaction={iid} failed code={code} res={res}")
+
+
 def wait_workflow(spec_id: str, pred, label: str, timeout=300):
     deadline = time.time() + timeout
     last_summary = None
@@ -113,6 +159,9 @@ def wait_workflow(spec_id: str, pred, label: str, timeout=300):
         specs = [s for s in wf.get("specs", []) if s.get("id") == spec_id]
         spec = specs[0] if specs else {}
         tasks = [t for t in wf.get("tasks", []) if t.get("spec_id") == spec_id]
+        for t in tasks:
+            if t.get("status") == "running" and t.get("last_run_id"):
+                approve_waiting_run(t["last_run_id"])
         summary = (
             spec.get("phase"),
             spec.get("round"),
@@ -134,8 +183,11 @@ def wait_run(run_id, timeout=120):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         code, data = api("GET", f"/api/runs/{run_id}", timeout=15)
-        if code == 200 and data["run"]["state"] in ("completed", "failed", "cancelled"):
-            return data
+        if code == 200:
+            if data["run"]["state"] == "waiting_approval":
+                approve_waiting_run(run_id, data)
+            if data["run"]["state"] in ("completed", "failed", "cancelled"):
+                return data
         time.sleep(1)
     raise TimeoutError(f"run {run_id} did not finish")
 
@@ -149,6 +201,11 @@ def effective_map(run_data: dict) -> dict:
 
 
 def main():
+    codex, pi = installed(CODEX_BIN), installed(PI_BIN)
+    if not codex or not pi:
+        shutil.rmtree(ROOT, ignore_errors=True)
+        log("SKIP dual-agent workflow: requires both installed adapters")
+        return
     os.makedirs(APP_DIR, exist_ok=True)
     os.makedirs(f"{WORK_DIR}/codex-dir", exist_ok=True)
     os.makedirs(f"{WORK_DIR}/pi-dir", exist_ok=True)
@@ -163,7 +220,7 @@ def main():
                 "name": "codex-real",
                 "provider": "codex",
                 "directory": f"{WORK_DIR}/codex-dir",
-                "command": CODEX_BIN,
+                "command": codex,
                 "args": [],
                 "env": {"PATH": agent_path, "TMPDIR": f"{WORK_DIR}/agent-tmp"},
                 "env_passthrough": PROXY_VARS,
@@ -174,7 +231,7 @@ def main():
                 "name": "pi-real",
                 "provider": "pi",
                 "directory": f"{WORK_DIR}/pi-dir",
-                "command": PI_BIN,
+                "command": pi,
                 "args": [],
                 "env": {"PATH": agent_path, "TMPDIR": f"{WORK_DIR}/agent-tmp"},
                 "env_passthrough": ["YICLOUD_API_KEY", *PROXY_VARS],
@@ -188,18 +245,21 @@ def main():
             assert code == 200, f"enable {a['name']} failed: {code} {res}"
             code, pr = api("POST", f"/api/agents/{a['name']}/probe", {}, timeout=120)
             assert code == 200, f"probe {a['name']} failed: {code} {pr}"
-            opts = (pr.get("capabilities") or pr).get("config_options") or []
+            opts = pr.get("config_options") or []
+            diagnostic = pr.get("diagnostic") or {}
+            log(f"Negotiated {a['name']}: protocol={diagnostic.get('protocol')} stage={diagnostic.get('stage')}")
             log(f"Probed {a['name']}: options={[(o.get('id'), o.get('category'), o.get('currentValue')) for o in opts]}")
             if a["name"] == "pi-real":
                 assert not any(o.get("category") == "mode" for o in opts), "pi-real unexpectedly has mode"
 
         # Configure roles: codex-real=Coding, pi-real=Review (no read-only mode!), automatic=true
-        code, res = api("POST", "/api/agents/roles", {
+        roles = {
             "main_agent": "codex-real",
             "coding_agents": ["codex-real"],
             "review_agents": ["pi-real"],
             "automatic": True,
-        })
+        }
+        code, res = api("POST", "/api/agents/roles", roles)
         assert code == 200, f"set roles failed: {code} {res}"
 
         # Create project & requirement & spec in APP_DIR (plain non-Git directory!)
@@ -230,13 +290,28 @@ def main():
         code, sp = api("POST", "/api/specs", {
             "requirement_id": req_id,
             "title": "Calc add workflow",
-            "description": "Coding -> Review (fail) -> Repair -> Re-Review (pass) -> User Confirm",
+            "description": ("Plan the calculator add function. Use rein spec document to save requirements.md with an Acceptance Criteria section containing the literal identifiers AC-01 and AC-02. Verify the saved document before finishing. "
+                            "AC-01 requires add(a,b) to return a+b and AC-02 requires python3 test_calc.py to print CALC_OK. "
+                            "Do not implement code in the planning turn."),
         })
         assert code in (200, 201), f"create spec failed: {code} {sp}"
         spec_id = sp["spec"]["id"]
         spec_dir = os.path.join(HOME_DIR, "specs", sp["spec"]["directory"])
         log(f"Created spec={spec_id} dir={spec_dir}")
 
+        code, planning = api("POST", f"/api/specs/{spec_id}/start", {})
+        assert code in (200, 201), f"planning start failed: {code}"
+        planning_id = planning["run"]["run_id"]
+        planned = wait_run(planning_id, timeout=300)
+        assert planned["run"]["state"] == "completed", "planning did not complete"
+        assert planned["run"]["spec_turn"]["spec_id"] == spec_id
+        rc, out, err = run_cli("spec", "document", "get", spec_id, "requirements.md", "--json")
+        assert rc == 0, f"planning document: {err}"
+        planned_document = json.loads(out)
+        assert all(criterion in planned_document["content"] for criterion in ("AC-01", "AC-02"))
+        log(f"Planning run={planning_id} revision={planned_document['revision']} criteria=AC-01,AC-02")
+
+        # Freeze the deterministic draft and verification instructions after checking the Agent's plan.
         docs = {
             "requirements.md": (
                 "# Requirements\n\n"
@@ -295,9 +370,44 @@ def main():
         log("First-draft failure:", p.returncode, p.stderr.strip(), "attempt_id", first_data["run"]["attempt_id"], "effective", effective_map(first_data))
 
         # Trigger verification -> Review (Round 1, pi-real, NO read-only mode) -> fail -> Repair (Attempt 2, codex-real) -> Re-Review (Round 2, pi-real) -> ready_complete!
+        # Disable automatic pickup before creating review tasks. Only the first review is
+        # started manually, so no repair can run between the failed receipt and restart.
+        code, _ = api("POST", "/api/agents/roles", {**roles, "automatic": False})
+        assert code == 200, "could not pause automatic pickup"
         rc, out, err = run_cli("spec", "verify", spec_id, "--json")
         assert rc == 0, f"spec verify failed: {err}"
         log("Submitted spec for verification (Review Round 1 by pi-real -> Repair -> Re-Review Round 2)...")
+
+        _, pending_reviews, _ = wait_workflow(
+            spec_id, lambda s, ts, _: any(t["role"] == "review" for t in ts), "review-created"
+        )
+        review = next(t for t in pending_reviews if t["role"] == "review" and not t["superseded"])
+        code, _ = api("POST", f"/api/tasks/{review['id']}/action", {"action": "start"})
+        assert code == 200, "could not start first review"
+        spec, paused_tasks, _ = wait_workflow(
+            spec_id,
+            lambda s, ts, _: any(t["id"] == coding_id and t["status"] == "todo"
+                                 and t["attempt"] == 1 and not t["manual"]
+                                 and any(h["kind"] == "repair" for h in t["handoffs"]) for t in ts),
+            "failed-receipt-before-repair",
+        )
+        failed = next(t for t in paused_tasks if t["id"] == review["id"])
+        assert failed["result"]["outcome"] == "failed" and failed["handoffs"]
+        assert all(t["status"] != "running" for t in paused_tasks)
+        ids = {t["id"] for t in paused_tasks}
+        log(f"Pause spec={spec_id} revision={spec.get('execution_revision')} "
+            f"review={failed['id']} review_run={failed['last_run_id']} "
+            f"repair_task={coding_id} attempt=1 tasks={len(ids)}")
+        stop_daemon()
+        start_daemon()
+        recovered = [t for t in get_workflow()["tasks"] if t["spec_id"] == spec_id]
+        assert len(recovered) == len(ids) and {t["id"] for t in recovered} == ids
+        assert next(t for t in recovered if t["id"] == failed["id"])["result"] == failed["result"]
+        repair = next(t for t in recovered if t["id"] == coding_id)
+        assert repair["status"] == "todo" and repair["attempt"] == 1
+        code, _ = api("POST", "/api/agents/roles", roles)
+        assert code == 200, "could not resume pickup"
+        log(f"Restart preserved receipt and {len(ids)} unique tasks. Resuming repair.")
 
         spec, tasks, wf = wait_workflow(
             spec_id,
