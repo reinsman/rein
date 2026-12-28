@@ -6,6 +6,7 @@ import { permissionLabels } from '../services/agentConfigService'
 import {
   acpConfig,
   type ConfigOption,
+  type PermissionChoices,
   type ConfigOverrides,
   type SessionConfiguration,
 } from '../services/acpConfig'
@@ -14,14 +15,7 @@ const compactPermissionLabels: Record<AgentPermissions, string> = {
   workspace_write: '请求审批',
   approve_for_me: '自动审批',
   full_access: '允许全部',
-  read_only: '仅只读',
-}
-
-const nativeModeCandidates: Record<AgentPermissions, string[]> = {
-  workspace_write: ['workspace-write', 'default'],
-  approve_for_me: ['agent', 'accept-edits'],
-  full_access: ['agent-full-access', 'full-access', 'bypassPermissions', 'auto'],
-  read_only: ['read-only'],
+  read_only: '只读模式',
 }
 
 const semantic = (option: ConfigOption) =>
@@ -86,7 +80,7 @@ type LoadState = {
   options: ConfigOption[]
   baseline?: ConfigOverrides
   agentPermissions?: AgentPermissions
-  agentReadOnlyMode?: string | null
+  permissionChoices?: PermissionChoices
   state?: SessionConfiguration
   loading: boolean
   error: string
@@ -128,7 +122,7 @@ export function ComposerConfig({
   const probedScopes = useRef(new Set<string>())
 
   const current = loaded.scope === scope ? loaded : emptyState(true)
-  const { options, baseline, agentPermissions, agentReadOnlyMode, state, loading, error, uncreated } = current
+  const { options, baseline, agentPermissions, permissionChoices, state, loading, error, uncreated } = current
 
   const setError = useCallback(
     (message: string) =>
@@ -156,7 +150,7 @@ export function ComposerConfig({
           options: result.config_options,
           baseline: result.baseline,
           agentPermissions: result.permissions,
-          agentReadOnlyMode: result.read_only_mode,
+          permissionChoices: result.permission_choices,
           loading: true,
           error: '',
           uncreated: markUncreated,
@@ -170,7 +164,7 @@ export function ComposerConfig({
             options: probed.config_options,
             baseline: probed.baseline ?? result.baseline,
             agentPermissions: probed.permissions ?? result.permissions,
-            agentReadOnlyMode: probed.read_only_mode ?? result.read_only_mode,
+            permissionChoices: probed.permission_choices,
             loading: false,
             error: '',
             uncreated: markUncreated,
@@ -182,7 +176,7 @@ export function ComposerConfig({
             options: result.config_options,
             baseline: result.baseline,
             agentPermissions: result.permissions,
-            agentReadOnlyMode: result.read_only_mode,
+            permissionChoices: result.permission_choices,
             loading: false,
             error: probeErr instanceof Error ? probeErr.message : String(probeErr),
             uncreated: markUncreated,
@@ -195,7 +189,7 @@ export function ComposerConfig({
         options: result.config_options,
         baseline: result.baseline,
         agentPermissions: result.permissions,
-        agentReadOnlyMode: result.read_only_mode,
+        permissionChoices: result.permission_choices,
         loading: false,
         error: '',
         uncreated: markUncreated,
@@ -217,7 +211,7 @@ export function ComposerConfig({
                   state: result,
                   options: [],
                   agentPermissions: result.permissions ?? caps.permissions,
-                  agentReadOnlyMode: result.read_only_mode ?? caps.read_only_mode,
+                  permissionChoices: result.permission_choices,
                   loading: true,
                   error: '',
                   uncreated: false,
@@ -229,7 +223,7 @@ export function ComposerConfig({
                   state: result,
                   options: probed.config_options,
                   agentPermissions: probed.permissions ?? result.permissions ?? caps.permissions,
-                  agentReadOnlyMode: probed.read_only_mode ?? result.read_only_mode ?? caps.read_only_mode,
+                  permissionChoices: probed.permission_choices,
                   loading: false,
                   error: '',
                   uncreated: false,
@@ -242,7 +236,7 @@ export function ComposerConfig({
               state: result,
               options: result.available,
               agentPermissions: result.permissions,
-              agentReadOnlyMode: result.read_only_mode,
+              permissionChoices: result.permission_choices,
               loading: false,
               error: '',
               uncreated: false,
@@ -298,7 +292,7 @@ export function ComposerConfig({
         state: result,
         options: result.available,
         agentPermissions: result.permissions,
-        agentReadOnlyMode: result.read_only_mode,
+        permissionChoices: result.permission_choices,
         loading: false,
         error: '',
         uncreated: false,
@@ -323,7 +317,6 @@ export function ComposerConfig({
   const desired = isExistingSession ? (state?.desired ?? {}) : newSessionDesired
   const modelOption = options.find((o) => o.category === 'model')
   const thoughtOption = options.find((o) => o.category === 'thought_level')
-  const modeOption = options.find((o) => o.category === 'mode')
   const toolbarOptions = [modelOption, thoughtOption].filter(
     (o): o is ConfigOption => Boolean(o),
   )
@@ -338,8 +331,8 @@ export function ComposerConfig({
     .map((option) => `${optionLabel(option)}=${String(explicitDesired(option, desired))}`)
 
   const waiting =
-    isExistingSession &&
-    toolbarOptions.some((option) => selected(option, desired) !== option.currentValue)
+    toolbarOptions.some((option) => selected(option, desired) !== option.currentValue) ||
+    desired.permissions != null && desired.permissions !== agentPermissions
   const disabled = busy || (!!session && !state && !uncreated)
 
   function renderNativePill(option: ConfigOption) {
@@ -620,64 +613,26 @@ export function ComposerConfig({
     )
   }
 
-  function availablePermissions(): {
-    id: AgentPermissions
-    label: string
-    nativeName: string
-    detail: string
-  }[] {
-    const modeChoices = modeOption && modeOption.type === 'select' ? flatChoices(modeOption) : []
-    if (!modeOption || modeChoices.length === 0) {
-      return [
-        {
-          id: 'full_access',
-          label: permissionLabels.full_access,
-          nativeName: 'Full access',
-          detail: '原生无权限模式',
-        },
-      ]
-    }
-    const items: {
-      id: AgentPermissions
-      label: string
-      nativeName: string
-      detail: string
-    }[] = []
-    for (const [id, label] of Object.entries(permissionLabels) as [AgentPermissions, string][]) {
-      const candidates =
-        id === 'read_only' && agentReadOnlyMode?.trim()
-          ? [agentReadOnlyMode.trim(), ...nativeModeCandidates.read_only]
-          : nativeModeCandidates[id]
-      const matched = candidates
-        .map((candidate) => modeChoices.find((c) => c.value === candidate))
-        .find((c): c is NonNullable<typeof c> => Boolean(c))
-      if (matched) {
-        const detail =
-          id === 'full_access' && matched.value === 'auto'
-            ? '原生 Auto 仍会弹窗确认的操作也会由 Rein 自动回复允许（AllowOnce），整体效果等价于全自动 Turbo，同时保留随时在 Rein 里收紧权限的能力。'
-            : matched.description || matched.value
-        items.push({
-          id,
-          label,
-          nativeName: matched.name,
-          detail,
-        })
-      }
-    }
-    return items
-  }
-
   function renderPermissionsPill() {
     if (loading && options.length === 0) return null
-    const permItems = availablePermissions()
-    if (permItems.length === 0) return null
-    const defaultPermission: AgentPermissions = agentPermissions ?? 'full_access'
-    const requestedPermission: AgentPermissions = desired.permissions ?? defaultPermission
-    const activeItem =
-      permItems.find((item) => item.id === requestedPermission) ?? permItems[0]
+    if (!permissionChoices) return null
+    const permItems = (Object.keys(permissionChoices) as AgentPermissions[]).map((id) => {
+      const choice = permissionChoices[id]
+      return {
+        id,
+        label: permissionLabels[id],
+        nativeName: choice.mode ?? 'Agent 默认',
+        reason: choice.reason,
+        detail: choice.reason ?? (choice.bypass ? '启用绕过权限检查。' : '') +
+          '文件隔离未验证，执行独占目录。收紧权限会重建进程。',
+      }
+    })
+    const requestedPermission = desired.permissions ?? agentPermissions ?? 'workspace_write'
+    const activeItem = permItems.find((item) => item.id === requestedPermission)
+    if (!activeItem) return null
     const currentPermission = activeItem.id
     const shortLabel = compactPermissionLabels[currentPermission] ?? activeItem.label
-    const buttonTooltip = `${activeItem.label} · 原生：${activeItem.nativeName}`
+    const buttonTooltip = `${activeItem.label} · 原生：${activeItem.nativeName} · ${activeItem.detail}`
 
     function closePermMenu() {
       setPermAnchor(null)
@@ -752,6 +707,8 @@ export function ComposerConfig({
                     type="button"
                     role="menuitemradio"
                     aria-checked={isCurrent}
+                    disabled={Boolean(item.reason)}
+                    title={item.detail}
                     className={`composer-cascade-item${isCurrent ? ' is-selected' : ''}${isHovered ? ' is-hovered' : ''}`}
                     onMouseEnter={(e) => openPermHint(item.id, e.currentTarget)}
                     onFocus={(e) => openPermHint(item.id, e.currentTarget)}

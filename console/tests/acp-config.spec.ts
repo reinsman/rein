@@ -148,3 +148,44 @@ test('unprobed new Agent auto-loads config on open, discovers extra options, dyn
   await page.getByRole('button', { name: '发送消息按钮' }).click()
   await expect(page.getByRole('log')).toContainText('Hello 1')
 })
+
+
+test('generic ACP command without provider shows registration, negotiation and first reply', async ({
+  page,
+  request,
+}, testInfo) => {
+  const { agents } = await (await request.get('/api/agents')).json()
+  const base = agents.find((a: { name: string }) => a.name === 'pi')
+  await page.goto('/')
+  await page.getByRole('button', { name: '新建 Agent', exact: true }).click()
+  await page.getByRole('textbox', { name: '名称', exact: true }).fill('generic-ui')
+  await page.getByRole('button', { name: '本地配置', exact: true }).click()
+  await page.getByRole('textbox', { name: 'ACP 启动命令', exact: true }).fill(base.command)
+  await page.getByRole('textbox', { name: '启动参数', exact: true }).fill('two words')
+  await page.getByRole('button', { name: '创建 Agent', exact: true }).click()
+  const settings = page.getByRole('button', { name: 'generic-ui设置', exact: true })
+  await settings.click()
+  await page.getByRole('button', { name: '模型与思考', exact: true }).click()
+  await expect(page.getByText(/已注册 · 协议待确认/)).toBeVisible()
+  await page.getByRole('button', { name: '探测能力', exact: true }).click()
+  await expect(page.getByText(/当前目录可建立会话 · ACP v1/)).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('ready.png') })
+  await page.keyboard.press('Escape')
+  expect(
+    (await request.post('/api/agents/generic-ui/availability', { data: { enabled: true } })).ok(),
+  ).toBeTruthy()
+  await page.getByRole('button', { name: '与generic-ui对话', exact: true }).click()
+  await expect(page.getByRole('button', { name: '权限模式' })).toContainText('请求审批')
+  await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('generic reply')
+  await page.getByRole('button', { name: '发送消息按钮' }).click()
+  await expect
+    .poll(
+      async () =>
+        (await (await request.get('/api/agents/generic-ui/capabilities')).json()).diagnostic.stage,
+    )
+    .toBe('first_reply')
+  await settings.click()
+  await page.getByRole('button', { name: '模型与思考', exact: true }).click()
+  await expect(page.getByText(/已收到首次回复 · ACP v1/)).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('first-reply.png') })
+})

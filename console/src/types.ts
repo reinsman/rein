@@ -62,6 +62,7 @@ export interface Session {
   activities: { time: string; text: string }[]
 }
 export interface ChatScope {
+  sessionId?: string
   specId?: string
   id: string
   title: string

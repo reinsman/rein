@@ -290,6 +290,7 @@ export default function App() {
     currentProjectId,
     currentRequirementId,
     onScope: changeScope,
+    onTask: showTask,
     onHide: toggleSidebar,
     onAccount: setAccountAnchor,
     userName,

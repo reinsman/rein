@@ -297,8 +297,10 @@ for (const terminal of ['completed', 'failed']) {
     await expect(input).toBeEnabled()
     if (terminal === 'completed') {
       const completion = page.locator('[data-task-message="completed"]').filter({
-        hasText: `已完成「${title}」`,
+        hasText: title,
       })
+      await expect(completion).toBeVisible()
+      await expect(completion.getByRole('button', { name: title, exact: true })).toBeVisible()
       await expect(completion.locator('.message-bubble')).not.toContainText('验证证据')
       await input.fill('slow')
       await detail.getByRole('button', { name: '发送消息', exact: true }).click()
@@ -321,6 +323,14 @@ for (const terminal of ['completed', 'failed']) {
             event: {
               type: 'tool',
               call_id: 'artifact',
+              file_changes: [{
+                path: `${original.working_directory}/src/config.ts`, kind:'modify', format:'unified',
+                lines: [
+                  { text:'-old', kind:'delete', old:4 },
+                  { text:'+new', kind:'add', next:4 },
+                  { text:'+extra', kind:'add', next:5 },
+                ],
+              }],
               name: 'edit',
               input: { path: `${original.working_directory}/src/config.ts` },
               output: {
@@ -389,8 +399,10 @@ for (const terminal of ['completed', 'failed']) {
       }
       await page.getByRole('button', { name: '关闭任务详情', exact: true }).click()
       await page.setViewportSize({ width: 1440, height: 900 })
-      const previewLink = completion.getByRole('button', { name: 'Handoff', exact: true })
-      await expect(previewLink.locator('svg.lucide-hand-helping')).toBeVisible()
+      const artifacts = completion.locator('.task-artifact-strip')
+      await expect(artifacts.locator('summary svg.lucide-hand-helping')).toBeVisible()
+      await artifacts.locator('summary').click()
+      const previewLink = artifacts.getByRole('button', { name: /Handoff/ }).first()
       await previewLink.click()
       const preview = page.getByRole('dialog', { name: `Task Handoff · ${title}` })
       await expect(preview.locator('svg.lucide-hand-helping')).toBeVisible()

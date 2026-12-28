@@ -1,4 +1,5 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
+import { sseHub } from '../services/sseHub'
 import { Divider, IconButton, ListItemButton, OutlinedInput, Tooltip } from '@mui/material'
 import type { Agent, AppData, ChatScope, Project, Requirement } from '../types'
 import type { SpecNode } from '../services/workflow'
@@ -14,6 +15,7 @@ interface Props {
   currentProjectId: string
   currentRequirementId?: string
   onScope: (scope: ChatScope) => void
+  onTask: (id: string) => void
   onHide: () => void
   onAccount: (el: HTMLElement) => void
   onProject: (project?: Project) => void
@@ -69,11 +71,78 @@ function SidebarRoster({
   )
 }
 
+type PendingAction = {
+  id: string
+  kind: 'waiting_approval' | 'waiting_input' | 'group_confirmation' | 'spec_review'
+  project?: string
+  agent?: string
+  directory?: string
+  session_id?: string
+  task_id?: string
+  spec_id?: string
+  requirement_id?: string
+  title?: string
+  since?: number
+}
+
+const actionLabels = {
+  waiting_approval: '工具审批',
+  waiting_input: '用户提问',
+  group_confirmation: '群聊确认',
+  spec_review: 'Spec 验收',
+}
+
+function PendingActions({ data, onScope, onTask }: Pick<Props, 'data' | 'onScope' | 'onTask'>) {
+  const [items, setItems] = useState<PendingAction[]>([])
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => sseHub.subscribeGlobal('pending-actions', (raw) => {
+    const snapshot = JSON.parse(raw)
+    if (Array.isArray(snapshot)) setItems(snapshot)
+  }), [])
+  useEffect(() => {
+    if (!items.length) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [items.length])
+  if (!items.length) return null
+  function open(item: PendingAction) {
+    const spec = data.workflow?.specs.find(s => s.id === item.spec_id)
+    const task = data.workflow?.tasks.find(t => t.id === item.task_id)
+    const requirement = data.requirements.find(r => r.id === (spec?.requirement_id ?? task?.requirement_id ?? item.requirement_id))
+    if (requirement) {
+      onScope({
+        id: spec?.id ?? requirement.id,
+        title: spec?.title ?? requirement.title,
+        label: spec ? 'Spec' : '当前需求',
+        projectId: requirement.projectId,
+        requirementId: requirement.id,
+        specId: spec?.id,
+      })
+      if (task) onTask(task.id)
+    } else if (item.agent) {
+      onScope({ id: `agent-${item.agent}`, title: item.agent, label: '私聊', agentId: item.agent, sessionId: item.session_id })
+    }
+  }
+  return (
+    <section aria-label="待处理" className="project-section">
+      <div className="nav-label">待处理</div>
+      {items.map(item => (
+        <ListItemButton key={item.id} onClick={() => open(item)} sx={{ flexDirection:'column', alignItems:'flex-start', gap:0.25 }}>
+          <strong>{actionLabels[item.kind]} · {item.agent ?? item.title ?? '群聊'}</strong>
+          <small>{item.project ?? '私聊'}{item.since ? ` · 等待 ${Math.max(0, Math.floor((now - item.since) / 1000))} 秒` : ''}</small>
+          {item.directory && <small style={{overflowWrap:'anywhere'}}>{item.directory}</small>}
+        </ListItemButton>
+      ))}
+    </section>
+  )
+}
+
 export function Sidebar({
   data,
   scope,
   currentProjectId,
   onScope,
+  onTask,
   onHide,
   onAccount,
   onProject,
@@ -120,6 +189,7 @@ export function Sidebar({
           inputProps={{ 'aria-label': '搜索项目和需求' }}
         />
         <nav className="navigation" aria-label="项目与对话">
+          <PendingActions data={data} onScope={onScope} onTask={onTask} />
           <section className="project-section" aria-label="项目">
             <div className="nav-label">
               <span>项目</span>

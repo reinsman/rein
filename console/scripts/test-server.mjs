@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
@@ -285,29 +285,48 @@ for (const provider of ['pi', 'codex']) {
     }),
   )
 }
-const child = spawn(resolve(root, 'target/debug/reind'), {
-  env: {
-    ...process.env,
-    HOME: home,
-    REIND_HOME: home,
-    REIND_HTTP_ADDR: '127.0.0.1:18920',
-    OPENVIKING_CLI_CONFIG_FILE: connectionFile,
-    REIN_FAKE_CONSOLE: '1',
-    REIN_FAKE_TRACE: `${home}/agent-trace.jsonl`,
-  },
-  stdio: 'inherit',
-})
 let stopping = false
+let restarting = false
+function start() {
+  const child = spawn(resolve(root, 'target/debug/reind'), {
+    env: {
+      ...process.env,
+      HOME: home,
+      REIND_HOME: home,
+      REIND_HTTP_ADDR: '127.0.0.1:18920',
+      OPENVIKING_CLI_CONFIG_FILE: connectionFile,
+      REIN_FAKE_CONSOLE: '1',
+      REIN_FAKE_TRACE: `${home}/agent-trace.jsonl`,
+    },
+    stdio: 'inherit',
+  })
+  child.on('exit', (code) => {
+    if (restarting && !stopping) {
+      restarting = false
+      daemon = start()
+      return
+    }
+    openViking.close()
+    rmSync(home, { recursive: true, force: true })
+    process.exit(code ?? 0)
+  })
+  return child
+}
+let daemon = start()
 function stop() {
   if (!stopping) {
     stopping = true
-    child.kill('SIGTERM')
+    daemon.kill('SIGTERM')
   }
 }
 process.on('SIGTERM', stop)
 process.on('SIGINT', stop)
-child.on('exit', (code) => {
-  openViking.close()
-  rmSync(home, { recursive: true, force: true })
-  process.exit(code ?? 0)
-})
+// Only the test harness can request a restart, using its private temporary directory.
+const restart = `${home}/restart-test-daemon`
+const watch = setInterval(() => {
+  if (stopping || restarting || !existsSync(restart)) return
+  rmSync(restart)
+  restarting = true
+  daemon.kill('SIGTERM')
+}, 100)
+watch.unref()

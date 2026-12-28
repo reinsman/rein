@@ -368,7 +368,7 @@ test('original Agent chat supports streaming, history and approval', async ({ pa
       const edges = (message: string, body: string, own: boolean) => {
         const row = log.querySelector(message)!
         const outer = row.getBoundingClientRect()
-        return [':scope > .MuiAvatar-root', '.message-author', body].map((selector) => {
+        return [':scope > .MuiAvatar-root, :scope > .agent-avatar-trigger', '.message-author', body].map((selector) => {
           const item = row.querySelector(selector)!.getBoundingClientRect()
           return own ? outer.right - item.right : item.left - outer.left
         })
@@ -678,7 +678,7 @@ test('original split layout, compact rail and mobile chat keep working', async (
   await expect(separator).not.toHaveAttribute('aria-valuenow', initial!)
   await page.screenshot({ path: 'test-results/original-desktop.png', fullPage: true })
   await page.getByRole('button', { name: '收起侧栏', exact: true }).click()
-  await expect(page.getByRole('complementary', { name: '窄侧栏' })).toHaveCSS('width', '56px')
+  await expect(page.getByRole('complementary', { name: '窄侧栏' })).toHaveCSS('width', '48px')
   await expect(page.getByRole('button', { name: '当前项目对话' })).toHaveCount(0)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.screenshot({ path: 'test-results/original-mobile.png', fullPage: true })
@@ -1155,7 +1155,8 @@ test('per-Agent settings persist ACP permissions, model, effort and launch confi
   await page.getByRole('button', { name: 'settings-helper设置', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Agent 设置 · settings-helper' })
   await dialog.getByRole('button', { name: '权限配置', exact: true }).click()
-  await dialog.getByRole('combobox', { name: '审批策略' }).selectOption('read_only')
+  await dialog.getByRole('combobox', { name: '审批策略' }).click()
+  await page.getByRole('option', { name: '拒绝写入请求', exact: true }).click()
   await dialog.getByRole('button', { name: '模型与思考', exact: true }).click()
   await dialog.getByRole('textbox', { name: '模型覆盖' }).fill('small')
   await dialog.getByRole('textbox', { name: '思考强度' }).fill('low')

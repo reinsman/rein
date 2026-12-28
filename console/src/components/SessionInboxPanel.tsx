@@ -27,6 +27,10 @@ export function SessionInboxPanel({
   busyId,
   resuming,
   inboxError,
+  pendingIntent,
+  intentNotice,
+  checking,
+  onDiscardPending,
   onEdit,
   onWithdraw,
   onResolve,
@@ -43,6 +47,10 @@ export function SessionInboxPanel({
   busyId: string | null
   resuming: boolean
   inboxError: string
+  pendingIntent: boolean
+  intentNotice: string
+  checking: boolean
+  onDiscardPending: () => Promise<void>
   onEdit: (id: string, body: string) => Promise<void>
   onWithdraw: (id: string) => Promise<void>
   onResolve: (id: string, action: 'confirmed' | 'discard') => Promise<void>
@@ -54,10 +62,30 @@ export function SessionInboxPanel({
   const showStopBackground = Boolean(sessionState?.available_actions?.stop_background.enabled)
   const showReplaying = Boolean(sessionState?.replaying)
 
-  if (!inboxError && !showPausedBanner && pendingMessages.length === 0 && notifications.length === 0 && !showStopBackground && !showReplaying) return null
+  const showBackground = sessionState?.protocol_version === 2 && sessionState.background_state !== 'unreported'
+  const backgroundLabel = sessionState?.background_state === 'active' ? '执行中'
+    : sessionState?.background_state === 'stopped' ? '已停止'
+    : sessionState?.background_state === 'anomalous' ? '异常'
+    : sessionState?.background_state === 'timed_out' ? '已超时' : '空闲'
+  if (!pendingIntent && !intentNotice && !inboxError && !showPausedBanner && pendingMessages.length === 0 && notifications.length === 0 && !showBackground && !showStopBackground && !showReplaying) return null
 
   return (
     <Stack spacing={0.75} sx={{ mb: 1 }} className="session-inbox-panel">
+      {pendingIntent ? (
+        <Alert severity="warning" variant="outlined" icon={false} sx={{ py: 0 }}
+          action={<Button size="small" disabled={checking} onClick={() => void onDiscardPending()}>
+            放弃待确认消息
+          </Button>}>
+          提交待确认。{intentNotice || '放弃前会再次查询原消息。'}
+        </Alert>
+      ) : intentNotice && (
+        <Typography variant="body2" role="status">{intentNotice}</Typography>
+      )}
+      {showBackground && (
+        <Typography variant="caption" color="text.secondary" role="status" aria-label="ACP 会话状态">
+          ACP v2 · 前台 {sessionState?.foreground_state === 'idle' ? '空闲' : sessionState?.foreground_state === 'requires_action' ? '等待回复' : '执行中'} · 后台 {backgroundLabel}
+        </Typography>
+      )}
       {(showReplaying || showStopBackground) && (
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
           {showReplaying && (

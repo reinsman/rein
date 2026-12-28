@@ -6,6 +6,7 @@ type ConnectionListener = {
 }
 
 type AgentListener = {
+  sessionId?: string
   onUpdate: (rawRecord: unknown) => void
   onSessionsDeleted?: (ids: string[]) => void
   onStreamError?: (error: string) => void
@@ -14,6 +15,7 @@ type AgentListener = {
 }
 
 type SessionInboxListener = {
+  onOpen?: () => void
   onSnapshot: (snapshot: SessionInboxSnapshot) => void
   onError?: (error: string) => void
 }
@@ -37,6 +39,7 @@ const GLOBAL_EVENTS = [
   'spec-index',
   'task-index',
   'chat-mentions',
+  'pending-actions',
 ] as const
 
 const clientId =
@@ -47,6 +50,7 @@ const clientId =
 let source: EventSource | undefined
 let syncScheduled = false
 let lastPayload = ''
+let pendingActions: string | undefined
 
 const globalHandlers = new Map<string, Set<(data: string) => void>>()
 const connectionHandlers = new Set<ConnectionListener>()
@@ -59,25 +63,65 @@ function buildSubscriptionPayload() {
   return JSON.stringify({
     client_id: clientId,
     agents: Array.from(agentHandlers.keys()).sort(),
-    sessions: Array.from(sessionHandlers.keys()).sort(),
+    sessions: [
+      ...new Set([
+        ...sessionHandlers.keys(),
+        ...Array.from(agentHandlers.values()).flatMap((set) =>
+          [...set].flatMap((listener) => (listener.sessionId ? [listener.sessionId] : [])),
+        ),
+      ]),
+    ].sort(),
     specs: Array.from(specHandlers.keys()).sort(),
     groups: Array.from(groupHandlers.keys()).sort(),
   })
 }
 
-function sendSubscriptions(force = false) {
+let syncing = false
+let retryTimer: number | undefined
+let generation = 0
+
+async function sendSubscriptions(force = false) {
   syncScheduled = false
+  if (force) lastPayload = ''
+  if (syncing || source?.readyState !== EventSource.OPEN) return
   const payload = buildSubscriptionPayload()
-  if (!force && payload === lastPayload) return
-  lastPayload = payload
-  void fetch('/api/events/subscriptions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: payload,
-  }).catch(() => {
-    // Will be retried on next change or SSE reconnect
-    if (lastPayload === payload) lastPayload = ''
-  })
+  if (payload === lastPayload) return
+  const current = generation
+  syncing = true
+  try {
+    const response = await fetch('/api/events/subscriptions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+      signal: AbortSignal.timeout(10000),
+    })
+    if (!response.ok) throw new Error(`订阅失败 (${response.status})`)
+    if (current !== generation) return
+    lastPayload = payload
+    window.clearTimeout(retryTimer)
+    for (const listener of connectionHandlers) listener.onOpen?.()
+    for (const set of agentHandlers.values()) {
+      for (const listener of set) listener.onOpen?.()
+    }
+    for (const set of sessionHandlers.values()) {
+      for (const listener of set) listener.onOpen?.()
+    }
+  } catch {
+    if (current !== generation) return
+    lastPayload = ''
+    for (const set of agentHandlers.values()) {
+      for (const listener of set) listener.onStreamError?.('订阅失败，正在重新同步。')
+    }
+    for (const set of sessionHandlers.values()) {
+      for (const listener of set) listener.onError?.('订阅失败，正在重新同步。')
+    }
+    window.clearTimeout(retryTimer)
+    retryTimer = window.setTimeout(() => void sendSubscriptions(true), 1000)
+  } finally {
+    syncing = false
+    if (current !== generation || (lastPayload && buildSubscriptionPayload() !== lastPayload))
+      scheduleSync()
+  }
 }
 
 function scheduleSync() {
@@ -86,20 +130,37 @@ function scheduleSync() {
   queueMicrotask(() => sendSubscriptions(false))
 }
 
+window.addEventListener('offline', () => {
+  if (!source) return
+  const stream = source
+  source = undefined
+  pendingActions = undefined
+  stream.close()
+  stream.dispatchEvent(new Event('error'))
+})
+window.addEventListener('online', () => {
+  ensureConnected()
+  void sendSubscriptions(true)
+})
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) void sendSubscriptions(true)
+})
+
 function ensureConnected() {
   if (source) return
   const es = new EventSource(`/api/events?client_id=${encodeURIComponent(clientId)}`)
   source = es
 
   es.onopen = () => {
-    sendSubscriptions(true)
-    for (const listener of connectionHandlers) listener.onOpen?.()
-    for (const set of agentHandlers.values()) {
-      for (const listener of set) listener.onOpen?.()
-    }
+    generation++
+    void sendSubscriptions(true)
   }
-
   es.onerror = () => {
+    generation++
+    lastPayload = ''
+    for (const set of sessionHandlers.values()) {
+      for (const listener of set) listener.onError?.('实时连接已断开，正在重连。')
+    }
     for (const listener of connectionHandlers) listener.onError?.()
     for (const set of agentHandlers.values()) {
       for (const listener of set) listener.onError?.()
@@ -114,9 +175,10 @@ function ensureConnected() {
 
   for (const name of GLOBAL_EVENTS) {
     es.addEventListener(name, (event) => {
+      const data = (event as MessageEvent<string>).data
+      if (name === 'pending-actions') pendingActions = data
       const listeners = globalHandlers.get(name)
       if (!listeners) return
-      const data = (event as MessageEvent<string>).data
       for (const handler of listeners) handler(data)
     })
   }
@@ -247,21 +309,20 @@ function ensureConnected() {
 function addTopicListener<T>(map: Map<string, Set<T>>, key: string, listener: T) {
   ensureConnected()
   let set = map.get(key)
-  const isNewKey = !set
   if (!set) {
     set = new Set<T>()
     map.set(key, set)
   }
   set.add(listener)
-  if (isNewKey) scheduleSync()
+  scheduleSync()
   return () => {
     const current = map.get(key)
     if (!current) return
     current.delete(listener)
     if (current.size === 0) {
       map.delete(key)
-      scheduleSync()
     }
+    scheduleSync()
   }
 }
 
@@ -274,8 +335,10 @@ export const sseHub = {
       globalHandlers.set(eventName, set)
     }
     set.add(handler)
+    if (eventName === 'pending-actions' && pendingActions) handler(pendingActions)
     return () => {
       set?.delete(handler)
+      if (eventName === 'pending-actions' && !set?.size) pendingActions = undefined
     }
   },
   subscribeConnection(listener: ConnectionListener) {
@@ -284,6 +347,9 @@ export const sseHub = {
     return () => {
       connectionHandlers.delete(listener)
     }
+  },
+  retry() {
+    void sendSubscriptions(true)
   },
   subscribeAgent(agentName: string, listener: AgentListener) {
     return addTopicListener(agentHandlers, agentName, listener)

@@ -1,6 +1,6 @@
 import { ComposerConfig } from './ComposerConfig'
 import { ComposerPlusMenu } from './ComposerPlusMenu'
-import { acpConfig, snapshotConfig, type ConfigOverrides } from '../services/acpConfig'
+import type { ConfigOverrides } from '../services/acpConfig'
 import {
   Fragment,
   useCallback,
@@ -54,11 +54,10 @@ import type {
 } from '../services/localService'
 import {
   decodeJson,
-  instructionError,
   localService,
   runModelId,
   runModelSummary,
-  runStateLabel,
+  runStatus,
   terminalRun,
   toUpdate,
   request,
@@ -81,7 +80,6 @@ import { sseHub } from '../services/sseHub'
 import { RunChanges } from './RunChanges'
 import { TaskArtifactSummary } from './HandoffLinks'
 import { chatEnter, steerShortcut, useChatDraft } from './chatDraft'
-import { FollowupStatus } from './FollowupStatus'
 import { SessionInboxPanel } from './SessionInboxPanel'
 import { useSessionInbox } from './sessionInbox'
 import { SessionUsageBadge } from './UsageIndicator'
@@ -130,6 +128,7 @@ function persistSession(agentId: string, session: string) {
 
 export function AgentChat({
   agent,
+  initialSession,
   userName,
   sendMode,
   spec,
@@ -148,9 +147,11 @@ export function AgentChat({
   onDeleteFork,
   onForkSource,
   onForkSubmitted,
+  onForkActivity,
   onSessionsDeleted,
 }: {
   agent: Agent
+  initialSession?: string
   userName: string
   sendMode: string
   spec?: Spec
@@ -169,6 +170,7 @@ export function AgentChat({
   onCloseFork?: () => void
   onDeleteFork?: () => void
   onForkSource?: () => void
+  onForkActivity?: (activity: string) => void
   onForkSubmitted?: (fork: ChatFork) => void
   onSessionsDeleted?: () => void
 }) {
@@ -181,7 +183,7 @@ export function AgentChat({
   const cache = useRef(new Map<string, LoadedRun>())
   const deletedSessions = useRef(new Set<string>())
   const [selectedSession, setSession] = useState(() =>
-    fork ? (fork.id ?? '') : (spec?.session_id ?? savedSession(agent.id)),
+    fork ? (fork.id ?? '') : (spec?.session_id ?? initialSession ?? savedSession(agent.id)),
   )
   const session = selectedSession ?? ''
   const configScope = `${agent.id}:${session}`
@@ -207,9 +209,6 @@ export function AgentChat({
     setSending,
     finishSend,
     handleHistoryKeyDown,
-    queued,
-    queueFollowup,
-    withdrawFollowup,
   } = useChatDraft(draftKey)
   const [error, setError] = useState('')
   const [pollError, setPollError] = useState('')
@@ -233,7 +232,6 @@ export function AgentChat({
   const [starting, setStarting] = useState(false)
   const [cancelling, setCancelling] = useState<string>()
   const sendRequest = useRef<{ key: string; id: string } | null>(null)
-  const cancelRequest = useRef(new Map<string, string>())
   const log = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const freshSession = useRef(!contextId && selectedSession === '')
@@ -279,10 +277,12 @@ export function AgentChat({
       : undefined
   const hasSideChat = !!openedFork
   const showChatSwitch = hasSideChat && !canSplitChat
-  const forkActivity = records
-    .filter((item) => item.run.fork && item.run.sessionId !== session)
-    .map((item) => `${item.run.id}:${item.run.state}`)
-    .join(',')
+  const [forkActivity, setForkActivity] = useState('')
+  useEffect(() => {
+    if (onForkActivity) {
+      onForkActivity(records.map(({ run }) => `${run.id}:${run.state}:${run.lastSequence}`).join(','))
+    }
+  }, [records, onForkActivity])
   useLayoutEffect(() => {
     onForkVisibilityChange?.(hasSideChat)
     return () => onForkVisibilityChange?.(false)
@@ -352,11 +352,13 @@ export function AgentChat({
   function merge(record: RunUpdate) {
     if (deletedSessions.current.has(record.run.sessionId)) return
     const old = cache.current.get(record.run.id)
-    const newer = !old || BigInt(record.version) >= BigInt(old.version)
+    const newer = !old || BigInt(record.version) > BigInt(old.version)
     const sameAttempt = old?.run.attemptId === record.run.attemptId
-    if (old && !sameAttempt && !newer) return
+    if (old && (!sameAttempt && !newer || terminalRun(old.run) && !terminalRun(record.run))) return
     const events = new Map((sameAttempt ? old!.events : []).map((event) => [event.sequence, event]))
-    for (const event of record.events) events.set(event.sequence, event)
+    for (const event of record.events) {
+      if (newer || !events.has(event.sequence)) events.set(event.sequence, event)
+    }
     cache.current.set(record.run.id, {
       ...(newer ? record : old!),
       events: [...events.values()].sort((a, b) =>
@@ -417,39 +419,90 @@ export function AgentChat({
     let unsubscribeStream: (() => void) | undefined
     let historyController: AbortController | undefined
     let requestNumber = 0
-    let fetchingOlder = false
-    let streamCursor = ''
+    let olderController: AbortController | undefined
+    let streamSession: string | undefined
+    let recovery: AbortController | undefined
+    let reconnect = false
     cancelHistory.current = () => {
       historyController?.abort()
       requestNumber++
-      fetchingOlder = false
+      olderController?.abort()
+      olderController = undefined
       setLoading(false)
       setLoadingOlder(false)
     }
-    function connect(cursor: string) {
+    function hasGap(record: RunUpdate) {
+      return record.events.filter((event) => event.sequence !== '0').length < (record.run.lastSequence ?? 0)
+    }
+    function connect(selected: string) {
+      if (unsubscribeStream && streamSession === selected) return
       unsubscribeStream?.()
-      streamCursor = cursor
+      recovery?.abort()
+      streamSession = selected
+      reconnect = true
+      const controller = new AbortController()
+      recovery = controller
+      const recovering = new Set<string>()
+      async function recover(id: string) {
+        if (recovering.has(id)) return
+        recovering.add(id)
+        let retry = false
+        try {
+          const record = await localService.runSnapshot(id, controller.signal)
+          if (disposed || controller.signal.aborted || record.run.sessionId !== sessionRef.current) return
+          merge(record)
+          publishRecords()
+          const current = cache.current.get(id)
+          if (current && hasGap(current)) {
+            // An incremental update may have arrived while the older snapshot was in flight.
+            retry = BigInt(current.version) > BigInt(record.version)
+            if (!retry) setPollError('同步消息失败，请重试。')
+          }
+        } catch {
+          if (!controller.signal.aborted) setPollError('同步消息失败，请重试。')
+        } finally {
+          recovering.delete(id)
+          if (retry && !controller.signal.aborted) void recover(id)
+        }
+      }
       unsubscribeStream = sseHub.subscribeAgent(agent.id, {
+        sessionId: selected || undefined,
         onOpen: () => {
-          if (!disposed) setPollError('')
+          if (disposed || controller.signal.aborted || !reconnect) return
+          reconnect = false
+          if (selected) setPollError('正在同步对话记录…')
+          void loadHistory.current(sessionRef.current, false, true)
         },
         onError: () => {
+          reconnect = true
           if (!disposed) setPollError('实时连接已断开，正在重连；已有记录仍可查看。')
         },
         onUpdate: (rawRecord) => {
-          if (disposed) return
+          if (disposed || controller.signal.aborted) return
           try {
             const record = toUpdate(rawRecord as Parameters<typeof toUpdate>[0])
+            if (record.run.sessionId !== sessionRef.current) {
+              if (!contextId && !record.run.specTurn) {
+                rememberSession(record)
+              }
+              return
+            }
+            const old = cache.current.get(record.run.id)
+            if (old && BigInt(old.version) > BigInt(record.version)) return
             merge(record)
+            const merged = cache.current.get(record.run.id)
+            if (merged && hasGap(merged)) {
+              void recover(record.run.id)
+            }
             if (!contextId) rememberSession(record)
             publishRecords()
           } catch {
-            unsubscribeStream?.()
-            unsubscribeStream = undefined
+            reconnect = true
             setPollError('reind 实时事件无效，请重试加载。')
           }
         },
         onStreamError: (errorMessage) => {
+          reconnect = true
           if (!disposed) setPollError(errorMessage)
         },
         onSessionsDeleted: (ids) => {
@@ -459,17 +512,23 @@ export function AgentChat({
     }
     loadHistory.current = async (requestedSession, older, background = false) => {
       const before = older ? cursors.current.get(requestedSession) || '' : ''
-      if (older && (fetchingOlder || !before)) return
-      historyController?.abort()
+      if (older && (olderController || !before)) return
       const controller = new AbortController()
-      historyController = controller
-      const currentRequest = ++requestNumber
-      fetchingOlder = older
-      if (older) setLoadingOlder(true)
-      else {
+      if (older) {
+        olderController = controller
+        setLoadingOlder(true)
+      } else {
+        historyController?.abort()
+        historyController = controller
+        requestNumber++
+        if (!background) {
+          olderController?.abort()
+          olderController = undefined
+          setLoadingOlder(false)
+        }
         setLoading(!background)
-        setLoadingOlder(false)
       }
+      const currentRequest = requestNumber
       try {
         const page = await localService.history(
           agent.id,
@@ -478,7 +537,10 @@ export function AgentChat({
           controller.signal,
           contextPath || undefined,
         )
-        if (disposed || currentRequest !== requestNumber) return
+        if (disposed || controller.signal.aborted || deletedSessions.current.has(page.session_id)) return
+        if (older) {
+          if (page.session_id !== sessionRef.current || requestedSession !== page.session_id) return
+        } else if (currentRequest !== requestNumber) return
         if (older && log.current) {
           const top = log.current.getBoundingClientRect().top
           const anchor = [...log.current.querySelectorAll<HTMLElement>('[data-run-anchor]')].find(
@@ -491,6 +553,17 @@ export function AgentChat({
             }
         }
         for (const record of page.runs) merge(record)
+        if (older) {
+          cursors.current.set(page.session_id, page.next_cursor)
+          setHasMore(!!page.next_cursor)
+          publishRecords()
+          return
+        }
+        if (page.session_id && !deletedSessions.current.has(page.session_id)) {
+          for (const [id, item] of cache.current) {
+            if (item.run.sessionId !== page.session_id && !item.run.fork) cache.current.delete(id)
+          }
+        }
         setContext(page.context ?? undefined)
         setSessions((previous) => {
           const loaded = contextPath
@@ -510,32 +583,37 @@ export function AgentChat({
           setHasMore(!!page.next_cursor)
         }
         publishRecords()
-        setPollError('')
-        if (!unsubscribeStream && !document.hidden) connect(page.stream_cursor)
-        else if (!streamCursor) streamCursor = page.stream_cursor
+        if (!reconnect) setPollError('')
+        if (!document.hidden) connect(sessionRef.current)
       } catch (failure) {
         if (!disposed && !controller.signal.aborted)
           setPollError(failure instanceof Error ? failure.message : '读取对话记录失败')
       } finally {
-        if (!disposed && currentRequest === requestNumber) {
-          fetchingOlder = false
-          setLoading(false)
+        if (!disposed && olderController === controller) {
+          olderController = undefined
           setLoadingOlder(false)
         }
+        if (!disposed && historyController === controller) setLoading(false)
       }
     }
     function visibility() {
       if (document.hidden) {
         unsubscribeStream?.()
+        recovery?.abort()
         unsubscribeStream = undefined
-      } else if (streamCursor) connect(streamCursor)
-      else void loadHistory.current(sessionRef.current, false)
+        reconnect = true
+      } else {
+        reconnect = false
+        void loadHistory.current(sessionRef.current, false, true)
+      }
     }
     document.addEventListener('visibilitychange', visibility)
     void loadHistory.current(branchSession ?? sessionRef.current, false)
     return () => {
       disposed = true
       historyController?.abort()
+      olderController?.abort()
+      recovery?.abort()
       unsubscribeStream?.()
       document.removeEventListener('visibilitychange', visibility)
       loadHistory.current = async () => {}
@@ -558,14 +636,13 @@ export function AgentChat({
     })),
   ].sort((a, b) => a.time - b.time)
   const active = visible.find((record) => !terminalRun(record.run))
-  const useBackendInbox = !contextPath
-  const inboxSessionId = useBackendInbox ? (active?.run.sessionId || persistedSession || undefined) : undefined
-  const inbox = useSessionInbox(inboxSessionId, Boolean(active), visible.length)
+  const inboxSessionId = active?.run.sessionId || persistedSession || undefined
+  const inbox = useSessionInbox(inboxSessionId, Boolean(active), spec ? draft : draft.trim(), finishSend)
   const canGuide =
     !readOnly &&
     active?.run.state === 'RUN_STATE_RUNNING' &&
     !active.run.cancelRequested &&
-    (!useBackendInbox || inbox.canSteer)
+    inbox.canSteer
   const running = Boolean(active || sending || starting || loading)
   useEffect(() => {
     onActiveChange?.(running)
@@ -582,7 +659,7 @@ export function AgentChat({
       restoreScroll.current = null
     } else if (followBottom.current) panel.scrollTop = panel.scrollHeight
   }, [records, session, sessionMessages.length, historyOpen])
-  async function postChat(text: string, requestId: string, expectedSession?: string, config?: ConfigOverrides) {
+  async function postChat(text: string, requestId: string) {
     if (spec && hasUnsavedSpec?.()) {
       throw new Error('请先保存右侧 Spec 草稿，再继续对话或确认阶段。')
     }
@@ -597,10 +674,10 @@ export function AgentChat({
             spec.id,
             text,
             requestId,
-            { session_config: draftConfig, config },
-            expectedSession ?? session,
+            { session_config: draftConfig },
+            session,
           )
-        : await localService.create(agent.id, branchSession ?? session, text, requestId, session ? undefined : draftConfig, config))
+        : await localService.create(agent.id, branchSession ?? session, text, requestId, session ? undefined : draftConfig))
     if (submittedFork) onForkSubmitted?.(submittedFork.fork)
     const record = cache.current.get(response.run.id) ?? pendingRecord(response.run, text)
     cache.current.set(response.run.id, record)
@@ -608,8 +685,10 @@ export function AgentChat({
     publishRecords()
     const stillSelected = sessionRef.current === session
     if (stillSelected) {
+      const newSession = response.run.sessionId !== session
       chooseSession(response.run.sessionId, false)
       freshSession.current = false
+      if (newSession && !submittedFork) void loadHistory.current(response.run.sessionId, false, true)
     }
     return stillSelected && !fork && !contextId && !session
       ? `agent:${agent.id}:${response.run.sessionId}`
@@ -624,7 +703,7 @@ export function AgentChat({
       loading ||
       sending ||
       !agent.online ||
-      (steer ? !canGuide : !useBackendInbox && queued)
+      (steer && !canGuide)
     )
       return
     if (spec && hasUnsavedSpec?.()) {
@@ -637,61 +716,18 @@ export function AgentChat({
       return
     }
     setError('')
-    if (active && !steer) {
-      if (useBackendInbox) {
-        setSending(true)
-        try {
-          const config = snapshotConfig(await acpConfig.session(active.run.sessionId))
-          await localService.sendInbox(active.run.sessionId, {
-            delivery_mode: 'queue',
-            body: text,
-            idempotency_key: crypto.randomUUID(),
-            config_snapshot: config as Record<string, unknown>,
-          })
-          finishSend()
-          await inbox.reload()
-        } catch (failure) {
-          setError(failure instanceof Error ? failure.message : '排队消息发送失败，请重试。')
-        } finally {
-          setSending(false)
-        }
-        return
-      }
-      try {
-        const config = snapshotConfig(await acpConfig.session(active.run.sessionId))
-        await queueFollowup(active.run.id, async (text, requestId) => {
-          await postChat(text, requestId, active.run.sessionId, config)
-        })
-      } catch (failure) {
-        setError(String(failure))
-      }
-      return
-    }
-    const key = `${steer ? active?.run.attemptId : session}:${draft}`
-    if (sendRequest.current?.key !== key) sendRequest.current = { key, id: crypto.randomUUID() }
     setSending(true)
     try {
-      if (steer && active) {
-        if (useBackendInbox) {
-          await localService.sendInbox(active.run.sessionId, {
-            delivery_mode: 'steer',
-            body: text,
-            idempotency_key: sendRequest.current.id,
-          })
-          await inbox.reload()
-        } else {
-          const ack = await localService.instruct(active.run, text, sendRequest.current.id)
-          const error = instructionError(ack)
-          if (error) {
-            if (ack.state === 'COMMAND_ACK_STATE_REJECTED') sendRequest.current = null
-            throw new Error(error)
-          }
-        }
+      const result = await inbox.submit({ delivery_mode: steer ? 'steer' : 'queue', body: text })
+      if (result === 'preserved') return
+      if (result === 'confirmed') {
         finishSend()
       } else {
+        const key = `${session}:${draft}`
+        if (sendRequest.current?.key !== key) sendRequest.current = { key, id: crypto.randomUUID() }
         finishSend(await postChat(text, sendRequest.current.id))
+        sendRequest.current = null
       }
-      sendRequest.current = null
     } catch (failure) {
       setError(
         failure instanceof Error
@@ -762,19 +798,10 @@ export function AgentChat({
     }
   }
   async function cancel(run: AgentRun) {
-    let command = cancelRequest.current.get(run.id)
-    if (!command) {
-      command = crypto.randomUUID()
-      cancelRequest.current.set(run.id, command)
-    }
     setCancelling(run.id)
     try {
-      if (useBackendInbox) {
-        await localService.stopSession(run.sessionId)
-        await inbox.reload()
-      } else {
-        await localService.cancel(run, command)
-      }
+      await localService.stopSession(run.sessionId)
+      await inbox.reload()
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '取消请求失败，请重试。')
     } finally {
@@ -827,7 +854,7 @@ export function AgentChat({
           <Button
             startIcon={<Icon name={Plus} />}
             aria-busy={switching || undefined}
-            disabled={!!contextId && (switching || !!active || sending || !!queued || starting)}
+            disabled={!!contextId && (switching || !!active || sending || starting)}
             onClick={() => void selectSession()}
           >
             新对话
@@ -846,6 +873,7 @@ export function AgentChat({
           action={
             <Button
               onClick={() => {
+                sseHub.retry()
                 void loadHistory.current(sessionRef.current, false)
               }}
             >
@@ -877,7 +905,7 @@ export function AgentChat({
             return owner?.memory?.provider === 'openviking'
           }}
           onBack={() => closeSessionHistory()}
-          selecting={switching || (!!contextPath && (sending || !!queued || starting))}
+          selecting={switching || (!!contextPath && (sending || starting))}
           onDelete={async (id, deleteRemote) => {
             await localService.deleteSession(
               agent.id,
@@ -1214,8 +1242,7 @@ export function AgentChat({
             )
           })
         })()}
-        {useBackendInbox &&
-          inbox.steerMessages.map((msg) => (
+        {inbox.steerMessages.map((msg) => (
             <article key={msg.id} className="message message-user message-steer">
               <div className="message-content">
                 <div className="message-author">
@@ -1254,7 +1281,7 @@ export function AgentChat({
         {active && (
           <div className="hub-run-status" role="status">
             <span>
-              {runStateLabel[active.run.state] || active.run.state}
+              {runStatus(active.run)}
               {active.run.cancelRequested ? ' · 已请求取消，等待执行停止' : ''}
             </span>
             <Button
@@ -1269,9 +1296,7 @@ export function AgentChat({
             </Button>
           </div>
         )}
-        {queued && <FollowupStatus followup={queued} onWithdraw={withdrawFollowup} />}
-        {useBackendInbox && (
-          <SessionInboxPanel
+        <SessionInboxPanel
             pendingMessages={inbox.pendingMessages}
             notifications={inbox.notifications}
             sessionState={inbox.sessionState}
@@ -1283,6 +1308,10 @@ export function AgentChat({
             busyId={inbox.busyId}
             resuming={inbox.resuming}
             inboxError={inbox.inboxError}
+            pendingIntent={inbox.pendingIntent}
+            intentNotice={inbox.intentNotice}
+            checking={inbox.checking}
+            onDiscardPending={inbox.discardPending}
             onEdit={inbox.editMessage}
             onWithdraw={async (id) => {
               const text = await inbox.withdrawMessage(id)
@@ -1291,7 +1320,6 @@ export function AgentChat({
             onResolve={inbox.resolveUncertain}
             onResume={inbox.resume}
           />
-        )}
         {readOnly ? (
           <p className="hub-chat-context">
             {contextId ? '此主 Agent 的历史会话仅供查看' : '请在所属需求或 Spec 中继续此会话'}
@@ -1334,7 +1362,7 @@ export function AgentChat({
               <div className="composer-active-hint">
                 {canGuide
                   ? `Enter 排队 · ${steerShortcut} 立即指导`
-                  : useBackendInbox && inbox.steerUnsupported
+                  : inbox.steerUnsupported
                     ? '当前 Agent 不支持运行中指导，请使用排队发送'
                     : 'Enter 排队，结束后发送'}
               </div>
@@ -1355,7 +1383,7 @@ export function AgentChat({
                   }
                   tick={`${visible.length}:${visible[visible.length - 1]?.run.state || ''}:${visible[visible.length - 1]?.events.length || 0}`}
                 />
-                {active && !readOnly && (canGuide || useBackendInbox) && (
+                {active && !readOnly && (
                   <Button
                     size="small"
                     title={
@@ -1378,7 +1406,6 @@ export function AgentChat({
                     loading ||
                     switching ||
                     sending ||
-                    (!useBackendInbox && !!queued) ||
                     !agent.online ||
                     !draft.trim()
                   }
@@ -1469,6 +1496,7 @@ export function AgentChat({
             sendMode={sendMode}
             fork={openedFork}
             hidden={showChatSwitch && !showSideChat}
+            onForkActivity={setForkActivity}
             onForkSubmitted={(created) => {
               forkRequest.current?.abort()
               setForks((previous) => [
@@ -1906,7 +1934,7 @@ export function RunMessages({
   const waiting = ['RUN_STATE_WAITING_APPROVAL', 'RUN_STATE_WAITING_INPUT'].includes(
     record.run.state,
   )
-  const pendingInteractions = waiting ? unresolvedInteractions(record.events) : []
+  const pendingInteractions = waiting ? unresolvedInteractions(record) : []
   const when = formatChatTime(record.created_at)
   // A single reply can arrive as several consecutive ACP message items.
   const orderedItems = Array.from(items.values())
@@ -1932,7 +1960,7 @@ export function RunMessages({
   const durationLabel =
     seconds === null
       ? '用时未记录'
-      : `${done ? '用时' : runStateLabel[record.run.state] || '执行中'} ${duration}`
+      : `${done ? '用时' : runStatus(record.run)} ${duration}`
   const renderedItems = Array.from(items, ([id, item]) => {
     if (item.kind === 'tool') {
       const tool = item.tool
@@ -2211,7 +2239,7 @@ export function RunMessages({
           <RunChanges records={changeRecords} directory={directory} />
           {!items.size && !errors.length && !waiting && (
             <span className="hub-placeholder">
-              {terminalRun(record.run) ? runStateLabel[record.run.state] : '等待 Agent 输出…'}
+              {terminalRun(record.run) ? runStatus(record.run) : '等待 Agent 输出…'}
             </span>
           )}
           {errors.map((error, index) => (
@@ -2270,7 +2298,7 @@ export function RunMessages({
               <h3>执行信息</h3>
               <dl>
                 <dt>状态</dt>
-                <dd>{runStateLabel[record.run.state] || record.run.state}</dd>
+                <dd>{runStatus(record.run)}</dd>
                 <dt>用时</dt>
                 <dd>{duration}</dd>
                 <dt>Run</dt>
@@ -2333,7 +2361,7 @@ export function RunInteraction({ id }: { id: string }) {
   const pendingInteractions =
     record &&
     ['RUN_STATE_WAITING_INPUT', 'RUN_STATE_WAITING_APPROVAL'].includes(record.run.state)
-      ? unresolvedInteractions(record.events)
+      ? unresolvedInteractions(record)
       : []
   return (
     <>
@@ -2365,7 +2393,10 @@ function interactionToolCallId(interaction: Interaction): string | undefined {
   }
 }
 
-function unresolvedInteractions(events: AgentEvent[]): Interaction[] {
+function unresolvedInteractions(record: RunUpdate): Interaction[] {
+  if (record.run.cancelRequested) return []
+  const answered = new Set(record.command_acks?.map((ack) => ack.interactionId))
+  const events = record.events
   const completedCalls = new Set<string>()
   let currentRound: Interaction[] = []
   for (const event of events) {
@@ -2379,7 +2410,7 @@ function unresolvedInteractions(events: AgentEvent[]): Interaction[] {
     const callId = interactionToolCallId(item)
     return !callId || !completedCalls.has(callId)
   })
-  return pending.length ? pending : currentRound.slice(-1)
+  return (pending.length ? pending : currentRound.slice(-1)).filter(item => !answered.has(item.interactionId))
 }
 
 type QuestionOption = { label: string; description?: string }

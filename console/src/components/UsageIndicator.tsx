@@ -199,7 +199,7 @@ export function SessionUsageBadge({
         <span className="session-usage-bar" aria-hidden="true">
           <span className="session-usage-fill" style={{ width: `${Math.max(4, percent)}%` }} />
         </span>
-        <span className="session-usage-text">{contextLabel}</span>
+        <span className="session-usage-text">上下文 {contextLabel}</span>
       </button>
       <Popover
         open={Boolean(anchor)}

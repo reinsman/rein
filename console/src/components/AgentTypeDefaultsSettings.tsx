@@ -501,7 +501,7 @@ export function AgentTypeDefaultsSettings({
                     label="绕过沙箱"
                     description={
                       meta?.bypassDescription ??
-                      '启用后启动该类型 Agent 时附加下方自定义的绕过沙箱参数，并在协商模式时优先选择无沙箱模式。'
+                      '仅在明确允许全部时生效。收紧权限会清除继承的绕过参数并重建进程。'
                     }
                   >
                     <ButtonBase

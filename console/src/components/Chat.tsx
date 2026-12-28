@@ -32,7 +32,8 @@ export function Chat({
   if (agent?.hubManaged) {
     return (
       <AgentChat
-        key={agent.id}
+        key={`${agent.id}:${scope.sessionId ?? ''}`}
+        initialSession={scope.sessionId}
         agent={agent}
         userName={userName}
         sendMode={sendMode}

@@ -7,6 +7,7 @@ export type ConfigOverrides = {
   thought_level?: string | null
   mode?: string | null
   permissions?: AgentPermissions | null
+  require_file_isolation?: boolean
   options?: Record<string, ConfigValue>
 }
 type Choice = { value: string; name: string; description?: string }
@@ -20,13 +21,44 @@ export type ConfigOption = {
   | { type: 'select'; currentValue: string; options: (Choice | ChoiceGroup)[] }
   | { type: 'boolean'; currentValue: boolean }
 )
+export type PermissionChoices = Record<AgentPermissions, {
+  mode: string | null
+  bypass: boolean
+  reason: string | null
+}>
+export type ExecutionPlan = {
+  requested: AgentPermissions
+  approval: AgentPermissions
+  source: string
+  native_mode: string | null
+  mode_source: string
+  bypass: boolean
+  isolation: 'unverified'
+  lock: 'exclusive'
+  blocked_reason: string | null
+}
+export type AgentDiagnostic = {
+  stage: 'registered' | 'command' | 'initialize' | 'session_new' | 'first_reply'
+  failure_stage?: string
+  reason?: string
+  next_step: string
+  protocol?: number
+  sampled_at?: string
+  command: string
+  directory: string
+  argument_count: number
+  inherits_type_defaults: boolean
+}
 export type Capabilities = {
+  diagnostic: AgentDiagnostic
   config_options: ConfigOption[]
   initialized: unknown
   capabilities: { known: boolean; steer: boolean | null; resume: boolean | null; quota: boolean | null; model: boolean; thought_level: boolean; mode: boolean; queue: boolean; notify: boolean }
   baseline?: ConfigOverrides
   permissions?: AgentPermissions
   read_only_mode?: string | null
+  execution_plan: ExecutionPlan
+  permission_choices: PermissionChoices
   stale: boolean
   last_error?: string
 }
@@ -37,6 +69,8 @@ export type SessionConfiguration = {
   available: ConfigOption[]
   permissions?: AgentPermissions
   read_only_mode?: string | null
+  execution_plan: ExecutionPlan
+  permission_choices: PermissionChoices
 }
 export const acpConfig = {
   capabilities: (agent: string, signal?: AbortSignal) =>
@@ -50,22 +84,4 @@ export const acpConfig = {
       method: 'PUT',
       body: JSON.stringify({ config, revision, reset }),
     }),
-}
-
-
-export function snapshotConfig(state: SessionConfiguration): ConfigOverrides {
-  const result: ConfigOverrides = { options: {} }
-  if (state.permissions) result.permissions = state.permissions
-  for (const option of state.effective) {
-    if (option.category === 'model' || option.category === 'thought_level' || option.category === 'mode') {
-      if (typeof option.currentValue === 'string') result[option.category] = option.currentValue
-    } else {
-      result.options![option.id] = typeof option.currentValue === 'boolean'
-        ? { type: 'boolean', value: option.currentValue }
-        : { value: option.currentValue }
-    }
-  }
-  if (state.desired.model && state.desired.model !== result.model && !state.desired.thought_level) delete result.thought_level
-  const desired = Object.fromEntries(Object.entries(state.desired).filter(([, value]) => value != null)) as ConfigOverrides
-  return { ...result, ...desired, options: { ...result.options, ...desired.options } }
 }

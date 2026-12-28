@@ -39,6 +39,7 @@ export type RunUsage = {
   cache_write_tokens?: number
 }
 export type SessionRuntimeState = {
+  instance_id: string
   session_id: string
   agent_id: string
   protocol_version: number | null
@@ -59,6 +60,13 @@ export type SessionRuntimeState = {
     background_busy: boolean
     spawn_count: number
   } | null
+}
+export type InboxSubmission = {
+  delivery_mode: 'queue' | 'steer' | 'notify'
+  body: string
+  config_snapshot?: Record<string, unknown>
+  task_id?: string
+  attempt_id?: string
 }
 export type InboxMessageRecord = {
   id: string
@@ -182,6 +190,8 @@ export type AgentRun = {
   specTurn?: { initial: boolean; kind: string }
   id: string
   attemptId: string
+  waitReason?: string
+  lastSequence?: number
   sessionId: string
   agentId: string
   workingDirectory?: string
@@ -226,6 +236,7 @@ export type RunRecord = {
   created_at: string
   command_acks?: {
     commandId: string
+    interactionId?: string
     state: string
     errorCode: string
     instruction?: string
@@ -275,6 +286,7 @@ interface LocalRun {
   fork?: boolean
   acp_session_id?: string | null
   cancel_requested: boolean
+  wait_reason?: string
   last_sequence: number
   finished_at?: number | null
   error?: string
@@ -298,6 +310,8 @@ function toRun(run: LocalRun, agentId: string): AgentRun {
     id: run.run_id,
     specTurn: run.spec_turn,
     attemptId: run.attempt_id,
+    lastSequence: run.last_sequence,
+    waitReason: run.wait_reason,
     sessionId: run.session_id,
     agentId,
     workingDirectory: run.working_directory,
@@ -455,6 +469,14 @@ export function fetchRunCached(runId: string, signal?: AbortSignal): Promise<Run
   return pending
 }
 
+export class HttpError extends Error {
+  readonly status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
@@ -462,7 +484,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
   })
   const body = await response.json().catch(() => ({ error: 'reind 返回了无效响应。' }))
-  if (!response.ok) throw new Error(body.error || `请求失败 (${response.status})`)
+  if (!response.ok) throw new HttpError(body.error || `请求失败 (${response.status})`, response.status)
   return body as T
 }
 export function toAgent(a: AgentConfig): Agent {
@@ -569,16 +591,15 @@ export const localService = {
   },
   deleteFork: (id: string) =>
     request(`/api/chat-forks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  async runSnapshot(id: string, signal: AbortSignal) {
+    return toUpdate(await request<LocalRecord>(`/api/runs/${encodeURIComponent(id)}`, { signal }))
+  },
   async create(agent_id: string, session_id: string, prompt: string, request_id: string, session_config?: ConfigOverrides, config?: ConfigOverrides) {
     const { run } = await request<{ run: LocalRun }>('/api/runs', {
       method: 'POST',
       body: JSON.stringify({ agent_id, session_id, prompt, request_id, session_config, config }),
     })
     return { run: toRun(run, agent_id) }
-  },
-  async followupReady(runId: string, signal: AbortSignal) {
-    return (await request<{ ready: boolean }>(`/api/runs/${runId}/followup-ready`, { signal }))
-      .ready
   },
   cancel(run: AgentRun, command_id: string) {
     return request(`/api/runs/${run.id}/cancel`, {
@@ -592,15 +613,6 @@ export const localService = {
       body: JSON.stringify({ attempt_id: run.attemptId, command_id, interaction_id, response }),
     })
   },
-  instruct(run: AgentRun, instruction: string, command_id: string) {
-    return request<NonNullable<RunRecord['command_acks']>[number]>(
-      `/api/runs/${run.id}/instruction`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ attempt_id: run.attemptId, command_id, instruction }),
-      },
-    )
-  },
   sessionState(sessionId: string, signal?: AbortSignal) {
     return request<SessionRuntimeState>(
       `/api/sessions/${encodeURIComponent(sessionId)}/state`,
@@ -613,17 +625,13 @@ export const localService = {
       { signal },
     )
   },
-  sendInbox(
-    sessionId: string,
-    payload: {
-      delivery_mode: 'queue' | 'steer' | 'notify'
-      body: string
-      idempotency_key?: string
-      config_snapshot?: Record<string, unknown>
-      task_id?: string
-      attempt_id?: string
-    },
-  ) {
+  inboxIntent(sessionId: string, id: string, signal?: AbortSignal) {
+    return request<{ message: InboxMessageRecord | null }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/inbox/intent/${encodeURIComponent(id)}`,
+      { signal },
+    )
+  },
+  sendInbox(sessionId: string, payload: InboxSubmission & { idempotency_key: string }) {
     return request<{ message: InboxMessageRecord; created: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/inbox`,
       { method: 'POST', body: JSON.stringify(payload) },
@@ -746,26 +754,6 @@ export const localService = {
       },
     ),
 }
-export async function waitUntil(
-  check: (signal: AbortSignal) => Promise<boolean>,
-  signal: AbortSignal,
-) {
-  for (;;) {
-    signal.throwIfAborted()
-    if (await check(AbortSignal.any([signal, AbortSignal.timeout(30000)]))) return
-    await new Promise((resolve) => window.setTimeout(resolve, 1000))
-  }
-}
-export function instructionError(ack: NonNullable<RunRecord['command_acks']>[number]) {
-  if (
-    ack.state === 'COMMAND_ACK_STATE_APPLIED' ||
-    ack.state === 'COMMAND_ACK_STATE_RECEIVED'
-  )
-    return
-  return ack.state === 'COMMAND_ACK_STATE_REJECTED'
-    ? `Agent 未接收指导：${ack.errorCode}`
-    : '暂时无法确认 Agent 是否接收，请查看指导记录后再决定是否重试。'
-}
 export function decodeJson<T = Record<string, unknown>>(value: string): T {
   if (!value) return {} as T
   return JSON.parse(
@@ -774,6 +762,14 @@ export function decodeJson<T = Record<string, unknown>>(value: string): T {
 }
 export const terminalRun = (run: AgentRun) =>
   ['RUN_STATE_COMPLETED', 'RUN_STATE_FAILED', 'RUN_STATE_CANCELLED'].includes(run.state)
+export function runStatus(run: AgentRun) {
+  if (run.state === 'RUN_STATE_QUEUED') {
+    if (run.waitReason === 'DIRECTORY_BUSY') return '等待目录释放'
+    if (run.waitReason === 'CAPACITY_REACHED') return '等待执行容量'
+  }
+  return runStateLabel[run.state] || run.state
+}
+
 export const runStateLabel: Record<string, string> = {
   RUN_STATE_QUEUED: '排队中',
   RUN_STATE_DISPATCHED: '准备执行',

@@ -8,7 +8,7 @@ import {
   runModelId,
   toUpdate,
   terminalRun,
-  runStateLabel,
+  runStatus,
   type RunUpdate,
 } from '../services/localService'
 import type { Agent } from '../types'
@@ -18,11 +18,9 @@ import { RunChanges } from './RunChanges'
 import { AgentAvatar, ChatSendButton } from './shared'
 import { preferencesService } from '../services/preferences'
 import { chatEnter, steerShortcut, useChatDraft } from './chatDraft'
-import { FollowupStatus } from './FollowupStatus'
 import { SessionInboxPanel } from './SessionInboxPanel'
 import { useSessionInbox } from './sessionInbox'
 import { SessionUsageBadge } from './UsageIndicator'
-import { acpConfig, snapshotConfig } from '../services/acpConfig'
 
 export function TaskRun({
   task,
@@ -42,8 +40,6 @@ export function TaskRun({
     setSending,
     finishSend,
     handleHistoryKeyDown,
-    queued,
-    withdrawFollowup,
   } = useChatDraft(`task:${task.id}`)
   const [records, setRecords] = useState<RunUpdate[]>([])
   const [hasOlder, setHasOlder] = useState(false)
@@ -154,21 +150,17 @@ export function TaskRun({
     }
   }, [id])
   useEffect(() => {
-    if (queued?.posting) {
-      reopenedWhileSending.current = true
-      return
-    }
     if (sending || !reopenedWhileSending.current) return
     reopenedWhileSending.current = false
     void refresh.current(undefined, true)
-  }, [sending, queued?.posting])
+  }, [sending])
   useLayoutEffect(() => {
     if (followBottom.current && log.current) log.current.scrollTop = log.current.scrollHeight
   }, [records, artifacts])
   const followup = !!current && current.run.id !== id
   const ended = !!current && terminalRun(current.run)
   const active = !!current && !ended
-  const inbox = useSessionInbox(current?.run.sessionId, active, records.length)
+  const inbox = useSessionInbox(current?.run.sessionId, active, draft, finishSend)
   const canGuide =
     !!current &&
     (followup || (task.status === 'running' && !task.paused && task.run_id === current.run.id)) &&
@@ -195,45 +187,24 @@ export function TaskRun({
       return
     }
     setSendError('')
-    if (!steer && canQueue) {
-      setSending(true)
-      try {
-        const config = snapshotConfig(await acpConfig.session(current.run.sessionId))
-        await localService.sendInbox(current.run.sessionId, {
-          delivery_mode: 'queue',
-          body: text,
-          idempotency_key: crypto.randomUUID(),
-          config_snapshot: config as Record<string, unknown>,
-          task_id: task.status === 'running' ? task.id : undefined,
-        })
-        finishSend()
-        await inbox.reload()
-      } catch (failure) {
-        setSendError(failure instanceof Error ? failure.message : '排队消息发送失败，请重试。')
-      } finally {
-        setSending(false)
-      }
-      return
-    }
-    const key = `${steer ? current.run.attemptId : current.run.sessionId}:${text}`
-    if (sendRequest.current?.key !== key) sendRequest.current = { key, id: crypto.randomUUID() }
     setSending(true)
     try {
       followBottom.current = true
-      if (steer) {
-        await localService.sendInbox(current.run.sessionId, {
-          delivery_mode: 'steer',
-          body: text,
-          idempotency_key: sendRequest.current.id,
-          task_id: task.status === 'running' ? task.id : undefined,
-        })
-        await inbox.reload()
-        await refresh.current()
+      const result = await inbox.submit({
+        delivery_mode: steer ? 'steer' : 'queue',
+        body: text,
+        task_id: task.status === 'running' ? task.id : undefined,
+      })
+      if (result === 'preserved') return
+      if (result === 'confirmed') {
+        if (steer) await refresh.current()
       } else {
+        const key = `${current.run.sessionId}:${text}`
+        if (sendRequest.current?.key !== key) sendRequest.current = { key, id: crypto.randomUUID() }
         await postChat(text, sendRequest.current.id)
+        sendRequest.current = null
       }
       finishSend()
-      sendRequest.current = null
     } catch (failure) {
       setSendError(
         failure instanceof Error
@@ -310,7 +281,7 @@ export function TaskRun({
       <header className="task-session-header">
         {agent && <AgentAvatar agent={agent} size={20} />}
         <strong>{agent?.name ?? '执行 Agent'}</strong>
-        <span>{current ? runStateLabel[current.run.state] : id ? '连接中' : '尚未开始'}</span>
+        <span>{current ? runStatus(current.run) : id ? '连接中' : '尚未开始'}</span>
       </header>
       <div
         className="task-run-history"
@@ -377,7 +348,6 @@ export function TaskRun({
       </div>
       <div className="task-session-composer">
         {sendError && <Alert severity="error">{sendError}</Alert>}
-        {queued && <FollowupStatus followup={queued} onWithdraw={withdrawFollowup} />}
         <SessionInboxPanel
           pendingMessages={inbox.pendingMessages}
             notifications={inbox.notifications}
@@ -390,6 +360,10 @@ export function TaskRun({
           busyId={inbox.busyId}
           resuming={inbox.resuming}
           inboxError={inbox.inboxError}
+          pendingIntent={inbox.pendingIntent}
+          intentNotice={inbox.intentNotice}
+          checking={inbox.checking}
+          onDiscardPending={inbox.discardPending}
           onEdit={inbox.editMessage}
           onWithdraw={async (msgId) => {
             const text = await inbox.withdrawMessage(msgId)

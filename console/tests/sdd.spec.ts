@@ -122,7 +122,7 @@ test('outside clicks retract the task drawer through Todo and custom widths befo
   await page.mouse.move(1440 - 400, box.y + box.height / 2, { steps: 4 })
   await page.mouse.up()
   const savedRatio = await page.evaluate(() => localStorage.getItem('rein.detailRatio'))
-  const todoWidth = await page.locator('.task-panel').evaluate((el) => el.clientWidth)
+  const todoWidth = await page.locator('.task-panel').evaluate((el) => el.getBoundingClientRect().width)
   const outside = page.locator('.project-section .nav-label > span')
   async function expectWidth(width: number) {
     await expect
@@ -170,7 +170,7 @@ test('outside clicks retract the task drawer through Todo and custom widths befo
   await page.getByRole('button', { name: '任务', exact: true }).click()
   await openTask(page, '原有任务')
   await separator.dblclick()
-  await expectWidth(390 - 56)
+  await expectWidth(390 - 48)
   await page.mouse.click(12, 300)
   await expectWidth(260)
   await page.mouse.click(12, 300)

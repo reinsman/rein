@@ -2,7 +2,7 @@ import { createProject } from './resources'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
 
@@ -339,18 +339,19 @@ test('Spec build and verification use the shared queue and real handoff artifact
   await expect(waiting).toContainText('@Haibin')
   await expect(waiting.locator('.message-author strong')).toHaveText('pi')
   await expect(waiting.getByRole('img', { name: '系统消息', exact: true })).toBeVisible()
-  await expect(waiting.locator('.message-bubble')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(waiting.locator('.message-bubble')).toHaveCSS('background-color', 'rgb(255, 249, 235)')
   await expect(waiting.locator('.message-bubble')).toHaveCSS(
     'border-left',
-    '1px solid rgb(229, 232, 239)',
+    '3px solid rgb(184, 134, 39)',
   )
-  const waitingActions = waiting.locator('.message-task-actions')
+  const waitingActions = waiting.locator('.hub-message-actions')
   await expect(waitingActions.getByRole('button', { name: 'Handoff', exact: true })).toHaveCount(0)
-  await expect(waitingActions).toHaveCSS('border-left', '1px solid rgb(229, 232, 239)')
+  await expect(waitingActions).toBeVisible()
   await expect(requirementStatus).toHaveAttribute('data-state', 'waiting')
   await expect(specStatus).toHaveAttribute('data-state', 'waiting')
   const waitingCard = page.locator('.task-card').filter({ hasText: '实现首选目录回退' })
   await expect(waitingCard.getByRole('button', { name: '消除需要你回复提示' })).toBeVisible()
+  await waiting.hover()
   await waiting.getByRole('button', { name: '查看任务交互', exact: true }).click()
   await expect(page.getByRole('tab', { name: 'Agent 会话', exact: true })).toHaveAttribute(
     'aria-selected',
@@ -411,47 +412,36 @@ test('Spec build and verification use the shared queue and real handoff artifact
   await page.getByRole('button', { name: requirement.title, exact: true }).click()
   const started = page.locator('[data-task-message="started"]').first()
   await expect(started.locator('.message-author strong')).toHaveText('pi')
-  const startedActions = started.locator('.message-task-actions')
-  await expect(startedActions.getByRole('button', { name: '查看任务', exact: true })).toBeVisible()
+  const startedActions = started.locator('.hub-message-actions')
+  await expect(startedActions.getByRole('button', { name: '打开任务', exact: true })).toBeVisible()
   await expect(startedActions.getByRole('button', { name: 'Handoff', exact: true })).toHaveCount(0)
-  await expect(startedActions).toHaveCSS('border-left', '1px solid rgb(229, 232, 239)')
+  await expect(started.locator('.task-artifact-strip')).toHaveCount(0)
   await expect(
     page.locator('[data-task-message="completed"]').filter({ hasText: 'codex' }).first(),
   ).toBeVisible()
   const completion = page.locator('[data-task-message="completed"]').filter({
-    hasText: '已完成「实现首选目录回退」',
+    hasText: '实现首选目录回退',
   })
   await expect(completion.getByRole('img', { name: '系统消息', exact: true })).toBeVisible()
-  const actions = completion.locator('.message-task-actions')
-  const handoffBorder = await actions.evaluate((element) => getComputedStyle(element).borderLeft)
+  const actions = completion.locator('.hub-message-actions')
   await expect(completion.locator('.message-bubble')).toHaveCSS(
     'background-color',
-    'rgba(0, 0, 0, 0)',
+    'rgb(243, 251, 247)',
   )
-  await expect(completion.locator('.message-bubble')).toHaveCSS('border-left', handoffBorder)
+  await expect(completion.locator('.message-bubble')).toHaveCSS('border-left', '3px solid rgb(8, 165, 109)')
   await expect(completion.locator('.message-bubble')).not.toContainText('验证证据')
   await expect(completion).not.toContainText('CLI Handoff')
-  const handoffButton = completion.getByRole('button', { name: 'Handoff', exact: true })
-  const taskButton = completion.getByRole('button', { name: '查看任务', exact: true })
+  const artifacts = completion.locator('.task-artifact-strip')
+  const taskButton = actions.getByRole('button', { name: '打开任务', exact: true })
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 })
-    await expect(handoffButton).toBeVisible()
+    await expect(artifacts.locator('summary')).toContainText('Handoff')
     await expect(taskButton).toBeVisible()
-    await expect
-      .poll(() =>
-        actions.evaluate((element) => {
-          const preview = element.querySelector('.handoff-links button')!.getBoundingClientRect()
-          const task = element.querySelector(':scope > button')!.getBoundingClientRect()
-          return (
-            preview.right <= task.left &&
-            Math.abs(preview.top + preview.height / 2 - task.top - task.height / 2) < 1
-          )
-        }),
-      )
-      .toBe(true)
+    await expect.poll(() => artifacts.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
   }
   await page.setViewportSize({ width: 1440, height: 900 })
-  await handoffButton.click()
+  await artifacts.locator('summary').click()
+  await artifacts.getByRole('button', {name:/Handoff/}).first().click()
   const handoff = page.getByRole('dialog', { name: 'Task Handoff · 实现首选目录回退' })
   await expect(handoff.locator('.sdd-markdown')).toContainText(
     /CLI Handoff|本次按照任务范围完成实现检查/,
@@ -699,10 +689,10 @@ test('Spec document edits share phase review and next-document choices with chat
   const currentDot = panel
     .getByRole('tab', { name: '设计', exact: true })
     .locator('.spec-document-state')
-  await expect(currentDot).toHaveAttribute('aria-label', '当前阶段')
+  await expect(currentDot).toHaveAttribute('aria-label', '等待确认')
   expect(
     await currentDot.evaluate((dot) => getComputedStyle(dot, '::before').backgroundColor),
-  ).toBe('rgb(8, 102, 255)')
+  ).toBe('rgb(245, 155, 0)')
   const originalDesign = (await (await request.get(`/api/artifacts/${spec.id}/design.md`)).json())
     .content
   await request.post(`/api/artifacts/${spec.id}/tasks.md`, {
@@ -1268,13 +1258,20 @@ test('sidebar follows Spec generation, interaction and failure away from the Spe
   await composer.press('Enter')
   await expect(page.getByText('已排队，本轮执行结束后发送')).toBeVisible()
   await requirementNode.click()
-  const followup = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/api/specs/${spec.id}/chat`) &&
-      response.request().postDataJSON()?.prompt === '先澄清',
-  )
+  const inbox = `/api/sessions/${spec.session_id}/inbox`
+  expect(streams).toBe(1)
+  streams = 0
+  await page.reload()
+  await specNode.click()
+  await expect(page.getByText('已排队，本轮执行结束后发送')).toBeVisible()
+  await expect(page.getByRole('button', { name: '发送指导', exact: true })).toBeDisabled()
+  await page.screenshot({ path: 'test-results/spec-queue-restored.png' })
+  await requirementNode.click()
   unlinkSync(join(directory, 'hold-planning'))
-  expect((await followup).ok()).toBe(true)
+  await expect.poll(async () => {
+    const data = await (await request.get(inbox)).json()
+    return data.messages.find((m: { body: string }) => m.body === '先澄清')?.state
+  }).toBe('delivered')
   await expect(specStatus).toHaveCount(0)
   expect(
     (
@@ -1569,7 +1566,7 @@ test('group mentions and quotes stay in group sessions', async ({ page, request 
   await composer.fill('@pi')
   await group
     .getByRole('listbox', { name: '选择要 @ 的 Agent' })
-    .getByRole('option', { name: /pi/ })
+    .getByRole('option', { name: /(?:^| )pi(?: |$)/ })
     .click()
   await page.keyboard.insertText('@验证指定')
   await group
@@ -1676,7 +1673,7 @@ test('group mentions and quotes stay in group sessions', async ({ page, request 
 test('System One route confirmation creates one task without coordinator dispatch', async ({
   page,
   request,
-}) => {
+}, testInfo) => {
   const { project, requirement } = await projectWithSpec(request, '决策群聊')
   expect(
     (
@@ -1690,7 +1687,13 @@ test('System One route confirmation creates one task without coordinator dispatc
       })
     ).ok(),
   ).toBe(true)
+  const original = await request.get('/api/decision/settings')
+  expect(original.ok()).toBe(true)
+  const saved = await original.json()
+  expect(saved.api_key_hint).toBeNull()
+  let calls = 0
   const server = createServer(async (req, res) => {
+    calls++
     const chunks: Buffer[] = []
     for await (const chunk of req) chunks.push(Buffer.from(chunk))
     const body = JSON.parse(Buffer.concat(chunks).toString())
@@ -1728,14 +1731,13 @@ test('System One route confirmation creates one task without coordinator dispatc
   await once(server, 'listening')
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('mock System One server unavailable')
-  const saved = await (await request.get('/api/decision/settings')).json()
   try {
     expect(
       (
         await request.put('/api/decision/settings', {
           data: {
             enabled: true,
-            shadow: false,
+            require_confirmation: true,
             url: `http://127.0.0.1:${address.port}/systemone`,
             api_key: 'mock',
           },
@@ -1748,13 +1750,19 @@ test('System One route confirmation creates one task without coordinator dispatc
     await composer.fill('@pi')
     await group
       .getByRole('listbox', { name: '选择要 @ 的 Agent' })
-      .getByRole('option', { name: /pi/ })
+      .getByRole('option', { name: /(?:^| )pi(?: |$)/ })
       .click()
     await page.keyboard.insertText('实现登录')
     await group.getByRole('button', { name: '发送消息按钮' }).click()
     await expect(group.getByRole('button', { name: '仅创建', exact: true })).toBeVisible()
+    await page.reload()
+    await expect(group.getByRole('button', { name: '仅创建', exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('pending.png') })
     await group.getByRole('button', { name: '仅创建', exact: true }).click()
     await expect(group.getByText('已创建任务，首选执行人 pi', { exact: true })).toBeVisible()
+    await expect(group.getByRole('button', { name: '仅创建', exact: true })).toHaveCount(0)
+    await expect(group.getByRole('button', { name: '创建并执行', exact: true })).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath('confirmed.png') })
     await expect
       .poll(async () => {
         const data = await (await request.get(`/api/tasks?requirement_id=${requirement.id}`)).json()
@@ -1772,18 +1780,26 @@ test('System One route confirmation creates one task without coordinator dispatc
       await request.get(`/api/requirements/${requirement.id}/chat/decision-audit`)
     ).json()
     expect(audit.entries[0].decision.answers.intent.choice).toBe('create_task')
+    expect(audit.entries).toHaveLength(1)
+    expect(calls).toBe(1)
   } finally {
-    await request.put('/api/decision/settings', {
-      data: {
-        enabled: false,
-        shadow: true,
-        url: saved.url,
-        model: saved.model,
-        headers: saved.headers,
-      },
-    })
-    server.closeAllConnections()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
+    try {
+      const restored = await request.put('/api/decision/settings', {
+        data: {
+          enabled: saved.enabled,
+          require_confirmation: saved.require_confirmation,
+          url: saved.url,
+          model: saved.model,
+          headers: saved.headers,
+          api_key: '',
+        },
+      })
+      expect(restored.ok()).toBe(true)
+      expect(await restored.json()).toEqual(saved)
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   }
 })
 
@@ -2252,4 +2268,71 @@ test('open group chat and Spec request data only when their SSE revision changes
   )
   await expect(page.getByRole('heading', { name: '外部修改的需求文档' })).toBeVisible()
   expect(reads.spec).toBe(10)
+})
+
+test('Spec FIFO delivers twice after closing the only page and restores the original messages', async ({
+  page,
+  request,
+  context,
+}, testInfo) => {
+  const { project, requirement } = await projectWithSpec(request, '离线规划')
+  const { spec } = await (
+    await request.post('/api/specs', {
+      data: { requirement_id: requirement.id, title: '离线排队', description: '明确目标' },
+    })
+  ).json()
+  const hold = join(dirname(project.directories[0]), 'specs', spec.directory, 'hold-planning')
+  writeFileSync(hold, '')
+  const inbox = `/api/sessions/${spec.session_id}/inbox`
+  const bodies = ['先澄清', '请继续说明']
+  try {
+    expect((await request.post(`/api/specs/${spec.id}/start`)).ok()).toBe(true)
+    await select(page, project.name, requirement.title)
+    await page.getByRole('button', { name: '打开 Spec 离线排队', exact: true }).click()
+    const composer = page.getByRole('textbox', { name: '发送消息', exact: true })
+    await expect(page.getByRole('button', { name: '停止执行', exact: true })).toBeVisible()
+    for (const body of bodies) {
+      await composer.fill(body)
+      await composer.press('Enter')
+      await expect(composer).toHaveValue('')
+      await expect(page.getByText(body, { exact: true })).toBeVisible()
+    }
+    const queued = await (await request.get(inbox)).json()
+    expect(queued.messages.map((m: { state: string }) => m.state)).toEqual(['queued', 'queued'])
+    await page.close()
+    unlinkSync(hold)
+    await expect
+      .poll(async () => {
+        const data = await (await request.get(inbox)).json()
+        return data.messages.map((m: { state: string }) => m.state)
+      })
+      .toEqual(['delivered', 'delivered'])
+    const data = await (await request.get(inbox)).json()
+    expect(data.deliveries).toHaveLength(2)
+    for (const [index, delivery] of data.deliveries.entries()) {
+      const message = queued.messages[index]
+      expect(delivery.message_id).toBe(message.id)
+      const run = await (await request.get(`/api/runs/${delivery.run_id}`)).json()
+      expect(run.run.spec_turn.spec_id).toBe(spec.id)
+      expect(run.prompt).toBe(bodies[index])
+      console.log(
+        JSON.stringify({
+          request: message.idempotency_key,
+          inbox: message.id,
+          delivery: delivery.id,
+          run: delivery.run_id,
+          attempt: delivery.attempt_id,
+          sequence: run.run.last_sequence,
+        }),
+      )
+    }
+    const restored = await context.newPage()
+    await select(restored, project.name, requirement.title)
+    await restored.getByRole('button', { name: '打开 Spec 离线排队', exact: true }).click()
+    for (const body of bodies)
+      await expect(restored.getByText(body, { exact: true })).toHaveCount(1)
+    await restored.screenshot({ path: testInfo.outputPath('offline-fifo.png') })
+  } finally {
+    if (existsSync(hold)) unlinkSync(hold)
+  }
 })

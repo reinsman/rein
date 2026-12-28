@@ -24,7 +24,7 @@ import {
 import { reinService } from '../services/reinService'
 import { AgentQuotaPanel } from './UsageIndicator'
 import { localService } from '../services/localService'
-import { acpConfig } from '../services/acpConfig'
+import { acpConfig, type Capabilities } from '../services/acpConfig'
 import { preferencesService } from '../services/preferences'
 import { Row } from './Settings'
 import { Action, Icon } from './shared'
@@ -56,6 +56,14 @@ const categories = [
   memoryCategory,
   personalizationCategory,
 ]
+const stageNames = {
+  registered: '已注册',
+  command: '命令已启动',
+  initialize: '握手成功',
+  session_new: '当前目录可建立会话',
+  first_reply: '已收到首次回复',
+}
+
 export function AgentSettings({
   agent,
   onClose,
@@ -85,7 +93,13 @@ export function AgentSettings({
   const hasChanges = dirty || legacyPersonalization !== undefined
   const activeCategory = categories[category]
   const [error, setError] = useState('')
-  const [probe, setProbe] = useState('')
+  const [probe, setProbe] = useState<Capabilities>()
+  useEffect(() => {
+    if (!agent || creating) return
+    const controller = new AbortController()
+    void acpConfig.capabilities(agent.id, controller.signal).then(setProbe, () => {})
+    return () => controller.abort()
+  }, [agent, creating])
   const [saving, setSaving] = useState(false)
   const [discarding, setDiscarding] = useState(false)
   const [skills, setSkills] = useState<AgentSkills | null>(agent?.skills ?? null)
@@ -280,7 +294,7 @@ export function AgentSettings({
                 >
                   {input('name', '名称')}
                 </Row>
-                <Row label="Agent 类型" description="可选的展示标签，例如 codex、pi、antigravity 或其他 ACP Agent。">
+                <Row label="Agent 类型" description="可选类型标识，影响新会话默认配置和全权限下的绕过参数。">
                   {input('provider', 'Agent 类型')}
                 </Row>
                 {!creating && agent && (
@@ -353,7 +367,7 @@ export function AgentSettings({
                   description={
                     typeDefault?.permissions
                       ? `默认继承「${value.provider.trim()}」类型配置（${permissionLabels[typeDefault.permissions]}），可在此单独覆盖。`
-                      : '处理 ACP Agent 发出的权限请求；未指定时继承系统 Agent 类型默认策略。'
+                      : '默认请求审批。本机进程的文件访问能力未验证，执行独占目录。'
                   }
                 >
                   {select(
@@ -364,7 +378,7 @@ export function AgentSettings({
                         '',
                         typeDefault?.permissions
                           ? `继承类型默认（${permissionLabels[typeDefault.permissions]}）`
-                          : '继承类型默认（允许全部）',
+                          : '继承类型默认（请求审批）',
                       ],
                       ...Object.entries(permissionLabels),
                     ],
@@ -377,7 +391,7 @@ export function AgentSettings({
                   Boolean(value.read_only_mode)) && (
                   <Row
                     label="只读模式 ID"
-                    description="仅当底层 ACP Agent 的原生只读模式 ID 不是 read-only 时填写（一般留空即可）。"
+                    description="只读策略要求 Agent 回读此模式，并拒绝写入请求。文件隔离未验证。"
                   >
                     {input('read_only_mode', '只读模式 ID', 'read-only')}
                   </Row>
@@ -416,8 +430,28 @@ export function AgentSettings({
                 >
                   {input('mode', '模式', typeDefault?.mode ?? undefined)}
                 </Row>
-                {!creating && agent && <Row label="能力发现" description="探测当前已保存的 ACP 启动配置。"><Button onClick={async () => { try { const result = await acpConfig.probe(agent.id); setProbe(result.config_options.map((o) => `${o.name}: ${o.currentValue}`).join(' · ') || '未提供配置选项') } catch (error) { setError(String(error)) } }}>探测能力</Button></Row>}
-                {probe && <Alert severity="info">{probe}</Alert>}
+                {!creating && agent && (
+                  <Row label="能力发现" description="检测命令、协议和当前目录的建会话能力。首次回复由用户发送消息验证。">
+                    <Button onClick={async () => {
+                      setError('')
+                      try {
+                        setProbe(await acpConfig.probe(agent.id))
+                      } catch (failure) {
+                        setError(String(failure))
+                        setProbe(await acpConfig.capabilities(agent.id).catch(() => undefined))
+                      }
+                    }}>探测能力</Button>
+                  </Row>
+                )}
+                {probe && <Alert severity={probe.diagnostic.failure_stage ? 'warning' : 'info'}>
+                  <div>{stageNames[probe.diagnostic.stage]} · {probe.diagnostic.protocol ? `ACP v${probe.diagnostic.protocol}` : '协议待确认'}</div>
+                  {probe.diagnostic.failure_stage && <div>失败阶段 {probe.diagnostic.failure_stage} · {probe.diagnostic.reason}</div>}
+                  <div>{probe.diagnostic.next_step}</div>
+                  <div>{probe.diagnostic.command} · {probe.diagnostic.directory}</div>
+                  <div>{permissionLabels[probe.execution_plan.approval]} · 文件隔离未验证 · {probe.execution_plan.bypass ? '启用绕过' : '未启用绕过'}</div>
+                  <div>{probe.config_options.map(o => `${o.name}: ${o.currentValue}`).join(' · ') || '未提供配置选项'}</div>
+                  {probe.diagnostic.sampled_at && <small>{new Date(probe.diagnostic.sampled_at).toLocaleString()}</small>}
+                </Alert>}
                 {!creating && agent && <AgentQuotaPanel key={agent.id} agentName={agent.id} />}
               </>
             )}
@@ -446,7 +480,7 @@ export function AgentSettings({
                 >
                   {input('directory', '工作目录', `<REIND_HOME>/agents/${value.provider}/`)}
                 </Row>
-                <Row label="ACP 启动命令" description="可执行文件绝对路径或 PATH 中的命令。">
+                <Row label="ACP 启动命令" description="此命令在本机运行，可访问本机进程有权读取的文件。请核对路径、参数和审批策略。">
                   {input('command', 'ACP 启动命令')}
                 </Row>
                 <Row label="启动参数" description="每行一个参数，保留参数边界。">
