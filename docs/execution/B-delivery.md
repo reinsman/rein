@@ -17,7 +17,7 @@
 | 编号 | 操作 | 断言 |
 | --- | --- | --- |
 | B1 | 让 Fake 保持首轮，Spec 排队两条，关页面，释放首轮 | 无浏览器时按序派发。SpecTurn 和配置正确，重新打开可见结果。阶段改变则走 B4 |
-| B2 | 后端完成入箱后丢弃 HTTP 响应，刷新重试，再主动发送同文 | 第一次仅一个 Inbox ID 和一次实际接收，第二次主动发送有新 ID。并发双击、编辑和撤回后重试不复活 |
+| B2 | 后端完成入箱后丢弃 HTTP 响应，分别在刷新后和切换至空闲后重试，再主动发送同文。另阻断 POST 和首次查询后刷新 | 第一次仅一个 Inbox ID 和一次实际接收，第二次主动发送有新 ID。并发双击、编辑和撤回后重试不复活。无记录时可核实放弃，查询失败保留待确认项和新草稿 |
 | B3 | 分别在提交前、入箱后未领取、领取后未确定发送、已确认后杀掉隔离 daemon | 未提交可重试，未发可恢复。可能已送达时要求人工处理，已确认不重发。核对实际投递证据 |
 | B4 | 排队后改文档、推进阶段、换主 Agent、切换会话、删除 Spec 或修改模型可用性 | 无错误目标收到 Prompt。显示原因与下一步，无自动重复领取，无永远阻塞的空队列 |
 | B5 | v1 Steer、v2 ACK 迟到、Stop 与 ACK 竞争、Notify | 无伪指导、无取消重发、无跨轮泄漏。其他 Workflow 查询可返回 |
@@ -30,5 +30,5 @@
 cargo test --locked --lib inbox
 cargo test --locked --test acp_client
 cargo test --locked --test cli -- acp_inbox_ acp_taskrun_inbox spec_chat_revisions acp_final_receipt
-(cd console && npm run test:e2e -- inbox-v2.spec.ts workflow.spec.ts task-session.spec.ts)
+(cd console && npm run test:e2e -- inbox-v2.spec.ts workflow.spec.ts task-session.spec.ts tests/review)
 ```

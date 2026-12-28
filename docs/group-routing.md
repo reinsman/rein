@@ -17,4 +17,23 @@
 
 群聊确认只处理当前路由动作。Agent 调用工具时的请求由 [ACP 审批策略](agents.md)处理。任务是否完成由[工作流和收据](spec-workflow.md)决定，不能用群聊发送成功或 Agent 空闲代替。
 
-设置接口为 `GET/PUT /api/decision/settings`。相关集成测试见 [tests/cli.rs](../tests/cli.rs)，可按 `system_one_shadow_confirmed_actions_and_discussion_use_durable_group_routes` 筛选。
+设置接口为 `GET/PUT /api/decision/settings`。旧字段 `shadow` 会导致 HTTP 422。编辑设置时只提交可写字段，保留原凭据时省略 `api_key`。更换 URL 会清除旧凭据。要清空密钥可传空字符串。
+
+手动确认时，“仅创建”使用 `confirm`，任务保持暂停。“创建并执行”使用 `confirm_start`，任务进入调度。确认时会重新校验执行人是否仍在角色池中。重复确认已处理的消息会返回原动作。重试同一条群聊消息时沿用原 `request_id` 和消息内容。
+
+## 回归验证
+
+从仓库根目录运行以下命令。Rust 用例使用独立临时目录和本地模拟服务，分别检查关闭决策、手动确认、工具审批和自动确认。Console 用例检查刷新后确认卡片、处理后的按钮及设置恢复。
+
+```sh
+cargo test --locked --test cli system_one_ -- --test-threads=1 --nocapture
+(cd console && npm run test:e2e -- workflow.spec.ts -g 'System One')
+```
+
+查看[集成测试](../tests/cli.rs)中的 `system_one_disabled_uses_basic_routes_and_rejects_unknown_settings`、`system_one_manual_confirmation_and_discussion_use_durable_group_routes`、`system_one_confirm_start_requires_separate_tool_approval` 和 `system_one_auto_confirms_and_starts_once_after_replay_and_restart`。自动确认用例核对请求、任务、Run、分类次数和实际 Prompt 次数。
+
+真实服务用例 `system_one_live_synthetic_group_smoke` 默认忽略。仅在获准调用真实服务时指定 `REIN_DECISION_SMOKE_CONFIG` 为本地配置文件路径，运行下列命令。用例只在临时副本上启用手动确认。
+
+```sh
+cargo test --locked --test cli system_one_live_synthetic_group_smoke -- --ignored
+```

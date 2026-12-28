@@ -17,6 +17,17 @@ Rein 是本机的 Agent 工作台。通过浏览器 Console 管理项目、需�
 ./run.sh
 ```
 
+通用 ACP 命令可省略 `--provider`。注册时先核对本机可执行文件、工作目录、参数与继承配置。默认请求审批，进程的文件隔离未经验证。以下命令使用已安装的 ACP 入口，路径替换为实际命令。
+
+```sh
+rein agent add local-agent --command /path/to/agent --directory /path/to/workspace
+rein agent permission get local-agent --json
+rein agent up local-agent
+rein agent probe local-agent --json
+```
+
+探测验证协议和建会话，完成后由用户发出首条消息。通过 Console 的 Agent 设置或再次查看能力记录确认首次回复。失败时按诊断提示检查路径、参数、协议或外部登录状态。
+
 打开输出的 Console 地址，默认是 `http://127.0.0.1:8920`。注册并上线一个 Agent 后，可在 Console 建项目和需求，进入对话或创建 Spec。
 
 ```sh

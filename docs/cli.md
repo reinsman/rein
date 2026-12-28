@@ -316,6 +316,9 @@ rein session stop SESSION_ID
 rein session inbox resume SESSION_ID
 ```
 
+排队消息由服务端持久保存。重试请沿用原 `idempotency_key`、正文、发送模式和显式配置。按 `GET /api/sessions/{id}/inbox/intent/{key}` 查询原消息，未找到时返回 `message: null`。编辑、撤回后重放原请求会读取当前状态。明确再发同文时使用新键。派发和恢复时均会检查当前执行计划。收紧权限或要求文件隔离后，旧快照与当前约束冲突时保留原消息并暂停，查看 Inbox 的 pause_reason 后撤回并重新确认。Spec 队列在派发前核对主 Agent、会话、阶段和文档版本。变更后请撤回旧消息，检查新目标后重新发送。结果未知时先确认送达情况，再恢复队列。
+
+
 Queue 保存提交时配置快照；Steer 只在已验证的活跃 v2 连接发送追加 Prompt，不中断当前工作。Notify 保留为未读通知，不唤醒 Agent。Stop 暂停自动投递并保留未发送消息。重启后未知投递需使用 `resolve` 确认或丢弃，再 `resume`。
 
 Rein 仅管理内置工作流技能，运行 `rein agent skill install NAME` 可在不覆盖用户自定义编辑的前提下初始化/刷新内置 `rein-spec` / `rein-platform` 目录。

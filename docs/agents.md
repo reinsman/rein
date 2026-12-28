@@ -189,7 +189,7 @@ Agent 配置保存在 `<REIND_HOME>/agents/<名称>.json`：
 - 可选的火山 System One 支持语义路由、续聊、任务操作建议及多轮讨论。决策默认关闭。启用后如需手动确认任务操作，请开启 `require_confirmation`，详见[群聊路由与确认](group-routing.md)。讨论中的 Agent 使用普通 Group 权限。
 - 在任务详情的工作会话中继续对话。运行中的任务通过 Session Inbox Queue 收到提问；任务结束后继续追问使用同一执行会话。重试开启新的执行会话。
 - 群聊按需求、Agent 和角色复用 Session。协调与普通讨论各自保存系统指令。任务首次执行保存本次任务说明和工作目录。ACP 支持系统提示词时使用原生字段，否则在初始化时附加独立文本块。
-- 修改默认作用于当前 Session；若当前有任务执行，修改将在下一轮生效，已排队消息保留提交时的配置快照。
+- 修改默认作用于当前 Session；若当前有任务执行，修改将在下一轮生效，已排队消息保留提交时的配置快照。派发前按当前会话重新核对执行计划。若审批策略、原生权限模式或身份发生冲突，或者新的文件隔离要求无法满足，队列会暂停并显示原因。恢复投递时会重新校验。请撤回冲突消息，核对当前设置后重新发送。
 - CLI 也提供一致接口：
 
 ```sh
@@ -199,9 +199,15 @@ rein session config reset <session-id>
 rein todo configure <task-id> --agent <name> --model <id> --thought-level <id> --mode <id>
 ```
 
+## 接入诊断
+
+在 Agent 设置的“模型与思考”页点击“探测能力”，或运行 `rein agent probe NAME --json`。能力接口 `GET /api/agents/{name}/capabilities` 返回 `diagnostic`，包括命令、目录、参数个数、协议、上次成功阶段、失败阶段、采样时间和下一步。探测通过 ACP initialize 和 session/new 验证当前目录，缺少可选配置也可以成功。首条回复由用户主动发送消息后记录。切换命令、目录或认证环境后重新探测。
+
+探测失败时，CLI 的 JSON 错误码以 `ACP_PROBE_` 开头，消息包含失败阶段和下一步。只有 Agent 提供有效的参数位置时才显示参数序号。命令缺失或不可执行时检查路径与权限。握手失败时检查版本和参数。建会话需要登录时，先按 Agent 提供的方式在外部登录。超时后可重试。服务端对未知故障保留通用提示，避免把外部错误内容当作操作指令。
+
 ## 权限与审批
 
-当本轮、会话、Agent 和类型默认值均未指定权限时，执行层回退到 `full_access`。注册前请确认本机命令及其启动参数可信。类型默认值可为新会话附加绕过沙箱的参数。
+当本轮、会话、Agent 和类型默认值均未指定权限时，执行层默认使用 `workspace_write`，等待用户审批。显式设置的 `full_access` 继续生效。类型默认值只在明确允许全部时附加绕过参数。收紧策略时清除继承的绕过参数并重建进程。手写绕过参数与限制策略冲突时，先修改启动参数。升级前没有绕过快照的会话按关闭处理。
 
 以下策略控制 Rein 如何响应 ACP 的 `session/request_permission`。进程直接访问本机文件的能力取决于实际启动方式和执行环境。
 
@@ -212,7 +218,9 @@ rein todo configure <task-id> --agent <name> --model <id> --thought-level <id> -
 | `full_access` | 自动选择一次性允许（不能越过 Rein 业务角色权限） |
 | `read_only` | 自动拒绝，仅放行 Review 所需的字面 scoped `rein` CLI 命令 |
 
-`read_only_mode` 在显式选择 `read_only` 权限策略时指定 Agent 支持的只读模式 ID。Review 可在 Agent 默认或用户指定策略下运行测试、编写临时验证脚本并提交报告；业务代码修复交回 Coding。服务端校验任务范围、令牌和提交结果类型。目录锁只按显式权限策略决定。
+`read_only_mode` 在显式选择 `read_only` 权限策略时指定 Agent 支持的只读模式 ID。Review 可在 Agent 默认或用户指定策略下运行测试、编写临时验证脚本并提交报告；业务代码修复交回 Coding。服务端校验任务范围、令牌和提交结果类型。当前本机进程的文件隔离未经验证，主目录和附加目录都使用独占锁，父子路径和符号链接按规范路径检测冲突。原生只读模式必须协商成功并回读一致。需要强制文件隔离时，发送配置 `require_file_isolation: true`，当前环境会在启动前拒绝。
+
+`rein agent permission get NAME --json`、能力接口、会话配置与运行记录提供 `execution_plan`。其中 `requested`、`source` 和 `approval` 表示策略及来源，`native_mode` 和 `mode_source` 表示原生模式，`bypass`、`isolation`、`lock` 和 `blocked_reason` 表示启动限制。实际协商结果见 `effective_config`。适配器显式声明 `_meta["rein.user_question"] = true` 时，Rein 等待用户选择原始选项 ID，即使当前策略允许全部。
 
 ## 内置 Skills
 
