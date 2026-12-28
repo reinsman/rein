@@ -631,6 +631,12 @@ export const localService = {
       { signal },
     )
   },
+  discardInboxIntent(sessionId: string, id: string) {
+    return request<{ message: InboxMessageRecord | null }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/inbox/intent/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    )
+  },
   sendInbox(sessionId: string, payload: InboxSubmission & { idempotency_key: string }) {
     return request<{ message: InboxMessageRecord; created: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/inbox`,

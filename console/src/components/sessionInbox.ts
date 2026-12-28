@@ -144,7 +144,7 @@ export function useSessionInbox(
     setChecking(true)
     try {
       const saved = JSON.parse(raw) as PendingIntent
-      const { message } = await localService.inboxIntent(sessionId, saved.id)
+      const { message } = await localService.discardInboxIntent(sessionId, saved.id)
       if (sessionStorage.getItem(intentKey) !== raw) return
       if (message) {
         const matches = saved.bodyDigest && saved.bodyDigest === (await digest(draft))

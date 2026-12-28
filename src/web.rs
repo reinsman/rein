@@ -230,7 +230,7 @@ pub fn router(
             get(session_inbox).post(send_session_inbox),
         )
         .route("/api/sessions/{id}/inbox/events", get(session_inbox_events))
-        .route("/api/sessions/{id}/inbox/intent/{key}", get(session_inbox_intent))
+        .route("/api/sessions/{id}/inbox/intent/{key}", get(session_inbox_intent).delete(discard_session_intent))
         .route(
             "/api/sessions/{id}/inbox/resume",
             post(resume_session_inbox),
@@ -1653,6 +1653,13 @@ async fn session_inbox_events(
             async move { s.local.inbox_list(&id).await }
         },
     )
+}
+async fn discard_session_intent(
+    State(s): State<WebState>,
+    Path((id, key)): Path<(String, String)>,
+) -> ApiResult {
+    let message = crate::acp::inbox::discard_user_intent(&s.local.store.pool, &id, &key).await?;
+    Ok(Json(json!({"message":message})))
 }
 async fn session_inbox_intent(
     State(s): State<WebState>,

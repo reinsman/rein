@@ -353,6 +353,14 @@ pub(crate) async fn insert_message_with_delivery(
         "message body must contain 1-48 KiB"
     );
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if input.sender_kind == SenderKind::User && input.sender_id.is_empty()
+        && let Some(key) = &input.idempotency_key
+    {
+        let discarded: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM acp_discarded_user_intents WHERE session_id=? AND idempotency_key=?)",
+        ).bind(session_id).bind(key).fetch_one(&mut *tx).await?;
+        ensure!(!discarded, "消息已放弃，请勿重复投递");
+    }
     if let Some(key) = input.idempotency_key.as_deref().filter(|k| !k.is_empty())
         && let Some(existing) = sqlx::query(
             "SELECT id,session_id,seq,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE session_id=? AND idempotency_key=?",
@@ -862,6 +870,36 @@ pub(crate) async fn replay_intent(
     Ok(Some(row_to_message(&row)))
 }
 
+/// Serialize cancellation with insertion, including a POST still in transit.
+/// Once accepted, return the authoritative record rather than claiming cancellation.
+pub(crate) async fn discard_user_intent(
+    pool: &SqlitePool,
+    session: &str,
+    key: &str,
+) -> Result<Option<InboxMessage>> {
+    Uuid::parse_str(key).context("expected a Console request UUID")?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let existing = sqlx::query(
+        "SELECT * FROM acp_inbox_messages WHERE session_id=? AND idempotency_key=?",
+    )
+    .bind(session)
+    .bind(key)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let message = existing.as_ref().map(row_to_message);
+    if let Some(ref msg) = message {
+        ensure!(msg.sender_kind == "user" && msg.sender_id.is_empty(), "不同的发送者");
+    } else {
+        let found: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM local_sessions WHERE id=?)")
+            .bind(session).fetch_one(&mut *tx).await?;
+        ensure!(found, "session not found");
+        sqlx::query("INSERT OR IGNORE INTO acp_discarded_user_intents VALUES(?,?)")
+            .bind(session).bind(key).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(message)
+}
+
 pub(crate) async fn lookup_intent(
     pool: &SqlitePool,
     session: &str,
@@ -1249,6 +1287,45 @@ mod tests {
         assert!(reconcile_stale_deliveries(pool).await.unwrap());
         assert_eq!(get_message(pool, "session", &orphan.id).await.unwrap().state, "uncertain");
         assert!(resume_session(pool, "session").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn discard_serializes_with_late_submission_and_survives_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("discard.sqlite");
+        let store = LocalStore::open(path.clone()).await?;
+        for session in ["a", "b"] {
+            sqlx::query("INSERT INTO local_sessions(id,agent_id,config_hash) VALUES(?, 'test', 'hash')")
+                .bind(session).execute(&store.pool).await?;
+        }
+        let key = Uuid::new_v4().to_string();
+        let input: EnqueueInput = serde_json::from_value(json!({
+            "delivery_mode":"queue", "body":"example", "idempotency_key":key
+        }))?;
+        for _ in 0..2 {
+            assert!(discard_user_intent(&store.pool, "a", &key).await?.is_none());
+        }
+        store.pool.close().await;
+        let pool = LocalStore::open(path).await?.pool;
+        let config = ConfigOverrides::default();
+        assert!(insert_message(&pool, "a", &input, &config, "queued", None, None).await.is_err());
+        assert!(list_messages(&pool, "a").await?.is_empty());
+        let accepted = insert_message(&pool, "b", &input, &config, "queued", None, None).await?.0;
+        assert_eq!(discard_user_intent(&pool, "b", &key).await?.unwrap().id, accepted.id);
+        for _ in 0..8 {
+            let mut next = input.clone();
+            let id = Uuid::new_v4().to_string();
+            next.idempotency_key = Some(id.clone());
+            let (cancel, send) = tokio::join!(
+                discard_user_intent(&pool, "a", &id),
+                insert_message(&pool, "a", &next, &config, "queued", None, None)
+            );
+            match cancel? {
+                Some(m) => assert_eq!(m.id, send?.0.id),
+                None => assert!(send.unwrap_err().to_string().contains("已放弃")),
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]
