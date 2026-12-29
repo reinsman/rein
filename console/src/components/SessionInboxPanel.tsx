@@ -2,10 +2,27 @@ import { useRef, useState } from 'react'
 import { Alert, Button, InputBase, Stack, Typography } from '@mui/material'
 import type { InboxMessageRecord, SessionRuntimeState } from '../services/localService'
 
-function stateLabel(message: InboxMessageRecord): string {
+function pauseLabel(reason: string | null): string {
+  switch (reason) {
+    case 'execution_failed': return '上一轮执行失败'
+    case 'stopped_by_user': return '已停止执行'
+    case 'task_stopped_or_failed': return '任务已停止或执行失败'
+    case 'task_receipt_settled': return '任务已提交结果'
+    case 'execution_interrupted_after_restart': return '服务重启中断了执行'
+    case 'delivery_uncertain':
+    case 'delivery_uncertain_after_restart':
+    case 'delivery_reservation_expired': return '投递结果待确认'
+    default:
+      return reason && !/^[a-z_]+$/.test(reason)
+        ? reason.replace(/^failed to dispatch queued message: /, '')
+        : '请检查会话状态'
+  }
+}
+
+function stateLabel(message: InboxMessageRecord, paused: boolean): string {
   switch (message.state) {
     case 'queued':
-      return '已排队，本轮执行结束后发送'
+      return paused ? '已排队，等待恢复投递' : '已排队，本轮执行结束后发送'
     case 'delivering':
       return message.delivery_mode === 'steer' ? '正在投递指导…' : '正在投递排队消息…'
     case 'uncertain':
@@ -64,6 +81,8 @@ export function SessionInboxPanel({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editRevision, setEditRevision] = useState(0)
   const [editDraft, setEditDraft] = useState('')
+  const queuedCount = pendingMessages.filter((m) => m.state === 'queued').length
+  const uncertain = pendingMessages.some((m) => m.state === 'uncertain')
   const showPausedBanner = paused
   const showStopBackground = Boolean(sessionState?.available_actions?.stop_background.enabled)
   const showReplaying = Boolean(sessionState?.replaying)
@@ -199,7 +218,8 @@ export function SessionInboxPanel({
           }
         >
           <Typography variant="body2">
-            自动投递已暂停（{pauseReason || '已停止'}），保留 {pendingMessages.length} 条未发消息
+            自动投递已暂停。{uncertain ? '请先确认投递结果' : pauseLabel(pauseReason)}
+            {queuedCount > 0 && `，已保留 ${queuedCount} 条排队消息`}
           </Typography>
         </Alert>
       )}
@@ -280,7 +300,7 @@ export function SessionInboxPanel({
               ) : undefined
             }
           >
-            <Typography variant="body2">{stateLabel(msg)}</Typography>
+            <Typography variant="body2">{stateLabel(msg, paused)}</Typography>
             {isEditing ? (
               <Stack spacing={0.5} sx={{ mt: 0.5 }}>
                 {msg.revision !== editRevision && (

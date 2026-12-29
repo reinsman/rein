@@ -1188,7 +1188,7 @@ impl LocalRuntime {
     }
 
     /// Explicit Stop: independent execution control (does NOT enter Inbox).
-    /// Immediately pauses auto-dispatch, preserves queued messages, and stops active execution or background work.
+    /// Pause pending deliveries and stop active execution or background work.
     pub async fn stop_session(&self, session_id: &str) -> Result<Value> {
         let guard = self.operations.lock().await;
         let row = sqlx::query("SELECT agent_id FROM local_sessions WHERE id=?")
@@ -1246,12 +1246,13 @@ impl LocalRuntime {
         .fetch_one(&self.store.pool)
         .await?;
         self.touch();
+        let state = self.session_state(session_id).await?;
         Ok(json!({
             "session_id": session_id,
             "stopped_run_id": stopped_run_id,
-            "auto_dispatch_paused": true,
+            "auto_dispatch_paused": state["auto_dispatch_paused"],
             "preserved_queued": preserved_queued,
-            "session_state": self.session_state(session_id).await?,
+            "session_state": state,
         }))
     }
 

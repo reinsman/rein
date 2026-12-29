@@ -198,6 +198,8 @@ for (const provider of ['pi', 'codex']) {
     await expect(detail).toHaveCount(0)
     await taskCard.click()
     await expect(detail.getByText('停止以后保留在队列中', { exact: true })).toBeVisible()
+    await expect(detail.getByText(/自动投递已暂停.*已保留 1 条排队消息/)).toBeVisible()
+    await expect(detail.getByText(/stopped_by_user|task_stopped_or_failed/)).toHaveCount(0)
     expect(await checkHistory()).toHaveLength(1)
     const stopped = (await (await request.get('/api/tasks')).json()).tasks.find(
       (item: { id: string }) => item.id === task.id,
@@ -265,6 +267,9 @@ for (const terminal of ['completed', 'failed']) {
       run_id: null,
     })
     const original = (await (await request.get(`/api/runs/${before.last_run_id}`)).json()).run
+    const sessionState = await (await request.get(`/api/sessions/${original.session_id}/state`)).json()
+    expect(sessionState.auto_dispatch_paused).toBe(false)
+    await expect(detail.getByText(/自动投递已暂停/)).toHaveCount(0)
     const changed = { ...project, preferred_directory: agentDirectory }
     expect(
       (

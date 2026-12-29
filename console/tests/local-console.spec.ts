@@ -701,8 +701,8 @@ test('original split layout, compact rail and mobile chat keep working', async (
   // Explicit Stop pauses auto-dispatch and preserves queued message until resumed
   await page.getByRole('button', { name: '停止执行', exact: true }).click()
   await expect(page.getByRole('button', { name: '停止执行', exact: true })).toHaveCount(0)
-  await expect(page.getByText(/自动投递已暂停/)).toBeVisible()
-  await expect(page.getByText('已排队，本轮执行结束后发送')).toBeVisible()
+  await expect(page.getByText(/自动投递已暂停。已停止执行，已保留 1 条排队消息/)).toBeVisible()
+  await expect(page.getByText('已排队，等待恢复投递')).toBeVisible()
   await page.getByRole('button', { name: '恢复投递', exact: true }).click()
   await expect(page.getByRole('log').getByText('下一轮补充', { exact: true })).toBeVisible()
   await openNavigation(page)

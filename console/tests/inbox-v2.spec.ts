@@ -134,7 +134,11 @@ test('Console distinguishes idle foreground and active background, reads Notify 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBeTruthy()
   await page.getByRole('button', { name: '停止后台工作', exact: true }).click()
   await expect(state).toContainText('后台 已停止')
-  await expect(page.getByRole('button', { name: '恢复投递', exact: true })).toBeVisible()
+  const session = await (await request.get(`/api/sessions/${run.session_id}/state`)).json()
+  expect(session.auto_dispatch_paused).toBe(false)
+  expect(session.pause_reason).toBeNull()
+  await expect(page.getByRole('button', { name: '恢复投递', exact: true })).toHaveCount(0)
+  await expect(page.getByText(/自动投递已暂停/)).toHaveCount(0)
 })
 
 

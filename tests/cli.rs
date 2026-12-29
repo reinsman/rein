@@ -11,6 +11,13 @@ use tempfile::TempDir;
 use uuid::Uuid;
 struct Harness(TempDir);
 impl Harness {
+    // Keep dispatch gated while staging a message. Stop intentionally no longer
+    // holds future messages when invoked before the first enqueue.
+    fn hold_inbox_for_enqueue(&self, sid: &str) {
+        self.sql(&format!(
+            "UPDATE acp_session_state SET replaying=1 WHERE session_id='{sid}'"
+        ));
+    }
     fn sql(&self, statement: &str) {
         use sqlx::Connection;
         tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -7536,6 +7543,50 @@ fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_neve
 }
 
 #[test]
+fn acp_inbox_empty_failure_stop_and_legacy_restart_allow_next_delivery() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("pi", "empty-queue");
+    let failed = h.start("empty-queue", "fail", None);
+    h.wait(&failed, &["failed"]);
+    let sid = failed["session_id"].as_str().unwrap();
+    let path = format!("/api/sessions/{sid}");
+    let check_ready = || {
+        let state = h.api("GET", &format!("{path}/state"), Value::Null);
+        assert_eq!(state["auto_dispatch_paused"], false, "{state}");
+        assert_eq!(state["pause_reason"], Value::Null);
+        assert_eq!(state["available_actions"]["resume_dispatch"]["enabled"], false);
+    };
+    check_ready();
+    let active = h.start("empty-queue", "cancel", Some(sid));
+    h.wait(&active, &["running"]);
+    let stop = h.api("POST", &format!("{path}/stop"), Value::Null);
+    assert_eq!(stop["auto_dispatch_paused"], false, "{stop}");
+    assert_eq!(stop["session_state"]["auto_dispatch_paused"], false);
+    h.wait(&active, &["cancelled"]);
+    check_ready();
+
+    h.ok(&["daemon", "stop"]);
+    h.sql(&format!(
+        "UPDATE acp_session_state SET auto_dispatch_paused=1,pause_reason='execution_failed' WHERE session_id='{sid}'"
+    ));
+    h.ok(&["daemon", "start"]);
+    check_ready();
+    let inbox = format!("{path}/inbox");
+    let posted = h.api("POST", &inbox, json!({"delivery_mode":"queue","body":"next message"}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let snapshot = h.api("GET", &inbox, Value::Null);
+        if snapshot["messages"][0]["state"] == "delivered" {
+            assert_eq!(snapshot["messages"][0]["id"], posted["message"]["id"]);
+            break;
+        }
+        assert!(Instant::now() < deadline, "{snapshot}");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
 fn acp_inbox_spec_queue_keeps_planning_context_and_pauses_on_revision_change() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
@@ -7680,12 +7731,13 @@ fn acp_inbox_spec_target_changes_pause_without_delivering() {
         h.wait(&first, &["completed"]);
         let sid = first["session_id"].as_str().unwrap();
         let path = format!("/api/sessions/{sid}/inbox");
-        h.api("POST", &format!("/api/sessions/{sid}/stop"), Value::Null);
+        h.hold_inbox_for_enqueue(sid);
         let message = h.api(
             "POST",
             &path,
             json!({"delivery_mode":"queue","body":"target-check","idempotency_key":Uuid::new_v4()}),
         );
+        h.api("POST", &format!("/api/sessions/{sid}/stop"), Value::Null);
         let expected = match change {
             "phase" => {
                 let file =
@@ -7817,8 +7869,9 @@ fn acp_inbox_crash_recovery_and_permission_change_preserve_original_intent() {
     let key = body["idempotency_key"].as_str().unwrap().to_owned();
     let lookup = format!("{path}/intent/{key}");
     assert!(h.api("GET", &lookup, Value::Null)["message"].is_null());
-    h.api("POST", &format!("/api/sessions/{sid}/stop"), Value::Null);
+    h.hold_inbox_for_enqueue(sid);
     let first = h.api("POST", &path, body.clone());
+    h.api("POST", &format!("/api/sessions/{sid}/stop"), Value::Null);
     h.crash_and_restart();
     let replay = h.api("POST", &path, body.clone());
     assert_eq!(replay["created"], false);
@@ -7852,18 +7905,19 @@ fn acp_inbox_crash_recovery_and_permission_change_preserve_original_intent() {
         "request={key} inbox={} delivery={} run={} attempt={} prompts={prompts}",
         first["message"]["id"], delivery["id"], delivery["run_id"], delivery["attempt_id"]
     );
-    h.api("POST", &format!("/api/sessions/{sid}/stop"), Value::Null);
     for (body, patch, reason) in [
         ("old permissions", json!({"permissions":"workspace_write"}), "审批策略"),
         ("old native mode", json!({"mode":"read-only"}), "权限模式"),
         ("old isolation", json!({"require_file_isolation":true}), "文件隔离"),
     ] {
+        h.hold_inbox_for_enqueue(sid);
         let queued = h.api(
             "POST",
             &path,
             json!({"delivery_mode":"queue","body":body,"config_snapshot":{"require_file_isolation":false}}),
         );
         let id = queued["message"]["id"].as_str().unwrap();
+        h.api("POST", &format!("/api/sessions/{sid}/stop"), Value::Null);
         if body == "old permissions" {
             assert_eq!(queued["message"]["config_snapshot"]["permissions"], "full_access");
         }
@@ -7887,7 +7941,6 @@ fn acp_inbox_crash_recovery_and_permission_change_preserve_original_intent() {
         }
         assert!(!std::fs::read_to_string(&trace).unwrap().contains(body));
         h.api("DELETE", &format!("{path}/{id}?revision=1"), Value::Null);
-        h.api("POST", &format!("/api/sessions/{sid}/stop"), Value::Null);
     }
 }
 

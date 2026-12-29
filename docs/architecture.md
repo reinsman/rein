@@ -240,7 +240,7 @@ Console 通过全局 SSE 接收侧栏资源摘要。打开 Spec 或需求群聊�
 
 ## 消息与用量
 
-已进入 Session Inbox 的消息由服务端持久化，包括 Queue、Steer 和 Notify 消息及配置快照。Queue 在前台空闲、无未决投递时按序执行；Steer 仅在已验证 ACP v2 的活跃连接中追加；Notify 等待主动读取。Stop 单独暂停自动投递，保留未发消息。重启后未确认投递标为 uncertain，需明确确认或丢弃后恢复。任务尝试结算由业务收据和投递状态共同决定，未发消息绑定原尝试。
+已进入 Session Inbox 的消息由服务端持久化，包括 Queue、Steer 和 Notify 消息及配置快照。Queue 在前台空闲、无未决投递时按序执行；Steer 仅在已验证 ACP v2 的活跃连接中追加；Notify 等待主动读取。停止或失败只暂停有排队或未决投递的会话。服务启动和最后一条消息处理完毕时，自动清除空队列的投递暂停，不改变任务状态。重启后未确认投递标为 uncertain，需明确确认或丢弃后恢复。任务尝试结算由业务收据和投递状态共同决定，未发消息绑定原尝试。
 
 Console 的 Spec 对话使用 [Session Inbox](../console/src/components/sessionInbox.ts)。服务端确认后清除已发送草稿。关闭页面后，工作流根据持久化的目标、阶段与文档版本继续派发。
 
