@@ -237,7 +237,6 @@ export function NodeStatusProvider({
         message.names.some((name) => mentionsUser(name, userName))
       ) {
         unread.add(message.requirement_id)
-        if (message.spec_id) unread.add(message.spec_id)
       }
     }
     for (const [scope, mentions] of Object.entries(data.workflow?.chat_mentions ?? {})) {

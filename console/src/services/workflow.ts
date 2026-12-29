@@ -171,7 +171,6 @@ export interface TaskMessage {
   id: string
   requirement_id: string
   spec_id: string | null
-  session_id?: string
   task_id: string
   run_id?: string | null
   agent_id: string

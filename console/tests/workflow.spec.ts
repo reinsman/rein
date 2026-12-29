@@ -1983,7 +1983,7 @@ test('requirement group dispatches selected mentions and records one public Open
   await expect(timeline.locator('.own .group-mention')).toHaveText(['@Chris', '@Mina', '@Chris'])
 })
 
-test('a new Spec conversation starts empty after task activity', async ({ page, request }) => {
+test('task notices stay in requirement chat and out of current, new and historical Spec conversations', async ({ page, request }) => {
   const { project, requirement } = await projectWithSpec(request, 'Spec 任务通知')
   const created = await request.post('/api/specs', {
     data: {
@@ -2021,10 +2021,20 @@ test('a new Spec conversation starts empty after task activity', async ({ page, 
     await request.post(`/api/tasks/${task.id}/action`, { data: { action: 'start' } }),
   ).toBeOK()
   await select(page, project.name, requirement.title)
+  await expect(page.locator('[data-task-message="started"]').first()).toBeVisible()
+  const { messages } = await (await request.get(`/api/tasks?requirement_id=${requirement.id}`)).json()
+  const started = messages.find((item: { task_id: string; kind: string }) =>
+    item.task_id === task.id && item.kind === 'started')
+  expect(started.spec_id).toBe(spec.id)
+  expect(started).not.toHaveProperty('session_id')
+  expect(started).not.toHaveProperty('memory_sessions')
   await page.getByRole('button', { name: '打开 Spec 计算器功能', exact: true }).click()
   const chat = page.getByRole('region', { name: 'Agent 对话', exact: true })
-  const notices = chat.locator('[data-task-message="started"]')
-  await expect(notices).toHaveCount(1)
+  const notices = chat.locator('[data-task-message]')
+  const planning = chat.getByRole('log').getByText('确认需求，继续设计', { exact: true })
+  await expect(planning).toBeVisible()
+  await expect(notices).toHaveCount(0)
+  await expect(chat.getByRole('log')).not.toContainText(started.content)
   await chat.getByRole('button', { name: '新对话', exact: true }).click()
   await expect.poll(async () => (await history()).session_id).not.toBe(spec.session_id)
   await expect(notices).toHaveCount(0)
@@ -2034,7 +2044,9 @@ test('a new Spec conversation starts empty after task activity', async ({ page, 
   await expect(notices).toHaveCount(0)
   await chat.getByRole('button', { name: '会话历史', exact: true }).click()
   await chat.getByText('实现基础计算器', { exact: true }).click()
-  await expect(notices).toHaveCount(1)
+  await expect(planning).toBeVisible()
+  await expect(notices).toHaveCount(0)
+  await expect(chat.getByRole('log')).not.toContainText(started.content)
 })
 
 test('Chinese Spec titles use ASCII OpenViking sessions for new and historical conversations', async ({

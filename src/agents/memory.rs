@@ -810,13 +810,6 @@ impl Recording {
         self.append_messages(messages).await
     }
 
-    pub(crate) async fn append_system(&self, message_id: &str, text: &str) -> Result<()> {
-        self.append_messages(vec![json!({
-            "role": "assistant", "content": text, "turn_id": message_id, "peer_id": "rein-system"
-        })])
-        .await
-    }
-
     pub(crate) async fn append_messages(&self, messages: Vec<Value>) -> Result<()> {
         let path = format!("api/v1/sessions/{}/messages/batch", self.id);
         let response = Api::request(

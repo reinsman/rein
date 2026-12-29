@@ -391,12 +391,7 @@ export default function App() {
                 spec={selectedSpec}
                 hasUnsavedSpec={() => dirtySpec.current === selectedSpec.id}
                 onActiveChange={setSpecRunning}
-                messages={data.workflow?.messages?.filter(
-                  (message) => message.spec_id === selectedSpec.id,
-                )}
                 members={data.agents}
-                workflow={data.workflow}
-                onTask={showTask}
                 title={scope.title}
                 agent={mainAgent}
                 userName={userName}

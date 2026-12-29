@@ -3,7 +3,6 @@ import { ComposerConfig } from './ComposerConfig'
 import { ComposerPlusMenu } from './ComposerPlusMenu'
 import type { ConfigOverrides } from '../services/acpConfig'
 import {
-  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -32,13 +31,10 @@ import {
   Check,
   ChevronLeft,
   Copy,
-  CornerUpLeft,
   GitFork,
   History,
   Info,
-  ListTodo,
   Plus,
-  RotateCcw,
   Search,
   Square,
   Trash2,
@@ -64,22 +60,14 @@ import {
   request,
 } from '../services/localService'
 import { AgentAvatarConfig } from './AgentAvatarConfig'
-import { Action, AgentAvatar, ChatSendButton, Icon, StatusDot } from './shared'
+import { Action, AgentAvatar, ChatSendButton, Icon } from './shared'
 import { ChatMarkdown, ChatText } from './ChatContent'
 import { formatChatTime } from './chatTime'
-import { runMentionKey, taskMentionKey } from './chatMentions'
-import {
-  taskExecution,
-  taskMessagePreview,
-  workflowService,
-  type Spec,
-  type TaskMessage,
-  type WorkflowState,
-} from '../services/workflow'
+import { runMentionKey } from './chatMentions'
+import { workflowService, type Spec } from '../services/workflow'
 import { reinService } from '../services/reinService'
 import { sseHub } from '../services/sseHub'
 import { RunChanges } from './RunChanges'
-import { TaskArtifactSummary } from './HandoffLinks'
 import { chatEnter, steerShortcut, useChatDraft } from './chatDraft'
 import { SessionInboxPanel } from './SessionInboxPanel'
 import { type RequestAction } from './requestSlot'
@@ -138,10 +126,7 @@ export function AgentChat({
   title,
   hasUnsavedSpec,
   onActiveChange,
-  messages = [],
   members = [],
-  workflow,
-  onTask,
   canSplitChat = true,
   hidden,
   onForkVisibilityChange,
@@ -162,10 +147,7 @@ export function AgentChat({
   onSettings?: () => void
   hasUnsavedSpec?: () => boolean
   onActiveChange?: (active: boolean) => void
-  messages?: TaskMessage[]
   members?: Agent[]
-  workflow?: WorkflowState
-  onTask?: (id: string) => void
   canSplitChat?: boolean
   hidden?: boolean
   onForkVisibilityChange?: (open: boolean) => void
@@ -216,6 +198,7 @@ export function AgentChat({
   } = useChatDraft(draftKey)
   const [error, setError] = useState('')
   const [pollError, setPollError] = useState('')
+  const syncingHistory = '正在同步对话记录…'
   const [loading, setLoading] = useState(!isSideChat || !!branchSession)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [hasMore, setHasMore] = useState(false)
@@ -474,7 +457,7 @@ export function AgentChat({
         onOpen: () => {
           if (disposed || controller.signal.aborted || !reconnect) return
           reconnect = false
-          if (selected) setPollError('正在同步对话记录…')
+          if (selected) setPollError(syncingHistory)
           void loadHistory.current(sessionRef.current, false, true)
         },
         onError: () => {
@@ -625,20 +608,6 @@ export function AgentChat({
     }
   }, [agent.id, branchSession, contextId, contextPath, isSideChat, rememberSession, forgetSessions])
   const visible = records.filter((record) => record.run.sessionId === session)
-  const sessionMessages = messages.filter((message) => message.session_id === session)
-  const timeline = [
-    ...visible.map((record) => ({
-      kind: 'run' as const,
-      record,
-      time: Date.parse(record.created_at),
-    })),
-    ...sessionMessages.map((message) => ({
-      kind: 'task' as const,
-      message,
-      time: message.created_at,
-      ...taskMessagePreview(message, workflow),
-    })),
-  ].sort((a, b) => a.time - b.time)
   const active = visible.find((record) => !terminalRun(record.run))
   const inboxSessionId = active?.run.sessionId || persistedSession || undefined
   const inbox = useSessionInbox(inboxSessionId, Boolean(active), spec ? draft : draft.trim(), finishSend, restoreDraft)
@@ -662,7 +631,7 @@ export function AgentChat({
       if (anchor) panel.scrollTop += anchor.getBoundingClientRect().top - restoreScroll.current.top
       restoreScroll.current = null
     } else if (followBottom.current) panel.scrollTop = panel.scrollHeight
-  }, [records, session, sessionMessages.length, historyOpen])
+  }, [records, session, historyOpen])
   async function postChat(text: string, requestId: string, config: ConfigOverrides = {}, target = session, revision?: string) {
     if (spec && hasUnsavedSpec?.()) {
       throw new Error('请先保存右侧 Spec 草稿，再继续对话或确认阶段。')
@@ -887,7 +856,7 @@ export function AgentChat({
       )}
       {(error || pollError) && (
         <Alert
-          severity="error"
+          severity={!error && pollError === syncingHistory ? 'info' : 'error'}
           className="hub-alert"
           action={
             <Button
@@ -976,285 +945,38 @@ export function AgentChat({
         )}
         {(() => {
           const lastModelByAgent = new Map<string, string>()
-          const startedByTaskRun = new Map<string, TaskMessage>()
-          const startedByTask = new Map<string, TaskMessage>()
-          const taskChipStatus = (id: string) => {
-            const taskItem = workflow?.tasks.find((task) => task.id === id)
-            if (!taskItem) return undefined
-            if (taskExecution(taskItem) === 'waiting') return 'waiting'
-            if (taskItem.error) return 'error'
-            if (taskItem.status === 'running') return 'running'
-            if (taskItem.status === 'done') return 'done'
-            return 'todo'
-          }
-          const renderTaskChip = (id: string, label: string) => {
-            const status = taskChipStatus(id)
-            if (!onTask) {
-              return (
-                <span className={`group-mention group-mention-task${status ? ` is-${status}` : ''}`}>
-                  <ListTodo
-                    size={12}
-                    strokeWidth={1.9}
-                    className="group-mention-icon"
-                    aria-hidden="true"
-                  />
-                  <span>{label}</span>
-                </span>
-              )
-            }
-            return (
-              <button
-                type="button"
-                className={`group-mention group-mention-task is-clickable${status ? ` is-${status}` : ''}`}
-                onClick={() => onTask(id)}
-              >
-                <ListTodo
-                  size={12}
-                  strokeWidth={1.9}
-                  className="group-mention-icon"
-                  aria-hidden="true"
-                />
-                <span>{label}</span>
-              </button>
-            )
-          }
-          const renderSystemContent = (text: string, taskId: string, receipt?: string) => {
-            const taskTitle = workflow?.tasks.find((task) => task.id === taskId)?.title
-            if (taskTitle && taskTitle !== taskId) {
-              const bracketed = `「${taskTitle}」`
-              if (text.includes(bracketed)) {
-                const segments = text.split(bracketed)
-                return segments.map((segment, index) => (
-                  <Fragment key={index}>
-                    {segment && <ChatText text={segment} receipt={receipt} />}
-                    {index < segments.length - 1 && renderTaskChip(taskId, taskTitle)}
-                  </Fragment>
-                ))
-              }
-              if (text.includes(taskTitle)) {
-                const segments = text.split(taskTitle)
-                return segments.map((segment, index) => (
-                  <Fragment key={index}>
-                    {segment && <ChatText text={segment} receipt={receipt} />}
-                    {index < segments.length - 1 && renderTaskChip(taskId, taskTitle)}
-                  </Fragment>
-                ))
-              }
-            }
-            return <ChatText text={text} receipt={receipt} />
-          }
-          const snippetOf = (text: string, max = 56) => {
-            const single = text.replace(/\s+/g, ' ').trim()
-            return single.length > max ? single.slice(0, max) + '…' : single
-          }
-          const jumpToMessage = (id: string) => {
-            const container = log.current
-            if (!container) return
-            const targetEl = container.querySelector<HTMLElement>(
-              `[data-message-anchor="${CSS.escape(id)}"]`,
-            )
-            if (!targetEl) return
-            targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
-            targetEl.classList.remove('is-quote-highlighted')
-            void targetEl.offsetWidth
-            targetEl.classList.add('is-quote-highlighted')
-            window.setTimeout(() => targetEl.classList.remove('is-quote-highlighted'), 1600)
-          }
-          return timeline.map((item) => {
-            if (item.kind !== 'run') {
-              const msg = item.message
-              const msgAgent = members.find((entry) => entry.id === msg.agent_id)
-              const currentTask = workflow?.tasks.find((task) => task.id === msg.task_id)
-              const matchedStart =
-                msg.kind !== 'started'
-                  ? ((msg.run_id
-                      ? startedByTaskRun.get(`${msg.task_id}:${msg.run_id}`)
-                      : undefined) ?? startedByTask.get(msg.task_id))
-                  : undefined
-              if (msg.kind === 'started') {
-                if (msg.run_id) startedByTaskRun.set(`${msg.task_id}:${msg.run_id}`, msg)
-                startedByTask.set(msg.task_id, msg)
-              }
-              const isNoteRunning =
-                msg.kind === 'started' &&
-                currentTask?.status === 'running' &&
-                (!msg.run_id || msg.run_id === currentTask.last_run_id)
-              const noteStateTitle =
-                msg.kind === 'completed'
-                  ? '已完成'
-                  : msg.kind === 'stopped'
-                    ? '已停止'
-                    : msg.kind === 'dispatch_failed'
-                      ? '启动失败'
-                      : isNoteRunning
-                        ? '执行中'
-                        : undefined
-              const canRetry =
-                currentTask?.status === 'todo' &&
-                !currentTask.superseded &&
-                (currentTask.error || (currentTask.paused && currentTask.attempt > 0)) &&
-                (msg.kind === 'dispatch_failed' ||
-                  (msg.run_id === currentTask.last_run_id &&
-                    ['stopped', 'completed'].includes(msg.kind)))
-              const resolvedRunId = msg.run_id ?? currentTask?.run_id ?? currentTask?.last_run_id
-              return (
-                <Fragment key={msg.id}>
-                  <article
-                    className="message agent-message"
-                    data-message-anchor={msg.id}
-                    data-task-message={msg.kind}
-                    data-task-running={isNoteRunning ? 'true' : undefined}
-                    data-task-state={taskChipStatus(msg.task_id)}
-                    aria-label={
-                      noteStateTitle
-                        ? `${noteStateTitle}的${msg.kind === 'started' ? '任务状态' : '任务结果'}消息`
-                        : undefined
-                    }
-                  >
-                    <AgentAvatarConfig
-                      agent={msgAgent}
-                      runId={resolvedRunId}
-                      runtime
-                      active={isNoteRunning}
-                      sourceLabel="任务会话"
-                    />
-                    <div className="message-content">
-                      <div className="message-author">
-                        <strong>{msgAgent?.name || msg.agent_id}</strong>
-                        <time dateTime={new Date(msg.created_at).toISOString()}>
-                          {formatChatTime(msg.created_at)}
-                        </time>
-                        {isNoteRunning && (
-                          <span className="task-note-running" title="执行中">
-                            <StatusDot status="running" />
-                          </span>
-                        )}
-                      </div>
-                      {matchedStart && (
-                        <button
-                          type="button"
-                          className="group-reply-quote"
-                          onClick={() => jumpToMessage(matchedStart.id)}
-                          title="跳转到引用消息"
-                        >
-                          <CornerUpLeft
-                            size={12}
-                            className="group-reply-quote-icon"
-                            aria-hidden="true"
-                          />
-                          <span className="group-reply-quote-author">
-                            {members.find((entry) => entry.id === matchedStart.agent_id)?.name ||
-                              matchedStart.agent_id}
-                          </span>
-                          <span className="group-reply-quote-text">
-                            {snippetOf(matchedStart.content)}
-                          </span>
-                        </button>
-                      )}
-                      <Paper elevation={0} className="message-bubble">
-                        <span>
-                          {renderSystemContent(item.content, msg.task_id, taskMentionKey(msg.id))}
-                        </span>
-                      </Paper>
-                      {item.preview && (
-                        <div className="message-handoff-row">
-                          <TaskArtifactSummary {...item.preview} runId={resolvedRunId} />
-                        </div>
-                      )}
-                      {(onTask || (isNoteRunning && currentTask) || canRetry) && (
-                        <div className="hub-message-footer">
-                          <div className="hub-message-actions">
-                            {onTask && (
-                              <Action
-                                label={msg.kind === 'waiting' ? '查看任务交互' : '打开任务'}
-                                onClick={() => onTask(msg.task_id)}
-                              >
-                                <ListTodo size={14} />
-                              </Action>
-                            )}
-                            {isNoteRunning && currentTask && (
-                              <Action
-                                label="停止任务"
-                                onClick={() =>
-                                  void workflowService
-                                    .taskAction(currentTask.id, 'stop')
-                                    .then(() => reinService.refreshWorkflow())
-                                    .catch((failure) => setError(String(failure)))
-                                }
-                              >
-                                <Square size={12} />
-                              </Action>
-                            )}
-                            {canRetry && (
-                              <Action
-                                label="重试任务"
-                                onClick={() =>
-                                  void workflowService
-                                    .taskAction(msg.task_id, 'retry')
-                                    .then(() => reinService.refreshWorkflow())
-                                    .catch((failure) => setError(String(failure)))
-                                }
-                              >
-                                <RotateCcw size={14} />
-                              </Action>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                      {msg.update_error && (
-                        <Button
-                          onClick={() =>
-                            void workflowService
-                              .retryTaskUpdate(msg.id)
-                              .then(() => reinService.refreshWorkflow())
-                              .catch((failure) => setError(String(failure)))
-                          }
-                        >
-                          重试文档同步
-                        </Button>
-                      )}
-                    </div>
-                  </article>
-                  {msg.kind === 'update_waiting' &&
-                    msg.run_id &&
-                    sessionMessages.findLast(
-                      (message) =>
-                        message.kind === 'update_waiting' && message.run_id === msg.run_id,
-                    )?.id === msg.id && <RunInteraction id={msg.run_id} />}
-                </Fragment>
-              )
-            }
-            const currentModel = runModelId(item.record.run)
-            const previousModel = lastModelByAgent.get(item.record.run.agentId)
+          return visible.map((record) => {
+            const currentModel = runModelId(record.run)
+            const previousModel = lastModelByAgent.get(record.run.agentId)
             const modelChanged = !!currentModel && !!previousModel && previousModel !== currentModel
-            if (currentModel) lastModelByAgent.set(item.record.run.agentId, currentModel)
+            if (currentModel) lastModelByAgent.set(record.run.agentId, currentModel)
             return (
               <RunMessages
-                key={item.record.run.id}
+                key={record.run.id}
                 modelChanged={modelChanged}
                 record={
-                  contextId && !item.record.run.specTurn
+                  contextId && !record.run.specTurn
                     ? {
-                        ...item.record,
-                        prompt: visiblePrompt(item.record.prompt),
+                        ...record,
+                        prompt: visiblePrompt(record.prompt),
                       }
-                    : item.record
+                    : record
                 }
                 agent={
-                  item.record.run.agentId === agent.id
+                  record.run.agentId === agent.id
                     ? agent
-                    : (members.find(({ id }) => id === item.record.run.agentId) ?? {
+                    : (members.find(({ id }) => id === record.run.agentId) ?? {
                         ...agent,
-                        id: item.record.run.agentId,
-                        name: item.record.run.agentId,
+                        id: record.run.agentId,
+                        name: record.run.agentId,
                       })
                 }
                 userName={userName}
-                sideChat={forks.find((entry) => entry.source_run_id === item.record.run.id)}
-                sideChatSelected={openedFork?.source_run_id === item.record.run.id}
+                sideChat={forks.find((entry) => entry.source_run_id === record.run.id)}
+                sideChatSelected={openedFork?.source_run_id === record.run.id}
                 createSideChat={
-                  onForkVisibilityChange && item.record.run.canFork && !readOnly
-                    ? (button) => openFork(item.record, button)
+                  onForkVisibilityChange && record.run.canFork && !readOnly
+                    ? (button) => openFork(record, button)
                     : undefined
                 }
               />
@@ -1280,7 +1002,7 @@ export function AgentChat({
               </div>
             </article>
           ))}
-        {!fork && !visible.length && !sessionMessages.length && (
+        {!fork && !visible.length && (
           <div className="empty-message">
             <Icon name="chat" />
             <p>{loading ? '正在读取执行记录…' : `与 ${agent.name} 开始对话`}</p>

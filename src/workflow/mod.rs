@@ -307,8 +307,6 @@ pub struct TaskMessage {
     pub event_key: String,
     pub requirement_id: String,
     pub spec_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
     pub task_id: String,
     pub run_id: Option<String>,
     pub agent_id: String,
@@ -319,8 +317,6 @@ pub struct TaskMessage {
     pub handoff: Option<String>,
     pub update_done: bool,
     pub update_error: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    memory_sessions: Vec<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conversation {
@@ -471,7 +467,6 @@ impl Workflow {
                 .await?;
             tx.commit().await?;
         }
-        workflow.backfill_task_message_sessions().await?;
         workflow
             .edit(|state| {
                 for spec in &mut state.specs {

@@ -5,24 +5,6 @@ use tokio_util::sync::CancellationToken;
 impl Workflow {
     pub fn spawn_specs(&self, stop: CancellationToken) -> tokio::task::JoinHandle<()> {
         let runtime = self.clone();
-        let memory_runtime = self.clone();
-        let memory_stop = stop.clone();
-        let memory = tokio::spawn(async move {
-            let upload = async {
-                let mut tick = tokio::time::interval(Duration::from_secs(5));
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    tick.tick().await;
-                    if let Err(error) = memory_runtime.upload_task_messages().await {
-                        eprintln!("reind: OpenViking system messages: {error:#}");
-                    }
-                }
-            };
-            tokio::select! {
-                _ = memory_stop.cancelled() => {}
-                _ = upload => {}
-            }
-        });
         let mut local_rx = self.local.subscribe();
         let mut workflow_rx = self.subscribe();
         tokio::spawn(async move {
@@ -48,7 +30,6 @@ impl Workflow {
                     eprintln!("reind: task document update: {error:#}");
                 }
             }
-            let _ = memory.await;
         })
     }
     pub(super) async fn spec_tick(&self) -> Result<()> {

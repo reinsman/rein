@@ -1,4 +1,4 @@
-use super::{ChatContext, LocalRun, LocalRuntime, MemoryConfig, memory};
+use super::{ChatContext, LocalRun, LocalRuntime, memory};
 use anyhow::Result;
 use tokio::sync::oneshot;
 
@@ -118,44 +118,5 @@ impl LocalRuntime {
                 .await?;
         }
         Ok(recording)
-    }
-
-    pub(crate) async fn upload_system_message(
-        &self,
-        session_id: String,
-        agent: &str,
-        message_id: String,
-        content: String,
-    ) -> Result<()> {
-        let Some(MemoryConfig::Openviking { base_path, .. }) = self.agents.get(agent)?.memory
-        else {
-            return Ok(());
-        };
-        let runtime = self.clone();
-        let (finish, result) = oneshot::channel();
-        {
-            let mut uploads = self.memory_uploads.lock().await;
-            uploads.retain(|_, task| !task.is_finished());
-            if uploads.contains_key(&session_id) {
-                return Ok(());
-            }
-            uploads.insert(session_id.clone(), tokio::spawn(async move {
-                let sent = async {
-                    if runtime.session_was_deleted(&session_id).await? {
-                        return Ok(());
-                    }
-                    let recording = runtime.open_memory_recording(&base_path, &session_id).await?;
-                    recording.append_system(&message_id, &content).await?;
-                    sqlx::query("INSERT INTO local_ov_system_messages(session_id,message_id) VALUES(?,?)")
-                        .bind(&session_id)
-                        .bind(&message_id)
-                        .execute(&runtime.store.pool)
-                        .await?;
-                    Ok(())
-                }.await;
-                let _ = finish.send(sent);
-            }));
-        }
-        result.await?
     }
 }
