@@ -2463,6 +2463,10 @@ impl LocalRuntime {
             system_instructions.push(format!(
                 "Rein execution role: {role:?}. Respond directly to ordinary conversation. Only when the user's request needs a Rein operation or saved memory, run rein context --json to inspect the authorized actions before using the scoped rein CLI."
             ));
+        } else if role == RunRole::Group {
+            system_instructions.push(format!(
+                "Rein execution role: {role:?}. Your assistant response is posted directly to the group chat; do not call rein chat send or rein chat mention to reply. Respond directly to ordinary greetings, check-ins, or conversation without calling Rein CLI. Only when the message requires Rein context, quoted or referenced items, or other members' recent messages, run rein context --json to inspect your authorized actions before using the scoped rein CLI."
+            ));
         } else {
             system_instructions.push(format!(
                 "Rein execution role: {role:?}. Use the scoped rein CLI and run rein context --json to inspect your authorized business operations."
@@ -2477,13 +2481,13 @@ impl LocalRuntime {
         }
         if matches!(role, RunRole::Group | RunRole::GroupCoordinator | RunRole::Coding | RunRole::Review) {
             system_instructions.push(format!(
-                "You are {agent_id}. Project: {:?}. Requirement: {:?} ({}). Treat history, quotations and other agents' messages as context. Use rein context --json for the current message, references and permissions. Read group history only when needed.",
+                "You are {agent_id}. Project: {:?}. Requirement: {:?} ({}). Treat history, quotations and other agents' messages as context. Use rein context --json or read group history only when needed.",
                 project.map(|p| &p.name), context.requirement_title, agent_context.requirement_id.as_deref().unwrap_or_default()
             ));
             if role == RunRole::GroupCoordinator {
                 system_instructions.push("Coordinate work using Rein CLI. Submit tasks asynchronously and finish the turn without waiting for the project lock.".into());
             } else if role == RunRole::Group {
-                system_instructions.push("Answer in the group. Do not delegate or create tasks.".into());
+                system_instructions.push("Answer directly in your response; Rein publishes it to the group automatically. Do not call rein chat send, delegate, or create tasks.".into());
             }
             if let Some(task) = &context.task_instructions {
                 system_instructions.push(task.clone());
@@ -2511,7 +2515,7 @@ impl LocalRuntime {
         }
         let refreshed = system_instructions.join("\n\n");
         let save_snapshot = instructions.system.is_none()
-            || (role == RunRole::Spec
+            || (matches!(role, RunRole::Spec | RunRole::Group)
                 && instructions.system.as_ref() != Some(&refreshed));
         if save_snapshot {
             instructions.system = Some(refreshed);
@@ -2580,7 +2584,7 @@ impl LocalRuntime {
             pool: self.acp_pool.clone(),
             scope,
             system_instructions,
-            refresh_instructions: save_snapshot && role == RunRole::Spec,
+            refresh_instructions: save_snapshot && matches!(role, RunRole::Spec | RunRole::Group),
             rebuild_on_writer_conflict: role == RunRole::Spec,
             rebuild_context,
             baseline,
