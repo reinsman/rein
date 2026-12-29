@@ -189,3 +189,108 @@ test('generic ACP command without provider shows registration, negotiation and f
   await expect(page.getByText(/已收到首次回复 · ACP v1/)).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('first-reply.png') })
 })
+
+test('existing session refreshes stale model choices and supports manual reload', async ({ page, request }) => {
+  const { agents } = await (await request.get('/api/agents')).json()
+  const { skills: _skills, ...base } = agents.find((agent: { name: string }) => agent.name === 'pi')
+  const agent = 'catalog-refresh'
+  expect((await request.post('/api/agents', { data: { ...base, name: agent } })).ok()).toBeTruthy()
+  expect((await request.post(`/api/agents/${agent}/availability`, { data: { enabled: true } })).ok()).toBeTruthy()
+  const probePath = `/api/agents/${agent}/probe`
+  expect((await request.post(probePath)).ok()).toBeTruthy()
+  await page.goto('/')
+  await page.getByRole('button', { name: '与catalog-refresh对话', exact: true }).click()
+  const started = page.waitForResponse((r) => r.url().endsWith('/api/runs') && r.request().method() === 'POST')
+  await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('catalog test')
+  await page.getByRole('button', { name: '发送消息按钮' }).click()
+  const { run } = await (await started).json()
+  await expect(page.getByRole('log')).toContainText('Hello 1')
+  let live = false
+  let probes = 0
+  await page.route('**' + probePath, async (route) => {
+    probes++
+    await route.fulfill({ response: await route.fetch() })
+  })
+  await page.route(`**/api/sessions/${run.session_id}/config`, async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    data.session_state.live_worker = live ? { active: false } : null
+    data.catalog_stale = probes === 0
+    data.desired.model = 'small'
+    const model = data.available.find((opt: { category: string }) => opt.category === 'model')
+    model.options = [{ value: probes ? 'small' : 'retired', name: probes > 1 ? 'Updated' : 'Small' }]
+    await route.fulfill({ json: data })
+  })
+  await page.reload()
+  await page.getByRole('button', { name: '与catalog-refresh对话', exact: true }).click()
+  const menu = page.getByRole('button', { name: '模型与思考强度', exact: true })
+  await expect.poll(() => probes).toBe(1)
+  await expect(menu).toBeEnabled()
+  await expect(menu).toContainText('Small')
+  await expect(page.getByText(/配置已失效/)).toHaveCount(0)
+  await menu.click()
+  await page.getByRole('button', { name: '刷新模型' }).click()
+  await expect(page.getByRole('menuitemradio', { name: 'Updated' })).toBeVisible()
+  expect(probes).toBe(2)
+
+  live = true
+  await page.reload()
+  await page.getByRole('button', { name: '与catalog-refresh对话', exact: true }).click()
+  await expect(menu).toContainText('Updated')
+  await menu.click()
+  const refresh = page.getByRole('button', { name: '刷新模型' })
+  await expect(refresh.locator('svg')).toBeVisible()
+  await refresh.click()
+  await expect(page.getByRole('menuitemradio', { name: 'Large' })).toBeVisible()
+  await expect(refresh).toBeEnabled()
+  expect(probes).toBe(3)
+})
+
+test('model and thinking menus fit both viewport edges and keep refresh visible while scrolling', async ({ page, request }) => {
+  const { agents } = await (await request.get('/api/agents')).json()
+  const { skills: _skills, ...base } = agents.find((a: { name: string }) => a.name === 'pi')
+  const name = 'edge-catalog'
+  expect((await request.post('/api/agents', { data: { ...base, name } })).ok()).toBeTruthy()
+  expect((await request.post(`/api/agents/${name}/availability`, { data: { enabled: true } })).ok()).toBeTruthy()
+  expect((await request.post(`/api/agents/${name}/probe`)).ok()).toBeTruthy()
+  await page.route(`**/api/agents/${name}/capabilities`, async (route) => {
+    const data = await (await route.fetch()).json()
+    for (const option of data.config_options) {
+      if (option.category !== 'model' && option.category !== 'thought_level') continue
+      const extra = Array.from({ length: 25 }, (_, i) => ({ value: String(i), name: 'Long catalog entry ' + i }))
+      option.options = [...extra, ...option.options]
+    }
+    await route.fulfill({ json: data })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '与edge-catalog对话', exact: true }).click()
+  const pill = page.getByRole('button', { name: '模型与思考强度', exact: true })
+  await expect(pill).toBeEnabled()
+  const menu = page.getByRole('menu', { name: '选择模型与思考强度' })
+  for (const right of [true, false]) {
+    await page.setViewportSize({ width: right ? 320 : 760, height: right ? 240 : 480 })
+    await pill.evaluate((el, right) => {
+      Object.assign(el.style, {
+        position: 'fixed', zIndex: '100', top: right ? 'auto' : '12px', bottom: right ? '12px' : 'auto',
+        right: right ? '12px' : 'auto', left: right ? 'auto' : '12px',
+      })
+    }, right)
+    await pill.click()
+    await expect(menu).toHaveAttribute('data-side', right ? 'left' : 'right')
+    await expect(menu).toHaveAttribute('data-above', String(right))
+    const model = menu.getByRole('menuitemradio', { name: 'Small', exact: true })
+    await model.scrollIntoViewIfNeeded()
+    await model.hover()
+    const level = menu.getByRole('menuitemradio', { name: /^low$/i })
+    await expect(level).toBeVisible()
+    await expect(menu.getByRole('button', { name: '刷新模型' }).locator('svg')).toBeInViewport()
+    for (const panel of ['.composer-cascade-models', '.composer-cascade-thoughts']) {
+      await expect(menu.locator(panel)).toBeInViewport({ ratio: 0.99 })
+    }
+    expect(await menu.locator('.composer-model-options').evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+    await level.scrollIntoViewIfNeeded()
+    expect(await menu.locator('.composer-cascade-thoughts').evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+    await level.click()
+    await expect(pill).toContainText(/small.*low/i)
+  }
+})

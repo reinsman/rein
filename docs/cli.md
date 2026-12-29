@@ -185,7 +185,7 @@ rein memory delete --agent NAME --path preferences/review.md
 
 配置变更要求目标 Agent 空闲（会话配置可在运行中提交，下一轮生效）。`probe` / `capabilities` / `models` 通过 ACP v2/v1 实际协商并缓存于 SQLite。Rein 仅管理内置工作流技能（`rein-platform` / `rein-spec`），不支持启停第三方 Agent 技能。Agent 只能操作本人已启用的记忆，路径相对其记忆目录。写入仅支持普通 Markdown 文件，`save` 防止覆盖已有内容，`update` 使用 `read` 返回的版本。删除仅限本机用户。
 
-更新 Agent 可执行文件或外部适配器后，Rein 会根据启动配置、可执行文件身份及缓存时间识别过期能力。能力快照超过五分钟标记为 `stale`，打开新对话时自动重新探测。需要立即刷新模型目录时，运行 `rein agent probe NAME`。已有会话仍以其实际协商的配置为准。
+更新 Agent 可执行文件或外部适配器后，Rein 会根据启动配置、可执行文件身份及缓存时间识别过期能力。能力快照超过五分钟标记为 `stale`。打开新对话或没有存活 ACP 进程的旧会话时，Console 会重新探测过期目录。可点击模型菜单标题旁常驻的「刷新模型」图标更新候选列表，或运行 `rein agent probe NAME` 后重新打开会话。存活进程仍使用本会话实际协商的配置。刷新不会自动改选模型，也不会改写历史执行记录。
 
 ### 注册时指定环境变量
 

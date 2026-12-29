@@ -63,6 +63,8 @@ export type Capabilities = {
   last_error?: string
 }
 export type SessionConfiguration = {
+  catalog_stale?: boolean
+  session_state?: { live_worker: unknown }
   revision: number
   desired: ConfigOverrides
   effective: ConfigOption[]

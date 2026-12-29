@@ -10338,3 +10338,36 @@ fn user_request_discard_races_and_group_receipts_survive_restart() {
         })
     }
 }
+
+#[test]
+fn acp_detached_session_refreshes_models_without_rewriting_history() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "catalog");
+    let run = h.start("catalog", "first", None);
+    h.wait(&run, &["completed"]);
+    let sid = run["session_id"].as_str().unwrap();
+    let path = format!("/api/sessions/{sid}/config");
+    h.ok(&["daemon", "restart"]);
+    h.sql(&format!(
+        "UPDATE acp_session_config SET effective=json_set(effective,
+          '$[0].currentValue','retired',
+          '$[0].options',json('[{{\"name\":\"Retired\",\"value\":\"retired\"}}]')),
+          desired=json_set(desired,'$.model','small') WHERE session_id='{sid}'"
+    ));
+    h.sql("UPDATE acp_agent_capabilities SET probed_at='2000-01-01' WHERE agent_id='catalog'");
+    let old = h.api("GET", &path, Value::Null);
+    assert_eq!(old["catalog_stale"], true);
+    let probe = h.api("POST", "/api/agents/catalog/probe", json!({}));
+    let fresh = h.api("GET", &path, Value::Null);
+    assert_eq!(fresh["catalog_stale"], false);
+    assert_eq!(fresh["available"][0], probe["config_options"][0]);
+    assert_eq!(fresh["effective"][0]["currentValue"], "retired");
+    assert_eq!(fresh["available"][1], old["available"][1]);
+    assert_eq!(fresh["desired"]["model"], "small");
+    assert_eq!(fresh["revision"], old["revision"]);
+    let next = h.start("catalog", "next", Some(sid));
+    let done = h.wait(&next, &["completed", "failed"]);
+    assert_eq!(done["run"]["state"], "completed");
+    assert_eq!(done["run"]["effective_config"][0]["currentValue"], "small");
+}

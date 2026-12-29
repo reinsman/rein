@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button, Popover, Stack, Tooltip } from '@mui/material'
-import { Check, ChevronDown, ChevronRight, Clock, Cpu, Shield, Sparkles } from 'lucide-react'
+import { Button, IconButton, Popover, Stack, Tooltip } from '@mui/material'
+import { Check, ChevronDown, ChevronRight, Clock, Cpu, RefreshCw, Shield, Sparkles } from 'lucide-react'
 import type { AgentPermissions } from '../localTypes'
 import { permissionLabels } from '../services/agentConfigService'
 import {
@@ -75,6 +75,14 @@ function flatChoices(option: ConfigOption) {
   return option.options.flatMap((item) => ('options' in item ? item.options : [item]))
 }
 
+function menuDirection(anchor: HTMLElement) {
+  const rect = anchor.getBoundingClientRect()
+  return {
+    left: rect.left > window.innerWidth - rect.right,
+    above: rect.top > window.innerHeight - rect.bottom,
+  }
+}
+
 type LoadState = {
   scope: string
   options: ConfigOption[]
@@ -114,12 +122,19 @@ export function ComposerConfig({
   const [reloadNonce, setReloadNonce] = useState(0)
   const [busy, setBusy] = useState(false)
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
+  const [direction, setDirection] = useState({ left: false, above: true })
+  useEffect(() => {
+    if (!menuAnchor) return
+    const reposition = () => setDirection(menuDirection(menuAnchor))
+    window.addEventListener('resize', reposition)
+    return () => window.removeEventListener('resize', reposition)
+  }, [menuAnchor])
   const [hoveredModel, setHoveredModel] = useState<{ value: string; top: number } | null>(null)
   const [permAnchor, setPermAnchor] = useState<HTMLElement | null>(null)
   const [hoveredPerm, setHoveredPerm] = useState<{ value: AgentPermissions; top: number } | null>(null)
   const modelsRef = useRef<HTMLDivElement | null>(null)
   const permsRef = useRef<HTMLDivElement | null>(null)
-  const probedScopes = useRef(new Set<string>())
+  const refreshScope = useRef<string | null>(null)
 
   const current = loaded.scope === scope ? loaded : emptyState(true)
   const { options, baseline, agentPermissions, permissionChoices, state, loading, error, uncreated } = current
@@ -158,7 +173,6 @@ export function ComposerConfig({
         try {
           const probed = await acpConfig.probe(agent)
           if (cancelled) return
-          probedScopes.current.add(agent)
           setLoaded({
             scope,
             options: probed.config_options,
@@ -197,44 +211,45 @@ export function ComposerConfig({
     }
 
     const run = async () => {
+      const refresh = refreshScope.current === scope
+      refreshScope.current = null
       try {
+        const refreshed = refresh ? await acpConfig.probe(agent) : undefined
+        if (cancelled) return
         if (session) {
           try {
-            const result = await acpConfig.session(session, controller.signal)
+            let result = await acpConfig.session(session, controller.signal)
             if (cancelled) return
-            if (result.available.length === 0) {
-              const caps = await acpConfig.capabilities(agent, controller.signal)
+            if (!refresh && result.catalog_stale && !active) {
+              setLoaded({
+                scope,
+                state: result,
+                options: result.available,
+                agentPermissions: result.permissions,
+                permissionChoices: result.permission_choices,
+                loading: true,
+                error: '',
+                uncreated: false,
+              })
+              await acpConfig.probe(agent)
               if (cancelled) return
-              if (!caps.capabilities?.known || caps.stale) {
-                setLoaded({
-                  scope,
-                  state: result,
-                  options: [],
-                  agentPermissions: result.permissions ?? caps.permissions,
-                  permissionChoices: result.permission_choices,
-                  loading: true,
-                  error: '',
-                  uncreated: false,
-                })
-                const probed = await acpConfig.probe(agent)
-                if (cancelled) return
-                setLoaded({
-                  scope,
-                  state: result,
-                  options: probed.config_options,
-                  agentPermissions: probed.permissions ?? result.permissions ?? caps.permissions,
-                  permissionChoices: probed.permission_choices,
-                  loading: false,
-                  error: '',
-                  uncreated: false,
-                })
-                return
-              }
+              result = await acpConfig.session(session, controller.signal)
+              if (cancelled) return
             }
+            // A live worker retains its negotiated configuration until the next turn.
+            // Explicit refresh updates the picker without changing that running turn.
+            const catalog = result.session_state?.live_worker
+              ? refreshed?.config_options.find((o) => o.category === 'model')
+              : undefined
+            const options = result.available.map((option) =>
+              option.category === 'model' && catalog?.type === 'select' && option.type === 'select'
+                ? { ...option, options: catalog.options }
+                : option,
+            )
             setLoaded({
               scope,
               state: result,
-              options: result.available,
+              options,
               agentPermissions: result.permissions,
               permissionChoices: result.permission_choices,
               loading: false,
@@ -251,13 +266,7 @@ export function ComposerConfig({
         await loadCapabilities(false)
       } catch (failure) {
         if (!cancelled) {
-          setLoaded({
-            scope,
-            options: [],
-            loading: false,
-            error: failure instanceof Error ? failure.message : String(failure),
-            uncreated: false,
-          })
+          setError(failure instanceof Error ? failure.message : String(failure))
         }
       }
     }
@@ -267,7 +276,7 @@ export function ComposerConfig({
       cancelled = true
       controller.abort()
     }
-  }, [agent, session, active, scope, reloadNonce])
+  }, [agent, session, active, scope, reloadNonce, setError])
 
   async function update(value: ConfigOverrides) {
     setError('')
@@ -290,7 +299,11 @@ export function ComposerConfig({
       setLoaded({
         scope,
         state: result,
-        options: result.available,
+        options: result.available.map((option) =>
+          option.category === 'model' && modelOption?.type === 'select' && option.type === 'select'
+            ? { ...option, options: modelOption.options }
+            : option,
+        ),
         agentPermissions: result.permissions,
         permissionChoices: result.permission_choices,
         loading: false,
@@ -333,7 +346,7 @@ export function ComposerConfig({
   const waiting =
     toolbarOptions.some((option) => selected(option, desired) !== option.currentValue) ||
     desired.permissions != null && desired.permissions !== agentPermissions
-  const disabled = busy || (!!session && !state && !uncreated)
+  const disabled = busy || loading || (!!session && !state && !uncreated)
 
   function renderNativePill(option: ConfigOption) {
     const label = optionLabel(option)
@@ -438,7 +451,7 @@ export function ComposerConfig({
       .filter(Boolean)
       .join(' · ')
 
-    const showThoughtPanel = thoughtChoices.length > 0 && hoveredModel !== null
+    const horizontal = direction.left ? 'right' : 'left'
 
     function closeMenu() {
       setMenuAnchor(null)
@@ -447,10 +460,43 @@ export function ComposerConfig({
 
     function openThoughtFor(value: string, element: HTMLElement) {
       const list = modelsRef.current
-      const top = list
-        ? Math.max(0, element.getBoundingClientRect().top - list.getBoundingClientRect().top)
-        : 0
+      const top = list ? Math.max(0, element.getBoundingClientRect().top - list.getBoundingClientRect().top - 30) : 0
       setHoveredModel({ value, top })
+    }
+
+    function renderModel(choice: { value: string; name: string }) {
+      const isCurrent = choice.value === modelValue
+      const isHovered = hoveredModel?.value === choice.value
+      return (
+        <button
+          key={choice.value}
+          type="button"
+          role="menuitemradio"
+          disabled={disabled}
+          aria-checked={isCurrent}
+          className={`composer-cascade-item${isCurrent ? ' is-selected' : ''}${isHovered ? ' is-hovered' : ''}`}
+          onMouseEnter={(e) => openThoughtFor(choice.value, e.currentTarget)}
+          onFocus={(e) => openThoughtFor(choice.value, e.currentTarget)}
+          onClick={(e) => {
+            if (thoughtChoices.length && (e.nativeEvent as PointerEvent).pointerType === 'touch') {
+              openThoughtFor(choice.value, e.currentTarget)
+              return
+            }
+            void update({ model: choice.value })
+            closeMenu()
+          }}
+        >
+          <span className="composer-cascade-check">
+            {isCurrent && <Check size={13} aria-hidden="true" />}
+          </span>
+          <span className="composer-cascade-name" title={choice.name}>
+            {shortModelName(choice.name)}
+          </span>
+          {thoughtChoices.length > 0 && (
+            <ChevronRight size={12} className="composer-cascade-arrow" aria-hidden="true" />
+          )}
+        </button>
+      )
     }
 
     return (
@@ -465,6 +511,7 @@ export function ComposerConfig({
             disabled={disabled}
             onClick={(event) => {
               setHoveredModel(null)
+              setDirection(menuDirection(event.currentTarget))
               setMenuAnchor(event.currentTarget)
             }}
           >
@@ -481,96 +528,64 @@ export function ComposerConfig({
           open={Boolean(menuAnchor)}
           anchorEl={menuAnchor}
           onClose={closeMenu}
-          anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
-          transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+          marginThreshold={10}
+          anchorOrigin={{ vertical: direction.above ? 'top' : 'bottom', horizontal }}
+          transformOrigin={{ vertical: direction.above ? 'bottom' : 'top', horizontal }}
           slotProps={{
             paper: {
-              className: 'composer-cascade-popover',
-              elevation: 3,
+              className: 'composer-model-popover',
+              elevation: 0,
             },
           }}
         >
           <div
-            className="composer-cascade"
+            className="composer-model-menu"
+            data-side={direction.left ? 'left' : 'right'}
+            data-above={direction.above}
+            data-thoughts={thoughtChoices.length > 0}
             role="menu"
             aria-label="选择模型与思考强度"
             onMouseLeave={() => setHoveredModel(null)}
           >
             <div className="composer-cascade-models" ref={modelsRef}>
-              <div className="composer-cascade-header">模型</div>
-              {modelOption.options.map((item) =>
-                'options' in item ? (
-                  <div key={item.group} className="composer-cascade-group">
-                    <div className="composer-cascade-group-label">{item.name}</div>
-                    {item.options.map((choice) => {
-                      const isCurrent = choice.value === modelValue
-                      const isHovered = hoveredModel?.value === choice.value
-                      return (
-                        <button
-                          key={choice.value}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={isCurrent}
-                          className={`composer-cascade-item${isCurrent ? ' is-selected' : ''}${isHovered ? ' is-hovered' : ''}`}
-                          onMouseEnter={(e) => openThoughtFor(choice.value, e.currentTarget)}
-                          onFocus={(e) => openThoughtFor(choice.value, e.currentTarget)}
-                          onClick={() => {
-                            void update({ model: choice.value })
-                            closeMenu()
-                          }}
-                        >
-                          <span className="composer-cascade-check">
-                            {isCurrent && <Check size={13} aria-hidden="true" />}
-                          </span>
-                          <span className="composer-cascade-name" title={choice.name}>
-                            {shortModelName(choice.name)}
-                          </span>
-                          {thoughtChoices.length > 0 && (
-                            <ChevronRight size={12} className="composer-cascade-arrow" aria-hidden="true" />
-                          )}
-                        </button>
-                      )
-                    })}
-                  </div>
-                ) : (
-                  (() => {
-                    const isCurrent = item.value === modelValue
-                    const isHovered = hoveredModel?.value === item.value
-                    return (
-                      <button
-                        key={item.value}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={isCurrent}
-                        className={`composer-cascade-item${isCurrent ? ' is-selected' : ''}${isHovered ? ' is-hovered' : ''}`}
-                        onMouseEnter={(e) => openThoughtFor(item.value, e.currentTarget)}
-                        onFocus={(e) => openThoughtFor(item.value, e.currentTarget)}
-                        onClick={() => {
-                          void update({ model: item.value })
-                          closeMenu()
-                        }}
-                      >
-                        <span className="composer-cascade-check">
-                          {isCurrent && <Check size={13} aria-hidden="true" />}
-                        </span>
-                        <span className="composer-cascade-name" title={item.name}>
-                          {shortModelName(item.name)}
-                        </span>
-                        {thoughtChoices.length > 0 && (
-                          <ChevronRight size={12} className="composer-cascade-arrow" aria-hidden="true" />
-                        )}
-                      </button>
-                    )
-                  })()
-                ),
-              )}
+              <div className="composer-cascade-header">
+                模型
+                <Tooltip title={loading ? '正在刷新模型' : '刷新模型'}>
+                  <IconButton
+                    aria-label="刷新模型"
+                    aria-busy={loading}
+                    size="small"
+                    disabled={loading || busy}
+                    sx={{ ml: 'auto' }}
+                    onClick={() => {
+                      setHoveredModel(null)
+                      refreshScope.current = scope
+                      setLoaded({ ...current, loading: true, error: '' })
+                      setReloadNonce((n) => n + 1)
+                    }}
+                  >
+                    <RefreshCw size={14} aria-hidden="true" />
+                  </IconButton>
+                </Tooltip>
+              </div>
+              <div className="composer-model-options">
+                {modelOption.options.map((item) =>
+                  'options' in item ? (
+                    <div key={item.group} className="composer-cascade-group">
+                      <div className="composer-cascade-group-label">{item.name}</div>
+                      {item.options.map(renderModel)}
+                    </div>
+                  ) : renderModel(item),
+                )}
+              </div>
             </div>
 
-            {showThoughtPanel && thoughtOption && hoveredModel && (
+            {thoughtChoices.length > 0 && thoughtOption && (
               <div
                 className="composer-cascade-thoughts-wrap"
-                style={{ top: `${Math.max(0, Math.min(hoveredModel.top, 96))}px` }}
+                style={{ visibility: hoveredModel ? 'visible' : 'hidden' }}
               >
+                <div style={{ flex: '1 1 0px', maxHeight: hoveredModel?.top ?? 0 }} />
                 <div className="composer-cascade-thoughts" aria-label="思考强度">
                   <div className="composer-cascade-header">
                     <Sparkles size={11} aria-hidden="true" />
@@ -578,18 +593,19 @@ export function ComposerConfig({
                   </div>
                   {thoughtChoices.map((choice) => {
                     const isSelected =
-                      hoveredModel.value === modelValue && choice.value === thoughtValue
+                      hoveredModel?.value === modelValue && choice.value === thoughtValue
                     return (
                       <button
                         key={choice.value}
                         type="button"
                         role="menuitemradio"
                         aria-checked={isSelected}
+                        disabled={disabled || !hoveredModel}
                         className={`composer-cascade-item${isSelected ? ' is-selected' : ''}`}
                         title={choice.description}
                         onClick={() => {
                           void update({
-                            model: hoveredModel.value,
+                            model: hoveredModel?.value,
                             thought_level: choice.value,
                           })
                           closeMenu()

@@ -196,6 +196,41 @@ impl SessionInstructions {
     }
 }
 
+// Session modes and thought levels can be dynamic. Refresh only the model
+// catalog for a disconnected worker, without mutating its execution history.
+fn session_options(effective: &Value, capabilities: &Value, detached: bool) -> Value {
+    let catalog = &capabilities["config_options"];
+    if effective.as_array().is_none_or(Vec::is_empty) {
+        return catalog.clone();
+    }
+    let mut available = effective.clone();
+    if !detached || capabilities["stale"] != false {
+        return available;
+    }
+    let Some(model) = catalog.as_array().and_then(|options| {
+        options.iter().find(|option| option["category"] == "model")
+    }) else {
+        return available;
+    };
+    let options = available.as_array_mut().unwrap();
+    if let Some(old) = options.iter_mut().find(|o| o["category"] == "model") {
+        let mut fresh = model.clone();
+        let current = &old["currentValue"];
+        let matches = |item: &Value| item["value"] == *current;
+        if model["options"].as_array().is_some_and(|choices| {
+            choices.iter().any(|choice| {
+                matches(choice) || choice["options"].as_array().is_some_and(|group| group.iter().any(matches))
+            })
+        }) {
+            fresh["currentValue"] = current.clone();
+        }
+        *old = fresh;
+    } else {
+        options.push(model.clone());
+    }
+    available
+}
+
 impl LocalRuntime {
     pub async fn new(directory: PathBuf, store: LocalStore) -> Result<Self> {
         crate::agents::skills::prepare_source(&directory)?;
@@ -1431,15 +1466,9 @@ impl LocalRuntime {
             .map(serde_json::from_str::<Value>)
             .transpose()?
             .unwrap_or(json!([]));
-        let available = if effective
-            .as_array()
-            .is_some_and(|values| !values.is_empty())
-        {
-            effective.clone()
-        } else {
-            capabilities["config_options"].clone()
-        };
         let state = self.session_state(id).await?;
+        let detached = state["live_worker"].is_null();
+        let available = session_options(&effective, &capabilities, detached);
         let config = self.agents.get(&agent_id)?;
         let mut selected = crate::agents::type_defaults::resolve_new_session_baseline(None, &config);
         let desired = desired
@@ -1469,6 +1498,7 @@ impl LocalRuntime {
         );
         Ok(
             json!({"session_id":id,"agent_id":agent_id,"revision":row.get::<Option<i64>,_>("revision").unwrap_or_default(),
+            "catalog_stale":detached && capabilities["stale"] == true,
             "desired":desired,"effective":effective,"available":available,"permissions":plan.approval,
             "execution_plan":plan,"permission_choices":crate::agents::permissions::ExecutionPlan::choices(&config, &available, bypass.as_deref()),
             "read_only_mode":capabilities["read_only_mode"],"session_state":state}),
@@ -3105,7 +3135,7 @@ impl LocalRuntime {
                     .execute(&mut *tx)
                     .await?;
             }
-            sqlx::query("INSERT INTO acp_agent_capabilities(agent_id,initialized) SELECT agent_id,? FROM local_runs WHERE id=? ON CONFLICT(agent_id) DO UPDATE SET initialized=excluded.initialized, probed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+            sqlx::query("INSERT INTO acp_agent_capabilities(agent_id,initialized) SELECT agent_id,? FROM local_runs WHERE id=? ON CONFLICT(agent_id) DO UPDATE SET initialized=excluded.initialized")
                 .bind(serde_json::to_string(&event.event["capabilities"])?).bind(&run.run_id).execute(&mut *tx).await?;
         }
         if event.event["type"] == "text" && event.event["reasoning"] != true
