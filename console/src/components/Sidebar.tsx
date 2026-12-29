@@ -73,7 +73,7 @@ function SidebarRoster({
 
 type PendingAction = {
   id: string
-  kind: 'waiting_approval' | 'waiting_input' | 'group_confirmation' | 'spec_review'
+  kind: 'waiting_approval' | 'waiting_input' | 'group_confirmation'
   project?: string
   agent?: string
   directory?: string
@@ -89,7 +89,6 @@ const actionLabels = {
   waiting_approval: '工具审批',
   waiting_input: '用户提问',
   group_confirmation: '群聊确认',
-  spec_review: 'Spec 验收',
 }
 
 function PendingActions({ data, onScope, onTask }: Pick<Props, 'data' | 'onScope' | 'onTask'>) {
@@ -97,7 +96,9 @@ function PendingActions({ data, onScope, onTask }: Pick<Props, 'data' | 'onScope
   const [now, setNow] = useState(Date.now)
   useEffect(() => sseHub.subscribeGlobal('pending-actions', (raw) => {
     const snapshot = JSON.parse(raw)
-    if (Array.isArray(snapshot)) setItems(snapshot)
+    if (Array.isArray(snapshot)) {
+      setItems(snapshot.filter((item) => Object.hasOwn(actionLabels, item.kind)))
+    }
   }), [])
   useEffect(() => {
     if (!items.length) return

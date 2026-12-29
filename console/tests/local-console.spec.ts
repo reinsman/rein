@@ -647,9 +647,9 @@ test('approval shows reasons, working directory and the matching file changes', 
   await expect(approval.locator('details pre')).toContainText(`${cwd}config.json`)
   await expect(approval.locator('details pre')).toContainText('- false\\n+ true')
   await page.setViewportSize({ width: 390, height: 844 })
-  expect(
-    await approval.evaluate((element) => element.scrollWidth <= element.clientWidth),
-  ).toBeTruthy()
+  await expect
+    .poll(() => approval.evaluate((element) => element.scrollWidth <= element.clientWidth))
+    .toBeTruthy()
   await page.route('**/api/runs/approval-details/reply', (route) => {
     expect(route.request().postDataJSON()).toMatchObject({
       attempt_id: 'attempt',

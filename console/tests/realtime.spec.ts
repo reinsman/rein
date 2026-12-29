@@ -148,7 +148,9 @@ test('out of order and duplicate run updates recover a gap without repeating int
         (event: Event) => {
           const message = JSON.parse((event as MessageEvent).data)
           const record = message.record
-          if (message.agent.startsWith('gap-') && record.run.state === 'waiting_approval') {
+          // The interaction can arrive while the snapshot still says running.
+          // Drop it on every delta so only the authoritative read can fill the gap.
+          if (message.agent.startsWith('gap-') && Array.isArray(record.events)) {
             record.events = record.events.filter(
               (item: { event: { type: string } }) => item.event.type !== 'interaction',
             )
@@ -431,4 +433,31 @@ test('a delayed older history page only prepends records after the latest run fi
   await expect(page.getByRole('log').getByText('approval', { exact: true })).toHaveCount(1)
   await expect(approval).toHaveCount(0)
   await expect(page.getByRole('log').locator('.hub-final-answer')).toHaveCount(1)
+})
+
+test('sidebar omits Spec reviews without hiding actionable requests', async ({ page }) => {
+  await page.addInitScript(() => {
+    const Original = window.EventSource
+    window.EventSource = class extends Original {
+      constructor(url: string | URL, options?: EventSourceInit) {
+        super(url, options)
+        if (String(url).startsWith('/api/events?')) Object.assign(window, { testStream: this })
+      }
+    }
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '与pi对话', exact: true }).waitFor()
+  const push = (kinds: string[]) =>
+    page.evaluate((kinds) => {
+      const source = (window as Window & { testStream: EventSource }).testStream
+      const data = JSON.stringify(kinds.map((kind) => ({ id: kind, kind, agent: 'fixture' })))
+      source.dispatchEvent(new MessageEvent('pending-actions', { data }))
+    }, kinds)
+  const pending = page.getByRole('region', { name: '待处理' })
+  await push(['spec_review', 'waiting_approval', 'waiting_input', 'group_confirmation'])
+  for (const label of ['工具审批', '用户提问', '群聊确认'])
+    await expect(pending.getByText(label + ' · fixture')).toBeVisible()
+  await expect(pending.getByText(/Spec 验收/)).toHaveCount(0)
+  await push(['spec_review'])
+  await expect(pending).toHaveCount(0)
 })
