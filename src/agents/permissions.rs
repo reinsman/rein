@@ -1,5 +1,9 @@
 use super::{AgentConfig, Permissions};
 use crate::acp::config::ConfigOverrides;
+use agent_client_protocol::v1::schema::{
+    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOptions,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -62,8 +66,8 @@ fn supports_mode(options: &Value, id: &str) -> bool {
         })
 }
 
-fn native_mode(options: &Value, policy: Permissions) -> Option<String> {
-    let candidates: &[&str] = match policy {
+fn mode_candidates(policy: Permissions) -> &'static [&'static str] {
+    match policy {
         Permissions::AskForApproval => &["workspace-write", "default"],
         Permissions::ApproveForMe => &["agent", "accept-edits"],
         Permissions::FullAccess => &[
@@ -73,10 +77,41 @@ fn native_mode(options: &Value, policy: Permissions) -> Option<String> {
             "auto",
         ],
         Permissions::ReadOnly => &["read-only"],
-    };
-    candidates
+    }
+}
+
+fn native_mode(options: &Value, policy: Permissions) -> Option<String> {
+    mode_candidates(policy)
         .iter()
         .find(|id| supports_mode(options, id))
+        .map(|id| id.to_string())
+}
+
+fn session_options_support_mode(options: &[SessionConfigOption], id: &str) -> bool {
+    options
+        .iter()
+        .filter(|option| option.category == Some(SessionConfigOptionCategory::Mode))
+        .any(|option| match &option.kind {
+            SessionConfigKind::Select(select) => match &select.options {
+                SessionConfigSelectOptions::Ungrouped(items) => {
+                    items.iter().any(|item| item.value.to_string() == id)
+                }
+                SessionConfigSelectOptions::Grouped(groups) => groups
+                    .iter()
+                    .any(|group| group.options.iter().any(|item| item.value.to_string() == id)),
+                _ => false,
+            },
+            _ => false,
+        })
+}
+
+pub(crate) fn native_mode_for_session_options(
+    options: &[SessionConfigOption],
+    policy: Permissions,
+) -> Option<String> {
+    mode_candidates(policy)
+        .iter()
+        .find(|id| session_options_support_mode(options, id))
         .map(|id| id.to_string())
 }
 

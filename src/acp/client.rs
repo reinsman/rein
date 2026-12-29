@@ -585,7 +585,13 @@ fn prepare_requested_config(
             baseline_value(baseline, SessionConfigOptionCategory::ThoughtLevel);
     }
     if requested.mode.is_none() {
-        requested.mode = baseline_value(baseline, SessionConfigOptionCategory::Mode);
+        if let Some(policy) = requested.permissions {
+            requested.mode =
+                crate::agents::permissions::native_mode_for_session_options(options, policy);
+        }
+        if requested.mode.is_none() {
+            requested.mode = baseline_value(baseline, SessionConfigOptionCategory::Mode);
+        }
     }
     if requested.permissions.is_some_and(|p| p != crate::agents::Permissions::FullAccess) {
         for option in options.iter().filter(|option| option.category == Some(SessionConfigOptionCategory::Mode)) {
@@ -1197,4 +1203,56 @@ pub async fn probe(launch: Launch) -> Result<ProbeResult> {
         .unwrap()
         .take()
         .context("ACP capability probe returned no result")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_client_protocol::v1::schema::{
+        SessionConfigKind, SessionConfigSelect, SessionConfigSelectOption,
+    };
+
+    fn mode_option(current: &str, values: &[&str]) -> SessionConfigOption {
+        SessionConfigOption::new(
+            "mode",
+            "Mode",
+            SessionConfigKind::Select(SessionConfigSelect::new(
+                current.to_owned(),
+                values
+                    .iter()
+                    .map(|value| SessionConfigSelectOption::new((*value).to_owned(), *value))
+                    .collect::<Vec<_>>(),
+            )),
+        )
+        .category(SessionConfigOptionCategory::Mode)
+    }
+
+    #[test]
+    fn prepare_requested_config_resolves_safe_mode_when_baseline_is_bypass() {
+        let options = vec![mode_option(
+            "agent-full-access",
+            &["read-only", "workspace-write", "agent", "agent-full-access"],
+        )];
+        let requested = ConfigOverrides {
+            permissions: Some(crate::agents::Permissions::AskForApproval),
+            ..Default::default()
+        };
+        let prepared = prepare_requested_config(&options, &options, requested, None)
+            .expect("should pick workspace-write instead of failing on unsafe baseline");
+        assert_eq!(prepared.mode.as_deref(), Some("workspace-write"));
+    }
+
+    #[test]
+    fn prepare_requested_config_still_rejects_when_only_bypass_mode_exists() {
+        let options = vec![mode_option("agent-full-access", &["agent-full-access"])];
+        let requested = ConfigOverrides {
+            permissions: Some(crate::agents::Permissions::AskForApproval),
+            ..Default::default()
+        };
+        let err = prepare_requested_config(&options, &options, requested, None).unwrap_err();
+        assert_eq!(
+            err.data.as_ref().and_then(|d| d["reason"].as_str()),
+            Some("unsafe_native_mode")
+        );
+    }
 }
