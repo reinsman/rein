@@ -295,9 +295,16 @@ pub enum SessionInboxOps {
         id: String,
         message_id: String,
         body: String,
+        #[arg(long)]
+        revision: i64,
     },
     /// Withdraw an unsent queued message
-    Withdraw { id: String, message_id: String },
+    Withdraw {
+        id: String,
+        message_id: String,
+        #[arg(long)]
+        revision: i64,
+    },
     /// Mark a Notify message as read
     Read { id: String, message_id: String },
     /// Resolve an uncertain delivery after restart (confirmed or discard)
@@ -815,10 +822,17 @@ pub(crate) async fn execute(
                 id,
                 message_id,
                 body,
-            } => local.inbox_edit(&id, &message_id, &body, None).await,
-            SessionInboxOps::Withdraw { id, message_id } => {
-                local.inbox_withdraw(&id, &message_id).await
+                revision,
+            } => {
+                local
+                    .inbox_edit(&id, &message_id, revision, &body, None)
+                    .await
             }
+            SessionInboxOps::Withdraw {
+                id,
+                message_id,
+                revision,
+            } => local.inbox_withdraw(&id, &message_id, revision).await,
             SessionInboxOps::Read { id, message_id } => {
                 local.inbox_mark_read(&id, &message_id).await
             }

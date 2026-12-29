@@ -46,7 +46,11 @@ impl LocalStore {
         sqlx::raw_sql(include_str!("../migrations/0012_inbox_discards.sql"))
             .execute(&pool)
             .await?;
+        sqlx::raw_sql(include_str!("../migrations/0013_chat_requests.sql"))
+            .execute(&pool)
+            .await?;
         for (table, column, definition) in [
+            ("acp_inbox_messages", "revision", "INTEGER NOT NULL DEFAULT 1"),
             ("group_messages", "target", "TEXT"),
             ("group_messages", "reply_to_message_id", "TEXT"),
             ("group_messages", "request_config", "TEXT"),

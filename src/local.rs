@@ -1119,6 +1119,7 @@ impl LocalRuntime {
         &self,
         session_id: &str,
         msg_id: &str,
+        revision: i64,
         body: &str,
         config_snapshot: Option<&ConfigOverrides>,
     ) -> Result<Value> {
@@ -1126,6 +1127,7 @@ impl LocalRuntime {
             &self.store.pool,
             session_id,
             msg_id,
+            revision,
             body,
             config_snapshot,
         )
@@ -1134,8 +1136,8 @@ impl LocalRuntime {
         Ok(json!({ "message": msg }))
     }
 
-    pub async fn inbox_withdraw(&self, session_id: &str, msg_id: &str) -> Result<Value> {
-        let msg = crate::acp::inbox::withdraw_queued_message(&self.store.pool, session_id, msg_id)
+    pub async fn inbox_withdraw(&self, session_id: &str, msg_id: &str, revision: i64) -> Result<Value> {
+        let msg = crate::acp::inbox::withdraw_queued_message(&self.store.pool, session_id, msg_id, revision)
             .await?;
         self.touch();
         Ok(json!({ "message": msg }))

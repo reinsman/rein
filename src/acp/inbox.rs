@@ -59,6 +59,7 @@ pub struct InboxMessage {
     pub id: String,
     pub session_id: String,
     pub seq: i64,
+    pub revision: i64,
     pub idempotency_key: Option<String>,
     pub sender_kind: String,
     pub sender_id: String,
@@ -156,6 +157,7 @@ fn row_to_message(row: &sqlx::sqlite::SqliteRow) -> InboxMessage {
         id: row.get("id"),
         session_id: row.get("session_id"),
         seq: row.get("seq"),
+        revision: row.get("revision"),
         idempotency_key: row.get("idempotency_key"),
         sender_kind: row.get("sender_kind"),
         sender_id: row.get("sender_id"),
@@ -278,7 +280,7 @@ pub(crate) async fn reconcile_stale_deliveries(pool: &SqlitePool) -> Result<bool
 
 pub async fn list_messages(pool: &SqlitePool, session_id: &str) -> Result<Vec<InboxMessage>> {
     let rows = sqlx::query(
-        "SELECT id,session_id,seq,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE session_id=? ORDER BY seq ASC",
+        "SELECT id,session_id,seq,revision,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE session_id=? ORDER BY seq ASC",
     )
     .bind(session_id)
     .fetch_all(pool)
@@ -302,7 +304,7 @@ pub async fn get_message(
     msg_id: &str,
 ) -> Result<InboxMessage> {
     let row = sqlx::query(
-        "SELECT id,session_id,seq,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE session_id=? AND id=?",
+        "SELECT id,session_id,seq,revision,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE session_id=? AND id=?",
     )
     .bind(session_id)
     .bind(msg_id)
@@ -363,7 +365,7 @@ pub(crate) async fn insert_message_with_delivery(
     }
     if let Some(key) = input.idempotency_key.as_deref().filter(|k| !k.is_empty())
         && let Some(existing) = sqlx::query(
-            "SELECT id,session_id,seq,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE session_id=? AND idempotency_key=?",
+            "SELECT id,session_id,seq,revision,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE session_id=? AND idempotency_key=?",
         )
         .bind(session_id)
         .bind(key)
@@ -427,7 +429,7 @@ pub(crate) async fn insert_message_with_delivery(
         );
     }
     let row = sqlx::query(
-        "SELECT id,session_id,seq,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE id=?",
+        "SELECT id,session_id,seq,revision,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE id=?",
     )
     .bind(&id)
     .fetch_one(&mut *tx)
@@ -442,6 +444,7 @@ pub async fn edit_queued_message(
     pool: &SqlitePool,
     session_id: &str,
     msg_id: &str,
+    revision: i64,
     new_body: &str,
     new_config: Option<&ConfigOverrides>,
 ) -> Result<InboxMessage> {
@@ -452,7 +455,7 @@ pub async fn edit_queued_message(
     );
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let current = sqlx::query(
-        "SELECT state, delivery_mode, config_snapshot FROM acp_inbox_messages WHERE session_id=? AND id=?",
+        "SELECT state, revision, delivery_mode, config_snapshot FROM acp_inbox_messages WHERE session_id=? AND id=?",
     )
     .bind(session_id)
     .bind(msg_id)
@@ -461,10 +464,9 @@ pub async fn edit_queued_message(
     .context("inbox message not found")?;
     let state: String = current.get("state");
     let mode: String = current.get("delivery_mode");
-    ensure!(
-        mode == "queue" && state == "queued",
-        "only unsent queued messages can be edited (current state: {state})"
-    );
+    if mode != "queue" || state != "queued" || revision != current.get::<i64, _>("revision") {
+        return Err(queue_conflict());
+    }
     let is_spec: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM acp_inbox_intents WHERE message_id=? AND spec_binding IS NOT NULL)")
         .bind(msg_id).fetch_one(&mut *tx).await?;
     if is_spec {
@@ -476,7 +478,7 @@ pub async fn edit_queued_message(
         None => current.get("config_snapshot"),
     };
     sqlx::query(
-        "UPDATE acp_inbox_messages SET body=?, config_snapshot=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE session_id=? AND id=? AND state='queued'",
+        "UPDATE acp_inbox_messages SET body=?, config_snapshot=?, revision=revision+1, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE session_id=? AND id=? AND state='queued'",
     )
     .bind(body)
     .bind(&cfg_json)
@@ -485,7 +487,7 @@ pub async fn edit_queued_message(
     .execute(&mut *tx)
     .await?;
     let row = sqlx::query(
-        "SELECT id,session_id,seq,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE id=?",
+        "SELECT id,session_id,seq,revision,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE id=?",
     )
     .bind(msg_id)
     .fetch_one(&mut *tx)
@@ -494,24 +496,33 @@ pub async fn edit_queued_message(
     Ok(row_to_message(&row))
 }
 
+fn queue_conflict() -> anyhow::Error {
+    crate::CommandError {
+        code: "CONFLICT".into(),
+        message: "队列消息已变化，请重新读取正文和版本后再操作".into(),
+    }
+    .into()
+}
+
 pub async fn withdraw_queued_message(
     pool: &SqlitePool,
     session_id: &str,
     msg_id: &str,
+    revision: i64,
 ) -> Result<InboxMessage> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let updated = sqlx::query(
-        "UPDATE acp_inbox_messages SET state='withdrawn', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE session_id=? AND id=? AND state='queued'",
+        "UPDATE acp_inbox_messages SET state='withdrawn', revision=revision+1, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE session_id=? AND id=? AND state='queued' AND revision=?",
     )
     .bind(session_id)
     .bind(msg_id)
+    .bind(revision)
     .execute(&mut *tx)
     .await?
     .rows_affected();
-    ensure!(
-        updated == 1,
-        "message cannot be withdrawn (not found or already dispatched)"
-    );
+    if updated != 1 {
+        return Err(queue_conflict());
+    }
     // A dispatch failure only blocks the rejected queue head. Explicit stops and
     // uncertain deliveries need their own user action even when the queue is empty.
     sqlx::query(
@@ -525,7 +536,7 @@ pub async fn withdraw_queued_message(
     .execute(&mut *tx)
     .await?;
     let row = sqlx::query(
-        "SELECT id,session_id,seq,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE id=?",
+        "SELECT id,session_id,seq,revision,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE id=?",
     )
     .bind(msg_id)
     .fetch_one(&mut *tx)
@@ -932,7 +943,7 @@ async fn claim_ready_message(
 ) -> Result<Option<InboxMessage>> {
     let next_row = if let Some(attempt_id) = attempt_filter {
         sqlx::query(
-            "SELECT id,session_id,seq,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE session_id=? AND delivery_mode='queue' AND state='queued' AND attempt_id=? AND task_id IS NOT NULL ORDER BY seq ASC LIMIT 1",
+            "SELECT id,session_id,seq,revision,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE session_id=? AND delivery_mode='queue' AND state='queued' AND attempt_id=? AND task_id IS NOT NULL ORDER BY seq ASC LIMIT 1",
         )
         .bind(session_id)
         .bind(attempt_id)
@@ -940,7 +951,7 @@ async fn claim_ready_message(
         .await?
     } else {
         sqlx::query(
-            "SELECT id,session_id,seq,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE session_id=? AND delivery_mode='queue' AND state='queued' AND task_id IS NULL ORDER BY seq ASC LIMIT 1",
+            "SELECT id,session_id,seq,revision,idempotency_key,sender_kind,sender_id,delivery_mode,body,config_snapshot,task_id,attempt_id,reply_to_message_id,state,protocol_message_id,turn_id,error,created_at,updated_at,delivered_at FROM acp_inbox_messages WHERE session_id=? AND delivery_mode='queue' AND state='queued' AND task_id IS NULL ORDER BY seq ASC LIMIT 1",
         )
         .bind(session_id)
         .fetch_optional(&mut **tx)
@@ -1088,6 +1099,7 @@ mod tests {
         let db = dir.path().join("previous.sqlite");
         let store = crate::store::LocalStore::open(db.clone()).await?;
         sqlx::raw_sql(r#"DROP TABLE acp_inbox_intents; DROP TABLE local_instance;
+            ALTER TABLE acp_inbox_messages DROP COLUMN revision;
             INSERT INTO local_sessions(id,agent_id,config_hash,chat_context) VALUES('s','a','x','{"spec_id":"spec"}');
             INSERT INTO acp_inbox_messages(id,session_id,seq,sender_kind,delivery_mode,body,state)
             VALUES('one','s',1,'user','queue','pending','queued'),('two','s',2,'user','queue','withdrawn','withdrawn'),
@@ -1099,6 +1111,7 @@ mod tests {
             recover_on_startup(&store.pool).await?;
             let messages = list_messages(&store.pool, "s").await?;
             assert_eq!(messages.len(), 3);
+            assert!(messages.iter().all(|message| message.revision == 1));
             assert_eq!(messages[0].state, "queued");
             assert_eq!(messages[1].state, "withdrawn");
             assert_eq!(messages[2].state, "uncertain");
@@ -1111,6 +1124,61 @@ mod tests {
             );
             store.pool.close().await;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn queue_mutations_serialize_with_claim_and_keep_revision_after_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("race.sqlite");
+        let store = LocalStore::open(db.clone()).await?;
+        let pool = &store.pool;
+        sqlx::raw_sql(
+            "INSERT INTO acp_inbox_messages(id,session_id,seq,sender_kind,delivery_mode,body,state)
+             VALUES('a','first',1,'user','queue','old','queued'),
+                   ('b','second',1,'user','queue','old','queued'),
+                   ('c','third',1,'user','queue','old','queued')",
+        )
+        .execute(pool)
+        .await?;
+        let (edit, claim) = tokio::join!(
+            edit_queued_message(pool, "first", "a", 1, "new", None),
+            claim_next_queued(pool, "first", None),
+        );
+        let claimed = claim?.unwrap();
+        if edit.is_ok() {
+            assert_eq!((claimed.body.as_str(), claimed.revision), ("new", 2));
+        } else {
+            assert_eq!((claimed.body.as_str(), claimed.revision), ("old", 1));
+        }
+        assert!(
+            withdraw_queued_message(pool, "first", "a", claimed.revision)
+                .await
+                .is_err()
+        );
+        assert!(
+            edit_queued_message(pool, "first", "a", claimed.revision, "late", None)
+                .await
+                .is_err()
+        );
+        let (withdraw, claim) = tokio::join!(
+            withdraw_queued_message(pool, "second", "b", 1),
+            claim_next_queued(pool, "second", None),
+        );
+        assert_eq!(withdraw.is_ok(), claim?.is_none());
+        let (edit, withdraw) = tokio::join!(
+            edit_queued_message(pool, "third", "c", 1, "new", None),
+            withdraw_queued_message(pool, "third", "c", 1),
+        );
+        assert_ne!(edit.is_ok(), withdraw.is_ok());
+        pool.close().await;
+        let reopened = LocalStore::open(db).await?;
+        let saved = list_messages(&reopened.pool, "third").await?.remove(0);
+        assert_eq!(saved.revision, 2);
+        assert_eq!(
+            saved.state,
+            if edit.is_ok() { "queued" } else { "withdrawn" }
+        );
         Ok(())
     }
 
@@ -1421,7 +1489,7 @@ mod tests {
         assert_eq!(m1_dup.id, m1.id);
 
         // Editing body preserves original config_snapshot!
-        let edited = edit_queued_message(pool, "s1", &m1.id, "first edited", None)
+        let edited = edit_queued_message(pool, "s1", &m1.id, m1.revision, "first edited", None)
             .await
             .unwrap();
         assert_eq!(edited.body, "first edited");
@@ -1453,7 +1521,9 @@ mod tests {
         )
         .await
         .unwrap();
-        let w = withdraw_queued_message(pool, "s1", &m2.id).await.unwrap();
+        let w = withdraw_queued_message(pool, "s1", &m2.id, m2.revision)
+            .await
+            .unwrap();
         assert_eq!(w.state, "withdrawn");
 
         // 2. Claim -> simulate crash/restart -> becomes uncertain & pauses session!

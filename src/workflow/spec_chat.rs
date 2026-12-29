@@ -438,7 +438,7 @@ impl Workflow {
     ) -> Result<Value> {
         let progress: PlanningState =
             serde_json::from_str(&read_text(&self.spec_dir(spec).join(".spec-state.json"))?)?;
-        let mut revisions = HashMap::new();
+        let mut revisions = std::collections::BTreeMap::new();
         for name in ["requirements.md", "design.md", "tasks.md"] {
             let path = self.spec_dir(spec).join(name);
             let content = if path.try_exists()? {
@@ -513,6 +513,7 @@ impl Workflow {
                     Some(&session),
                     Some(main),
                     Some(&msg),
+                    None,
                 )
                 .await?;
                 Ok(())
@@ -558,6 +559,7 @@ impl Workflow {
                 None,
                 expected_main,
                 None,
+                None,
             )
             .await;
         if let Err(error) = &result {
@@ -591,6 +593,39 @@ impl Workflow {
             .await
     }
 
+    fn direct_revision(&self, spec: &Spec, main: Option<&str>) -> Result<String> {
+        let binding = self.spec_inbox_binding(spec, &PlanningOptions::default(), None)?;
+        Ok(markdown::artifact_revision(
+            "chat",
+            &json!([binding, main]).to_string(),
+        ))
+    }
+
+    pub(crate) async fn chat_revision(&self, id: &str) -> Result<String> {
+        let state = self.state.lock().await;
+        let spec = state
+            .specs
+            .iter()
+            .find(|s| s.id == id)
+            .context("Spec not found")?;
+        self.direct_revision(spec, state.settings.main_agent.as_deref())
+    }
+
+    pub(crate) async fn checked_chat(
+        &self,
+        id: &str,
+        prompt: String,
+        request_id: String,
+        options: PlanningOptions,
+        session_id: Option<&str>,
+        revision: Option<&str>,
+    ) -> Result<crate::execution::LocalRun> {
+        self.chat_with_options_for(
+            id, prompt, request_id, options, session_id, None, None, revision,
+        )
+        .await
+    }
+
     pub async fn chat_with_options(
         &self,
         id: &str,
@@ -599,7 +634,7 @@ impl Workflow {
         options: PlanningOptions,
         session_id: Option<&str>,
     ) -> Result<crate::execution::LocalRun> {
-        self.chat_with_options_for(id, prompt, request_id, options, session_id, None, None)
+        self.chat_with_options_for(id, prompt, request_id, options, session_id, None, None, None)
             .await
     }
 
@@ -613,6 +648,7 @@ impl Workflow {
         session_id: Option<&str>,
         expected_main: Option<&str>,
         inbox: Option<&crate::acp::inbox::InboxMessage>,
+        expected_revision: Option<&str>,
     ) -> Result<crate::execution::LocalRun> {
         bounded(&prompt, 32 * 1024)?;
         ensure!(
@@ -638,6 +674,12 @@ impl Workflow {
             }),
             "Spec 会话已切换，请检查排队消息"
         );
+        if let Some(expected) = expected_revision {
+            ensure!(
+                self.direct_revision(spec, next.settings.main_agent.as_deref())? == expected,
+                "Spec 阶段、文档或主 Agent 已变化，请核对后重新发送"
+            );
+        }
         if let Some(msg) = inbox {
             let raw: Option<String> = sqlx::query_scalar("SELECT spec_binding FROM acp_inbox_intents WHERE message_id=?")
                 .bind(&msg.id).fetch_optional(&self.local.store.pool).await?.flatten();

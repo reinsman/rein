@@ -1,5 +1,6 @@
 //! Loopback-only Console and same-origin JSON API, served by reind itself.
 
+mod requests;
 use crate::{
     agents::{AgentConfig, memory},
     decision,
@@ -104,6 +105,7 @@ struct WebState {
     workflow: crate::workflow::Workflow,
     origin: String,
     stop: CancellationToken,
+    requests: requests::Requests,
     sse_hub: SseHub,
 }
 type ApiResult = std::result::Result<Json<Value>, ApiError>;
@@ -153,6 +155,7 @@ pub fn router(
         workflow,
         origin,
         stop,
+        requests: requests::Requests::default(),
         sse_hub: SseHub::default(),
     };
     Router::new()
@@ -215,7 +218,10 @@ pub fn router(
             post(update_event_subscriptions),
         )
         .route("/api/instance", get(instance_id))
-        .route("/api/run-requests/{id}", get(run_request))
+        .route(
+            "/api/run-requests/{id}",
+            get(requests::direct).delete(requests::direct),
+        )
         .route("/api/runs", post(create_run))
         .route("/api/runs/{id}", get(run))
         .route("/api/runs/{id}/fork", post(create_chat_fork))
@@ -294,7 +300,10 @@ pub fn router(
         )
         .route("/api/specs/{id}/events", get(spec_events))
         .route("/api/specs/{id}/action", post(spec_action))
-        .route("/api/specs/{id}/chat", post(spec_chat))
+        .route(
+            "/api/specs/{id}/chat",
+            get(spec_chat_revision).post(spec_chat),
+        )
         .route(
             "/api/specs/{id}/sessions",
             get(specs_history).post(specs_session),
@@ -319,6 +328,10 @@ pub fn router(
         .route(
             "/api/requirements/{id}/chat",
             get(group_history).post(post_group_chat),
+        )
+        .route(
+            "/api/requirements/{id}/chat/requests/{key}",
+            get(requests::group).delete(requests::group),
         )
         .route("/api/requirements/{id}/chat/events", get(group_events))
         .route(
@@ -755,7 +768,7 @@ async fn control_group_discussion(
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct TaskChat {
     run_id: String,
@@ -767,11 +780,20 @@ async fn task_chat(
     Path(id): Path<String>,
     Json(body): Json<TaskChat>,
 ) -> ApiResult {
-    let run = s
-        .workflow
-        .task_chat(&id, &body.run_id, body.prompt, body.request_id)
-        .await?;
-    Ok(Json(json!({"run":run})))
+    requests::submit(
+        s.clone(),
+        body.request_id.clone(),
+        format!("task/{id}"),
+        json!(&body),
+        async move {
+            let run = s
+                .workflow
+                .task_chat(&id, &body.run_id, body.prompt, body.request_id)
+                .await?;
+            Ok(Json(json!({"run":run})))
+        },
+    )
+    .await
 }
 async fn save_roles(State(s): State<WebState>, Json(settings): Json<Value>) -> ApiResult {
     s.workflow
@@ -869,23 +891,31 @@ async fn spec_action(
     s.workflow.spec_action(&id, &body.action).await?;
     Ok(Json(json!({"ok":true})))
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct SpecChat {
+    revision: Option<String>,
     prompt: String,
     request_id: String,
     session_id: Option<String>,
     #[serde(default)]
     options: crate::workflow::PlanningOptions,
 }
+async fn spec_chat_revision(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(
+        json!({"revision":s.workflow.chat_revision(&id).await?}),
+    ))
+}
 async fn spec_chat(
     State(s): State<WebState>,
     Path(id): Path<String>,
     Json(body): Json<SpecChat>,
 ) -> ApiResult {
+    requests::submit(s.clone(), body.request_id.clone(), format!("spec/{id}"), json!(&body), async move {
     Ok(Json(
-        json!({"run":s.workflow.chat_with_options(&id,body.prompt,body.request_id,body.options,body.session_id.as_deref()).await?}),
+        json!({"run":s.workflow.checked_chat(&id,body.prompt,body.request_id,body.options,body.session_id.as_deref(),body.revision.as_deref()).await?}),
     ))
+    }).await
 }
 async fn workflow_file(
     State(s): State<WebState>,
@@ -1680,6 +1710,7 @@ async fn send_session_inbox(
 }
 #[derive(Deserialize)]
 struct InboxEditBody {
+    revision: i64,
     body: String,
     #[serde(default)]
     config_snapshot: Option<crate::acp::config::ConfigOverrides>,
@@ -1691,15 +1722,30 @@ async fn edit_session_inbox(
 ) -> ApiResult {
     Ok(Json(
         s.local
-            .inbox_edit(&id, &msg_id, &edit.body, edit.config_snapshot.as_ref())
+            .inbox_edit(
+                &id,
+                &msg_id,
+                edit.revision,
+                &edit.body,
+                edit.config_snapshot.as_ref(),
+            )
             .await?,
     ))
+}
+#[derive(Deserialize)]
+struct InboxVersion {
+    revision: i64,
 }
 async fn withdraw_session_inbox(
     State(s): State<WebState>,
     Path((id, msg_id)): Path<(String, String)>,
+    Query(version): Query<InboxVersion>,
 ) -> ApiResult {
-    Ok(Json(s.local.inbox_withdraw(&id, &msg_id).await?))
+    Ok(Json(
+        s.local
+            .inbox_withdraw(&id, &msg_id, version.revision)
+            .await?,
+    ))
 }
 async fn read_session_inbox(
     State(s): State<WebState>,
@@ -1742,7 +1788,7 @@ async fn update_session_config(
             .await?,
     ))
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct CreateRun {
     agent_id: String,
     session_id: Option<String>,
@@ -1759,31 +1805,33 @@ async fn instance_id(State(s): State<WebState>) -> ApiResult {
     Ok(Json(json!({"id": id})))
 }
 
-async fn run_request(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT id,session_id FROM local_runs WHERE request_id=?",
-    ).bind(id).fetch_optional(&s.local.store.pool).await.map_err(anyhow::Error::from)?;
-    Ok(Json(json!({"run": row.map(|(id, session)| json!({"id":id,"session":session}))})))
-}
-
 async fn create_run(State(s): State<WebState>, Json(body): Json<CreateRun>) -> ApiResult {
-    let run = s
-        .local
-        .start_with_context(
-            body.agent_id,
-            body.session_id.filter(|v| !v.is_empty()),
-            body.prompt.clone(),
-            body.request_id,
-            crate::local::RunContext {
-                config: body.config,
-                session_config: body.session_config,
-                user_chat: true,
-                memory_prompt: Some(body.prompt),
-                ..Default::default()
-            },
-        )
-        .await?;
-    Ok(Json(json!({"run":run})))
+    requests::submit(
+        s.clone(),
+        body.request_id.clone(),
+        "chat".to_owned(),
+        json!(&body),
+        async move {
+            let run = s
+                .local
+                .start_with_context(
+                    body.agent_id,
+                    body.session_id.filter(|v| !v.is_empty()),
+                    body.prompt.clone(),
+                    body.request_id,
+                    crate::local::RunContext {
+                        config: body.config,
+                        session_config: body.session_config,
+                        user_chat: true,
+                        memory_prompt: Some(body.prompt),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            Ok(Json(json!({"run":run})))
+        },
+    )
+    .await
 }
 async fn run(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
     Ok(Json(
@@ -1795,7 +1843,7 @@ async fn chat_forks(State(s): State<WebState>, Path(id): Path<String>) -> ApiRes
     Ok(Json(json!(s.local.chat_forks(&id).await?)))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct SubmitChatFork {
     prompt: String,
@@ -1808,11 +1856,20 @@ async fn create_chat_fork(
     Path(id): Path<String>,
     Json(body): Json<SubmitChatFork>,
 ) -> ApiResult {
-    let (fork, run) = s
-        .local
-        .submit_chat_fork(&id, body.prompt, body.request_id, body.session_config)
-        .await?;
-    Ok(Json(json!({"fork":fork,"run":run})))
+    requests::submit(
+        s.clone(),
+        body.request_id.clone(),
+        format!("fork/{id}"),
+        json!(&body),
+        async move {
+            let (fork, run) = s
+                .local
+                .submit_chat_fork(&id, body.prompt, body.request_id, body.session_config)
+                .await?;
+            Ok(Json(json!({"fork":fork,"run":run})))
+        },
+    )
+    .await
 }
 
 #[derive(Deserialize)]

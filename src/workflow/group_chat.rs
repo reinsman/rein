@@ -341,6 +341,15 @@ impl Workflow {
             });
         let mut guard = self.state.lock().await;
         let mut tx = self.local.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if sender.is_none() {
+            let discarded: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM group_user_discards WHERE request_id=?)",
+            )
+            .bind(&request)
+            .fetch_one(&mut *tx)
+            .await?;
+            ensure!(!discarded, "群聊消息已放弃");
+        }
         if let Some((saved_id, saved_parts, author, saved_target, saved_config, saved_reply)) =
             sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)>(
                 "SELECT requirement_id,parts,agent_id,target,request_config,reply_to_message_id FROM group_messages WHERE id=?",
@@ -355,7 +364,7 @@ impl Workflow {
                     && saved_parts.as_deref() == Some(&encoded)
                     && saved_target == target
                     && saved_reply == body.reply_to_message_id
-                    && saved_config.as_deref().is_none_or(|saved| saved == configuration.as_deref().unwrap_or("null")),
+                    && saved_config.as_deref().unwrap_or("null") == configuration.as_deref().unwrap_or("null"),
                 "消息 ID 已用于其他内容"
             );
             return Ok(json!({"message_id":request}));

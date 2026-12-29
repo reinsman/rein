@@ -689,18 +689,42 @@ fn acp_chat_fork_survives_restart_and_deletes_independently() {
         let session = first["run"]["session_id"].as_str().unwrap();
         let second = h.start(agent, "later parent", Some(session));
         h.wait(&second, &["completed"]);
-        let fork = h.api(
-            "POST",
-            &format!(
-                "/api/runs/{}/fork",
-                first["run"]["run_id"].as_str().unwrap()
-            ),
-            json!({"prompt":"branch","request_id":Uuid::new_v4()}),
+        let endpoint = format!(
+            "/api/runs/{}/fork",
+            first["run"]["run_id"].as_str().unwrap()
         );
+        let refused = Uuid::new_v4();
+        h.api(
+            "DELETE",
+            &format!("/api/run-requests/{refused}"),
+            Value::Null,
+        );
+        assert_eq!(
+            h.http(
+                "POST",
+                &endpoint,
+                json!({"prompt":"late","request_id":refused})
+            )
+            .0,
+            409
+        );
+        assert_eq!(
+            h.api(
+                "GET",
+                &format!("/api/sessions/{session}/forks"),
+                Value::Null
+            ),
+            json!([])
+        );
+        let payload = json!({"prompt":"branch","request_id":Uuid::new_v4()});
+        let fork = h.api("POST", &endpoint, payload.clone());
         let branch = h.wait(&fork["run"], &["completed"]);
         let fork_id = branch["run"]["session_id"].as_str().unwrap();
         assert_ne!(fork_id, session);
         h.ok(&["daemon", "restart"]);
+        let replay = h.api("POST", &endpoint, payload.clone());
+        assert_eq!(replay["fork"]["id"], fork_id);
+        assert_eq!(replay["run"]["run_id"], fork["run"]["run_id"]);
         let next = h.start(agent, "branch continuation", Some(fork_id));
         let next = h.wait(&next, &["completed"]);
         assert_eq!(
@@ -714,6 +738,7 @@ fn acp_chat_fork_survives_restart_and_deletes_independently() {
         );
         assert!(forks.to_string().contains(fork_id));
         h.api("DELETE", &format!("/api/chat-forks/{fork_id}"), Value::Null);
+        assert_ne!(h.http("POST", &endpoint, payload).0, 200);
         assert!(
             !h.api(
                 "GET",
@@ -1195,7 +1220,18 @@ fn spec_state_from_agent_controls_phases_without_matching_confirmation_words() {
         )["run"]
             .clone()
     };
-    h.wait(&chat("先澄清", Uuid::new_v4()), &["completed"]);
+    let endpoint = format!("/api/specs/{id}/chat");
+    let revision = h.api("GET", &endpoint, Value::Null)["revision"].clone();
+    assert!(revision.is_string());
+    for _ in 0..8 {
+        assert_eq!(h.api("GET", &endpoint, Value::Null)["revision"], revision);
+    }
+    let first = h.api(
+        "POST",
+        &endpoint,
+        json!({"prompt":"先澄清","request_id":Uuid::new_v4(),"revision":revision}),
+    );
+    h.wait(&first["run"], &["completed"]);
     let directory =
         h.0.path()
             .join("specs")
@@ -1235,6 +1271,17 @@ fn spec_state_from_agent_controls_phases_without_matching_confirmation_words() {
                 .unwrap();
         saved["phase"] == "design"
     });
+    assert_ne!(h.api("GET", &endpoint, Value::Null)["revision"], revision);
+    let stale = h.http(
+        "POST",
+        &endpoint,
+        json!({"prompt":"stale","revision":revision,"request_id":Uuid::new_v4()}),
+    );
+    assert_eq!(stale.0, 400);
+    assert!(
+        stale.1["error"].as_str().unwrap().contains("Spec 阶段"),
+        "{stale:?}"
+    );
     assert_eq!(
         h.workflow()["specs"][0]["phase"],
         "requirements",
@@ -1267,7 +1314,7 @@ fn spec_state_from_agent_controls_phases_without_matching_confirmation_words() {
             json!({"prompt":"确认设计","request_id":request})
         )
         .0,
-        400
+        409
     );
     std::fs::write(directory.join("tasks.md"), " \n\t").unwrap();
     h.wait(
@@ -2619,7 +2666,7 @@ fn acp_streams_resume_after_restart_and_idempotency() {
                 json!({"agent_id":provider,"prompt":"changed","request_id":key})
             )
             .0,
-            400
+            409
         );
         let record = h.wait(&run, &["completed", "failed"]);
         assert_eq!(record["run"]["state"], "completed", "{record}");
@@ -7591,7 +7638,7 @@ fn acp_inbox_spec_queue_keeps_planning_context_and_pauses_on_revision_change() {
     }
     h.api(
         "DELETE",
-        &format!("{path}/{}", stale["id"].as_str().unwrap()),
+        &format!("{path}/{}?revision=1", stale["id"].as_str().unwrap()),
         Value::Null,
     );
     assert_eq!(
@@ -7693,7 +7740,7 @@ fn acp_inbox_spec_target_changes_pause_without_delivering() {
         let trace = std::fs::read_to_string(h.0.path().join("agent-trace.jsonl")).unwrap();
         assert!(!trace.contains("target-check"));
         let msg = message["message"]["id"].as_str().unwrap();
-        h.api("DELETE", &format!("{path}/{msg}"), Value::Null);
+        h.api("DELETE", &format!("{path}/{msg}?revision=1"), Value::Null);
         assert_eq!(
             h.api("GET", &path, Value::Null)["session_state"]["auto_dispatch_paused"],
             false
@@ -7718,11 +7765,26 @@ fn acp_inbox_intent_replay_checks_original_body_and_explicit_config() {
     conflict["config_snapshot"]["model"] = json!("large");
     assert_eq!(h.http("POST", &path, conflict).0, 400);
     let id = first["message"]["id"].as_str().unwrap();
-    h.api("PATCH", &format!("{path}/{id}"), json!({"body":"edited"}));
+    let item = format!("{path}/{id}");
+    assert_eq!(first["message"]["revision"], 1);
+    assert_eq!(h.http("PATCH", &item, json!({"body":"old client"})).0, 422);
+    assert_eq!(h.http("DELETE", &item, Value::Null).0, 400);
+    let edit = h.api("PATCH", &item, json!({"body":"edited","revision":1}));
+    assert_eq!(edit["message"]["revision"], 2);
+    assert_eq!(
+        h.http("PATCH", &item, json!({"body":"stale","revision":1}))
+            .0,
+        409
+    );
+    assert_eq!(
+        h.http("DELETE", &format!("{item}?revision=1"), Value::Null)
+            .0,
+        409
+    );
     let replay = h.api("POST", &path, body.clone());
     assert_eq!(replay["created"], false);
     assert_eq!(replay["message"]["body"], "edited");
-    h.api("DELETE", &format!("{path}/{id}"), Value::Null);
+    h.api("DELETE", &format!("{path}/{id}?revision=2"), Value::Null);
     let replay = h.api("POST", &path, body.clone());
     assert_eq!(replay["message"]["state"], "withdrawn");
     assert_eq!(
@@ -7824,7 +7886,7 @@ fn acp_inbox_crash_recovery_and_permission_change_preserve_original_intent() {
             thread::sleep(Duration::from_millis(20));
         }
         assert!(!std::fs::read_to_string(&trace).unwrap().contains(body));
-        h.api("DELETE", &format!("{path}/{id}"), Value::Null);
+        h.api("DELETE", &format!("{path}/{id}?revision=1"), Value::Null);
         h.api("POST", &format!("/api/sessions/{sid}/stop"), Value::Null);
     }
 }
@@ -8205,6 +8267,8 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
         sid1,
         q1_id,
         "first queued edited",
+        "--revision",
+        "1",
         "--json",
     ]))
     .unwrap();
@@ -8224,7 +8288,16 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
     ]))
     .unwrap();
     let q2_id = q2["message"]["id"].as_str().unwrap();
-    h.ok(&["session", "inbox", "withdraw", sid1, q2_id, "--json"]);
+    h.ok(&[
+        "session",
+        "inbox",
+        "withdraw",
+        sid1,
+        q2_id,
+        "--revision",
+        "1",
+        "--json",
+    ]);
     let q3: Value = serde_json::from_str(&h.ok(&[
         "session",
         "inbox",
@@ -10130,4 +10203,85 @@ fn system_one_live_synthetic_group_smoke() {
         "live synthetic routes verified, p50={}ms p95={}ms",
         audit["p50_ms"], audit["p95_ms"]
     );
+}
+
+#[test]
+fn user_request_discard_races_and_group_receipts_survive_restart() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "worker");
+    let project = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":project,"name":"Receipts","directories":[h.0.path()]}}),
+    );
+    let req = h.requirement(project, "first");
+    let other = h.requirement(project, "second");
+    let path = format!("/api/requirements/{req}/chat");
+    let group = Uuid::new_v4();
+    let receipt = format!("{path}/requests/{group}");
+    let payload = json!({"request_id":group,"routing":"auto","parts":[{"type":"mention","agent_id":"worker"},{"type":"text","text":" group receipt"}]});
+    let posted = h.api("POST", &path, payload.clone());
+    h.group_reply(req, &posted);
+    assert_eq!(h.api("DELETE", &receipt, Value::Null)["state"], "accepted");
+    assert_eq!(
+        h.http(
+            "GET",
+            &format!("/api/requirements/{other}/chat/requests/{group}"),
+            Value::Null
+        )
+        .0,
+        409
+    );
+    let mut changed = payload.clone();
+    changed["config"] = json!({"model":"large"});
+    assert_ne!(h.http("POST", &path, changed).0, 200);
+    let discarded = Uuid::new_v4();
+    let dropped = format!("{path}/requests/{discarded}");
+    assert_eq!(h.api("DELETE", &dropped, Value::Null)["state"], "discarded");
+    let direct = Uuid::new_v4();
+    let deleted = format!("/api/run-requests/{direct}");
+    assert_eq!(h.api("DELETE", &deleted, Value::Null)["state"], "discarded");
+    h.ok(&["daemon", "restart"]);
+    assert_eq!(
+        h.api("POST", &path, payload.clone())["message_id"],
+        posted["message_id"]
+    );
+    assert_eq!(h.api("GET", &receipt, Value::Null)["state"], "accepted");
+    let mut delayed = payload;
+    delayed["request_id"] = json!(discarded);
+    assert_ne!(h.http("POST", &path, delayed).0, 200);
+    assert_eq!(h.api("GET", &dropped, Value::Null)["state"], "discarded");
+    assert_eq!(h.api("DELETE", &deleted, Value::Null)["state"], "discarded");
+    assert_eq!(
+        h.http(
+            "POST",
+            "/api/runs",
+            json!({"agent_id":"worker","request_id":direct,"prompt":"late"})
+        )
+        .0,
+        409
+    );
+    for _ in 0..4 {
+        let id = Uuid::new_v4();
+        let status = format!("/api/run-requests/{id}");
+        let data = json!({"request_id":id,"agent_id":"worker","prompt":"race receipt"});
+        thread::scope(|scope| {
+            let submit = scope.spawn(|| h.http("POST", "/api/runs", data.clone()));
+            let decision = h.api("DELETE", &status, Value::Null);
+            let (code, body) = submit.join().unwrap();
+            let state = h.api("GET", &status, Value::Null);
+            assert_eq!(decision, state);
+            match code {
+                200 => {
+                    assert_eq!(state["state"], "accepted");
+                    assert_eq!(state["run"]["id"], body["run"]["run_id"]);
+                    h.wait(&body["run"], &["completed"]);
+                }
+                409 => assert_eq!(state["state"], "discarded"),
+                _ => panic!("{code}: {body}"),
+            }
+        })
+    }
 }

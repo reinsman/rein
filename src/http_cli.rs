@@ -361,7 +361,7 @@ pub(crate) fn route(request: &Request) -> Result<Route> {
                         segment(message_id)?
                     ),
                 ),
-                SessionInboxOps::Withdraw { id, message_id } => (
+                SessionInboxOps::Withdraw { id, message_id, .. } => (
                     DELETE,
                     format!(
                         "/api/sessions/{}/inbox/{}",
