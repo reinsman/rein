@@ -44,6 +44,7 @@ cargo +1.89.0 build --locked --bins
 cargo +1.89.0 test --locked
 cargo +1.89.0 test --locked --test cli -- --test-threads=1
 cargo +1.89.0 test --locked --manifest-path experiments/acp/Cargo.toml
+python3 -B -m unittest discover -s scripts/acceptance -v
 (cd console && npx playwright install chromium && npm run test:e2e)
 ```
 

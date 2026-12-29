@@ -1,70 +1,39 @@
 # Rein 路线图
 
-这里统一维护当前目标、优先级和验收条件。实现见[架构](architecture.md)，操作见[Agent 配置](agents.md)和[CLI](cli.md)，验证命令见[开发与验证](development.md)。完成后把稳定行为写回相应文档，结果记录在对应提交或 CI。过往计划、测试次数和一次性的环境限制不作为当前发布条件。
+本页决定优先级。[执行交接](execution/README.md)给出实现边界、复现方法与验收编号。[架构](architecture.md)、[Agent 配置](agents.md)和 [Console 集成](console-integration.md)描述当前行为。
 
-实现步骤、并行分工、故障用例与交付模板见 [ACP 执行交接](execution/README.md)。
+## 当前判断
 
-## 当前目标
+ACP 负责执行通道，Rein 管理消息身份、工作流权限和故障恢复。通用本地命令、ACP v1/v2、默认询问、目录互斥、服务端 Inbox、断线补读及跨 Agent 返修继续按[常规回归](execution/regression.md)检查。
 
-让一个未在 Rein 中预置的标准 ACP Agent 能完成注册、对话、审批、停止和恢复，并在权限允许时参与 Spec 的执行、验收与交接。用户离开 Console 后，已接受的工作仍可追踪。缺少某项可选能力时，只限制依赖它的操作。
+## 已修复的 P0 与发布检查
 
-| 已有基础 | 本轮要验证的边界 |
-| --- | --- |
-| [ACP Client](../src/acp/client.rs) 与[进程池](../src/acp/pool.rs)支持双版本协商、复用和回收 | 进程复用后权限、目录和账号仍与本轮请求一致 |
-| [Inbox](../src/acp/inbox.rs) 持久化投递，[Workflow](../src/workflow/mod.rs) 管理业务结果 | 各入口都能在断线、重试和阶段切换后还原用户意图 |
-| [会话接口](../src/local.rs)提供能力和可用操作，Console 有实时订阅 | 当前会话、待审批和后台任务不会因分页而丢失状态 |
-| [群聊路由](group-routing.md)支持可选决策服务 | 路由确认、工具审批、Agent 提问和 Spec 验收各自独立 |
+`acp@6bb7b9a` 上复现的三类问题均已实现修复。以下行为一旦回退就阻止发布。具体注入方法与逐项要求见各组检查表。
 
-## 群聊决策回归
+| 范围 | 当前行为 | 回归判据 |
+|---|---|---|
+| [G 群聊](execution/G-group.md) | 标签页保留结构化原稿、引用和请求 ID。切页或刷新后先查证 | 丢回执重试每个目标只收一次，主动再发同文使用新键 |
+| [S 普通发送](execution/S-send.md) | 可查结果、重试原消息、放弃未提交消息。已受理首轮可找回会话 | 放弃胜出后迟到请求不能执行。受理胜出时返回原结果，变更目标或配置不得重放 |
+| [Q 队列](execution/Q-queue.md) | 编辑和撤回校验版本。冲突保留本地稿，撤回正文与新输入分开 | 拒绝过期写入，不覆盖新稿，不重复派发 |
 
-在 `acp` 的 `196c779` 上，Rust 和 Console 的旧用例都因提交已移除的 `shadow` 字段收到 HTTP 422。Console 清理设置也失败。现行用例通过 `enabled` 和 `require_confirmation` 分别控制决策开关与确认策略，并单独验证旧字段被拒绝。
+查无记录时原请求仍可能在途。只有服务端确认放弃后才能排除迟到提交。已进入 Agent 且结果未知的投递仍须人工核实。
 
-按[群聊回归验证](group-routing.md#回归验证)运行三种设置，检查任务创建、启动次数、工具审批、消息重放和重启后的派发记录。
+## 端侧取舍
 
-## P0 实现与验收边界
+对照范围为 Orca 和 T3 Code 的公开提交及本地 Orca 源码，未运行两款客户端。以下只引用各提交涉及的交互。Rein 的优先级由本机复现与损失程度决定。
 
-### P0-1 先确定执行权限，再允许并发
+| 用户任务 | 参考实现与演进 | Rein 的决定 |
+|---|---|---|
+| 离开会话后继续发送 | T3 从[离开线程后队列不发送](https://github.com/pingdotgg/t3code/pull/13764)到[延迟回执不阻塞后续输入](https://github.com/pingdotgg/t3code/commit/dc2391ad5e03d13704ec624f504da16ce8b2987b)。Orca [重连后核对已确认消息](https://github.com/stablyai/orca/pull/28993) | 保留服务端 FIFO。G/S 解决提交身份跨页面丢失。允许继续编辑，不把敲回车解释成授权重发旧稿 |
+| 撤回、修改、恢复输入 | T3 [草稿容量不足时保留退回内容](https://github.com/pingdotgg/t3code/commit/a23742aca439c86a33304266b1e505f1bd3a0afc)，Orca [队列按钮反馈对应动作](https://github.com/stablyai/orca/commit/100b6b1efe1508d6a2c70945417e4fd8e4a26d23) | Q 保住新旧两份内容，冲突时给出比较和恢复入口。单纯增加动画无法避免数据丢失 |
+| 停止、等待与接管 | T3 [Stop 收尾时处理新回答](https://github.com/pingdotgg/t3code/commit/66e6c4f3064bf894a6072e6e87a9e8d3b0734731)，Orca [区分队列被阻塞和正在工作](https://github.com/stablyai/orca/commit/b53c1b39e71c1db3a331dc031a8835cb53fec6cc)、[统一待用户操作卡片](https://github.com/stablyai/orca/commit/c2358b0e792f32c28a4c15e9a14d9c9a395f48fd) | 保留审批、提问、路由确认与 Review 的独立权限。暂停队列与显式新发分开展示 |
+| 切换 Agent 与诊断 | Orca [切换后首条消息采用新 Agent 模型](https://github.com/stablyai/orca/commit/da3ca121fe9ee96a7a73c81dc71839f68f109ee7)，T3 [指出 ACP 拒绝 MCP 的具体原因](https://github.com/pingdotgg/t3code/commit/c36acf6adfafc6421c925b7b77b79b0778e4b626) | S 固定旧请求配置和目标。新请求读取新目标的有效配置。保持通用能力协商，禁止在业务层通过品牌猜能力 |
 
-[执行计划](../src/agents/permissions.rs)记录权限来源、审批、原生模式、绕过、隔离和锁。新 Agent 默认请求审批。继承的绕过参数只适用于显式全权限，收紧策略需要更换进程。原生模式由实际会话协商和回读，运行中发生漂移会停止投递。未验证隔离的本机进程独占关联目录，强制隔离请求在启动前被拒绝。验收应核对实际启动参数、进程身份、审批回包和临时文件写入。
+## P1 与范围
 
-### P0-2 让已排队成为服务端承诺
+- **暂停时的发送选择**。实测 Stop 保留队首，显式 POST 普通 Run 仍可执行，新消息实收 1 次，旧消息仍为 queued。当前 Stop 暂停自动派发。给输入框标明“立即新发”与“恢复排队”的顺序影响，不默认替用户恢复。若发现未操作就自动派发，按 B5 回归失败阻止发布。
+- **交接可核对**。从收据打开目录、Handoff、验证输出，区分 Agent 报告与工作区实际差异。优先提供查看和复制，再考虑 worktree 与回滚。
+- **接入体验**。展示本次实际模型、身份、可选能力拒绝原因与重新探测入口。区分锁与文件隔离。附件、命令菜单和批量队列操作后移。
+- **暂缓** 新增品牌直连、商店和自动安装、完整 Git 客户端与移动端。缺少 ACP 的 Agent 优先通过外部适配器验证，不能以品牌开关跳过协议或权限检查。
 
-[Inbox](../src/acp/inbox.rs)以会话和原始意图去重。浏览器保留待确认请求的 ID 与摘要，断线或切换至空闲后按原键查询。刷新后可核实并放弃未入箱的提交。Spec 投递绑定会话、主 Agent、阶段、文档版本和规划选项，任务投递绑定当前尝试。派发前重新校验，目标变化时暂停。协议结果未知时等待人工确认。验收应对照请求、入箱、实际接收、Run 和业务收据。
-
-### P0-3 当前会话不能被其他会话挤出实时更新
-
-[共享事件流](../src/web.rs)单独覆盖活跃 Run 和选中会话，最近列表保留分页。浏览器按版本和事件序号合并，断线和页面重新可见时同步快照。待处理入口按业务 ID 定位审批、提问、群聊确认和 Spec 验收。验收应让旧 Run 在 21 条新记录之后发起审批并完成，核对两个窗口和 CLI。
-
-### P0-4 新 Agent 从注册到第一轮可诊断
-
-[接入诊断](agents.md#接入诊断)区分注册、启动、握手、建会话和首次回复。Probe 只验证连接和建会话，用户发送消息后再记录首次回复。命令、目录、参数、身份和二进制变化会影响缓存。真实 Agent 的协议、恢复能力与业务交接须在授权环境中单独实测。[验收脚本](../scripts/acceptance/README.md)只运行已安装的 CLI，跳过项单列。
-
-## 验收方式
-
-按能力选择样本。某一品牌缺凭据只说明该组合未验证。若本次明确承诺支持该组合，就需要单独给出实测证据。
-
-| 场景 | 最低可观察结果 |
-| --- | --- |
-| 真实 v1 和 v2 各一条路径 | 首轮真实回复、停止、再发、重连后历史连续。仅已验证 v2 可 Steer，v1 明示可排队 |
-| 无预置类型的本地命令 | 无需改代码即可对话。缺模式、额度或恢复能力时说明限制，不伪造可用值 |
-| 两个不同 Agent 协作 | A 产出交接，B 按相同 Spec 版本验收，失败可返修。旧 Attempt 的迟到收据不能结算新任务 |
-| 故障注入 | 断网、进程退出、响应丢失、审批过期可重复模拟。核对 SQLite、Agent 实收和界面，不自动重发结果未知的消息 |
-
-每次候选验证记录提交及工作树差异、Agent 与适配器版本、实际协议、场景、结果及脱敏证据。将“通过、失败、环境阻塞、未测”分开。可复用[现有验收脚本](../scripts/acceptance/README.md)，脚本特定的账号依赖只适用于对应场景。
-
-## 后续与范围
-
-- **P1** 让用户从任务收据定位工作目录、文件变化和验证结果。区分 Agent 上报的 Diff 与实际工作区差异。再按需求增加可选 worktree、附件、斜杠命令和交接预览。
-- **保持边界** 业务层使用统一能力和会话状态。标准 ACP 为默认路径，已知差异集中在启动参数、能力解释和事件转换。每条兼容规则附适用版本、回归用例与移除条件。
-- **本轮暂缓** 扩展决策路由、品牌开关、自动安装、原生历史导入、完整 Git 客户端和移动端。
-
-## 对照 Git 历史后的取舍
-
-| 项目 | 历史观察 | 对 Rein 的决定 |
-| --- | --- | --- |
-| T3 Code 发送 | 9 月 [浏览器排队](https://github.com/pingdotgg/t3code/pull/11673) 和 [Queue/Steer](https://github.com/pingdotgg/t3code/pull/11964)，9/26 [修复离开线程不发送](https://github.com/pingdotgg/t3code/pull/13764)，10 月 [恢复暂停的队列](https://github.com/pingdotgg/t3code/pull/21473)。[现有交互](https://github.com/pingdotgg/t3code/blob/41d71e9a9237f83795810c5610ff0e04af84fbb6/docs/user/composer.md)将在线队列放在服务端 | 优先消除 Spec 浏览器队列。快捷键、排序和批量操作后移 |
-| T3 Code 接入 | 10/5 [本地命令](https://github.com/pingdotgg/t3code/pull/16021)，11/25 [按线程目录处理审批](https://github.com/pingdotgg/t3code/pull/43046)，12/1 [Grok 转 SDK](https://github.com/pingdotgg/t3code/pull/46363)，12/23 [移动端 Registry 与手动注册](https://github.com/pingdotgg/t3code/pull/64206)。[接入文档](https://github.com/pingdotgg/t3code/blob/41d71e9a9237f83795810c5610ff0e04af84fbb6/docs/user/providers-acp.md)区分原生沙箱和客户端审批 | 通用接入先做本地命令。暂缓商店、自动下载和原生协议。若未来必须覆盖没有 ACP 的 Agent，优先外置桥接并明确缺失能力 |
-| Orca 接入 | 10/5 [独立 ACP 层](https://github.com/stablyai/orca/pull/24990)，随后 [Grok](https://github.com/stablyai/orca/pull/25225)、[OpenCode](https://github.com/stablyai/orca/pull/25845) 和 [Antigravity](https://github.com/stablyai/orca/pull/28595)。另有 [Pi RPC](https://github.com/stablyai/orca/pull/25851) | 允许少量版本化兼容规则，限制在启动模板、能力解释和事件转换。未知 Agent 走标准路径，业务层不得按品牌分支 |
-| Orca 正确性 | [用户提问不自动审批](https://github.com/stablyai/orca/pull/28449)、[旧主机不得放宽权限](https://github.com/stablyai/orca/pull/29442)、[分页重连后结算已确认消息](https://github.com/stablyai/orca/pull/28993)、[修正工作中状态](https://github.com/stablyai/orca/pull/30134) | 对声明使用扩展的 Agent，先区分审批和用户问题。用户问题不得自动作答。区分等待目录、等待容量、已送达、运行、等人、后台活动、任务有收据。只在确实需要人时提醒 |
-
-参考范围为 Orca `04ce3d3891` 与 T3 Code `41d71e9a9` 的仓库记录和文档，未对两个客户端做实机对测。
+按[交付要求](execution/README.md)分别记录候选、实测证据、跳过与未测场景。

@@ -308,15 +308,15 @@ rein session inbox list SESSION_ID --json
 rein session inbox send SESSION_ID '下一轮执行' --mode queue --idempotency-key UUID
 rein session inbox send SESSION_ID '补充当前指导' --mode steer
 rein session inbox send SESSION_ID '状态通知' --mode notify
-rein session inbox edit SESSION_ID MESSAGE_ID '修改后的正文'
-rein session inbox withdraw SESSION_ID MESSAGE_ID
+rein session inbox edit SESSION_ID MESSAGE_ID '修改后的正文' --revision 1
+rein session inbox withdraw SESSION_ID MESSAGE_ID --revision 2
 rein session inbox read SESSION_ID MESSAGE_ID
 rein session inbox resolve SESSION_ID MESSAGE_ID --action confirmed
 rein session stop SESSION_ID
 rein session inbox resume SESSION_ID
 ```
 
-排队消息由服务端持久保存。重试请沿用原 `idempotency_key`、正文、发送模式和显式配置。按 `GET /api/sessions/{id}/inbox/intent/{key}` 查询原消息，未找到时返回 `message: null`。编辑、撤回后重放原请求会读取当前状态。明确再发同文时使用新键。派发和恢复时均会检查当前执行计划。收紧权限或要求文件隔离后，旧快照与当前约束冲突时保留原消息并暂停，查看 Inbox 的 pause_reason 后撤回并重新确认。Spec 队列在派发前核对主 Agent、会话、阶段和文档版本。变更后请撤回旧消息，检查新目标后重新发送。结果未知时先确认送达情况，再恢复队列。
+排队消息由服务端持久保存。重试请沿用原 `idempotency_key`、正文、发送模式和显式配置。按 `GET /api/sessions/{id}/inbox/intent/{key}` 查询原消息，未找到时返回 `message: null`。编辑、撤回后重放原请求会读取当前状态。编辑和撤回必须传入刚读取的消息 revision（示例从 1 编辑到 2），不能使用排序号 seq。每次修改版本加一。旧客户端缺版本时写入失败，冲突后重新列出消息，核对当前正文与状态后再决定是否提交。明确再发同文时使用新键。派发和恢复时均会检查当前执行计划。收紧权限或要求文件隔离后，旧快照与当前约束冲突时保留原消息并暂停，查看 Inbox 的 pause_reason 后撤回并重新确认。Spec 队列在派发前核对主 Agent、会话、阶段和文档版本。变更后请撤回旧消息，检查新目标后重新发送。结果未知时先确认送达情况，再恢复队列。
 
 
 Queue 保存提交时配置快照；Steer 只在已验证的活跃 v2 连接发送追加 Prompt，不中断当前工作。Notify 保留为未读通知，不唤醒 Agent。Stop 暂停自动投递并保留未发送消息。重启后未知投递需使用 `resolve` 确认或丢弃，再 `resume`。

@@ -44,13 +44,19 @@ Console 通过同源检查，Agent CLI 通过 HTTP Bearer 令牌按轮授权。�
 
 ## 对话与待处理事项
 
-共享 SSE 通过 `POST /api/events/subscriptions` 更新当前连接的 `agents`、`sessions`、`specs` 和 `groups`。选中的会话和活跃执行独立于最近列表。订阅成功后补读快照，增量按 Run 版本、尝试和序号合并。断线、窗口重新显示和订阅失败后会重新同步。遇到缺口时按 Run ID 补读。待处理事件 `pending-actions` 包含审批、用户提问、群聊确认和 Spec 验收，关闭或已处理的条目随状态更新移除。
+共享 SSE 通过 `POST /api/events/subscriptions` 更新当前连接的 `agents`、`sessions`、`specs` 和 `groups`。选中的会话和活跃执行独立于最近列表。订阅成功后补读快照，增量按 Run 版本、尝试和序号合并。断线、窗口重新显示和订阅失败后会重新同步。遇到缺口时按 Run ID 补读。待处理事件 `pending-actions` 包含审批、用户提问、群聊确认和 Spec 验收，关闭或已处理的条目随状态更新移除。侧栏仅显示工具审批、用户提问和群聊确认，Spec 验收保留在详情中。
 
 在会话执行中，Queue、Steer 和 Notify 使用 `POST /api/sessions/{id}/inbox`。首次提交生成 `idempotency_key`，网络中断时可通过 `GET /api/sessions/{id}/inbox/intent/{key}` 查找本机用户的原消息。浏览器在当前标签页按本机实例和会话保留请求标识、摘要和待确认正文。私聊和任务聊天在选择发送方式前先查询待确认意图，即使原轮次已结束。确认原消息后清空匹配的草稿，保留新输入。
 
 刷新后自动核对待确认记录。若未查到消息或查询失败，仅在输入框为空时恢复原稿，不自动发送。点击「放弃待确认消息」调用 `DELETE /api/sessions/{id}/inbox/intent/{key}`。服务端将放弃与入箱串行处理。已入箱时返回原消息，否则持久化该会话下的放弃记录，拒绝同键迟到请求。网络失败保留待确认项。
 
 普通发送在 POST 前按 `GET /api/instance` 返回的实例 ID 与草稿范围，在当前标签页的 sessionStorage 暂存请求 ID、原稿、目标和配置。重试先查询 `GET /api/run-requests/{id}`，既有会话已受理的请求不会改投 Queue。需要重发时复用原 ID。待确认内容在确认后移除，关闭标签页后不保证恢复。
+
+待确认时可查结果、重试原消息或放弃未提交消息。普通发送、任务、Spec 和 Fork 共用 `GET /api/run-requests/{id}`。群聊使用 `GET /api/requirements/{id}/chat/requests/{key}`。同路径 DELETE 只裁决未提交请求，不会停止已受理执行。
+
+- `missing` 表示尚未找到，不能排除在途提交。`discarded` 表示服务端已持久化放弃，后续同键提交被拒绝。`accepted` 表示已受理，普通发送返回原 Run 和会话标识，不代表 Agent 已完成。
+- 普通发送同键重放校验入口、目标、正文与显式配置。不同意图返回 409。旧记录缺摘要时返回 `legacy`，新记录已删除时返回 `deleted`，均不得自动重发。Console 提交 Spec 前通过 `GET /api/specs/{id}/chat` 取得 revision，重试沿用原值，阶段或材料变化后需重新核对。
+- 队列编辑 PATCH 正文中传 `body` 和整数 `revision`，撤回用 `DELETE /api/sessions/{sid}/inbox/{id}?revision=N`。两者仅接受当前版本的 queued 消息。冲突返回 409，重新读取后核对，不能自动覆盖。撤回正文以服务端为准，输入框有新稿时单独提供复制。操作回包丢失后先查询状态。
 
 ## Spec 面板与需求群聊的 SSE
 

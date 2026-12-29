@@ -1,4 +1,4 @@
-# Phase 8.7 production acceptance
+# Local ACP acceptance
 
 These scripts call the current production `rein` CLI and `reind` daemon, with real ACP agents. They need existing agent authentication and can consume account quota. Each invocation uses a new temporary Rein home, project directory and loopback port. The scripts stop their own daemon and remove their temporary data. Capture stdout and the exit code to retain acceptance evidence. The failure path reports workflow progress and the relative Handoff inventory without copying database contents or agent logs.
 
