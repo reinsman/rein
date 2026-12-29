@@ -422,10 +422,11 @@ export const workflowService = {
       config?: ConfigOverrides
     },
     session_id?: string,
+    revision?: string,
   ) {
     const response = await request<{ run: Parameters<typeof toUpdate>[0]['run'] }>(
       `/api/specs/${id}/chat`,
-      { method: 'POST', body: JSON.stringify({ prompt, request_id, options, session_id }) },
+      { method: 'POST', body: JSON.stringify({ prompt, request_id, options, session_id, revision }) },
     )
     return {
       run: toUpdate({

@@ -1,3 +1,4 @@
+import {RequestNotice} from './RequestNotice'
 import { ComposerConfig } from './ComposerConfig'
 import { ComposerPlusMenu } from './ComposerPlusMenu'
 import type { ConfigOverrides } from '../services/acpConfig'
@@ -81,6 +82,7 @@ import { RunChanges } from './RunChanges'
 import { TaskArtifactSummary } from './HandoffLinks'
 import { chatEnter, steerShortcut, useChatDraft } from './chatDraft'
 import { SessionInboxPanel } from './SessionInboxPanel'
+import { type RequestAction } from './requestSlot'
 import { useDirectIntent } from './directIntent'
 import { useSessionInbox } from './sessionInbox'
 import { SessionUsageBadge } from './UsageIndicator'
@@ -233,7 +235,7 @@ export function AgentChat({
   const historyButton = useRef<HTMLButtonElement>(null)
   const [starting, setStarting] = useState(false)
   const [cancelling, setCancelling] = useState<string>()
-  const sendIntent = useDirectIntent(draftKey, restoreDraft)
+  const direct = useDirectIntent(draftKey, restoreDraft, draft, spec?.id)
   const log = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const freshSession = useRef(!contextId && selectedSession === '')
@@ -661,7 +663,7 @@ export function AgentChat({
       restoreScroll.current = null
     } else if (followBottom.current) panel.scrollTop = panel.scrollHeight
   }, [records, session, sessionMessages.length, historyOpen])
-  async function postChat(text: string, requestId: string, config: ConfigOverrides = {}, target = session) {
+  async function postChat(text: string, requestId: string, config: ConfigOverrides = {}, target = session, revision?: string) {
     if (spec && hasUnsavedSpec?.()) {
       throw new Error('请先保存右侧 Spec 草稿，再继续对话或确认阶段。')
     }
@@ -678,6 +680,7 @@ export function AgentChat({
             requestId,
             { session_config: config },
             target,
+            revision,
           )
         : await localService.create(agent.id, target, text, requestId, target ? undefined : config))
     if (submittedFork) onForkSubmitted?.(submittedFork.fork)
@@ -696,35 +699,54 @@ export function AgentChat({
       ? `agent:${agent.id}:${response.run.sessionId}`
       : draftKey
   }
-  async function send(steer = false) {
+  async function send(steer = false, action?: RequestAction) {
     const text = spec ? draft : draft.trim()
     if (
-      !text.trim() ||
+      (!action && !text.trim()) ||
       readOnly ||
       switching ||
       loading ||
       sending ||
-      !agent.online ||
+      (!action && !agent.online) ||
       (steer && !canGuide)
     )
       return
-    if (spec && hasUnsavedSpec?.()) {
+    if (!action && spec && hasUnsavedSpec?.()) {
       setError('请先保存右侧 Spec 草稿，再继续对话或确认阶段。')
       return
     }
     const limit = contextId && !steer ? 32 : 48
-    if (new TextEncoder().encode(text).length > limit * 1024) {
+    if (!action && new TextEncoder().encode(text).length > limit * 1024) {
       setError(`消息不能超过 ${limit} KiB，请缩短后重试。`)
       return
     }
     setError('')
     setSending(true)
     try {
-      const result = await sendIntent(text, branchSession ?? session, draftConfig,
+      const result = await direct.send(
+        text,
+        branchSession ?? session,
+        draftConfig,
         () => inbox.submit({ delivery_mode: steer ? 'steer' : 'queue', body: text }),
-        (saved) => postChat(saved.body, saved.id, saved.config, saved.target),
+        (saved) => postChat(saved.body, saved.id, saved.config, saved.target, saved.revision),
+        action,
+        async (receipt) => {
+          if (sessionRef.current !== session) return
+          if (fork && !fork.id) {
+            const forks = await localService.chatForks(fork.source_session_id)
+            const created = forks.find((item) => item.id === receipt.session)
+            if (!created) throw new Error('原分支已不可用，请检查历史。')
+            onForkSubmitted?.(created)
+          }
+          if (sessionRef.current !== session) return
+          freshSession.current = false
+          chooseSession(receipt.session, false)
+          void loadHistory.current(receipt.session, false, true)
+          return !fork && !contextId ? `agent:${agent.id}:${receipt.session}` : draftKey
+        },
       )
-      if (result.confirmed) finishSend(result.nextKey)
+      if (result.notice) setError(result.notice)
+      if (result.confirmed) finishSend(result.nextKey, result.submitted)
     } catch (failure) {
       setError(
         failure instanceof Error
@@ -1293,7 +1315,8 @@ export function AgentChat({
             </Button>
           </div>
         )}
-        <SessionInboxPanel
+        {direct.pending && !sending && <RequestNotice text={direct.pending.body} busy={sending} act={action=>void send(false,action)} />}
+          <SessionInboxPanel key={inboxSessionId}
             pendingMessages={inbox.pendingMessages}
             notifications={inbox.notifications}
             sessionState={inbox.sessionState}
@@ -1310,10 +1333,9 @@ export function AgentChat({
             checking={inbox.checking}
             onDiscardPending={inbox.discardPending}
             onEdit={inbox.editMessage}
-            onWithdraw={async (id) => {
-              const text = await inbox.withdrawMessage(id)
-              if (text) setDraft(draft ? `${text}\n\n${draft}` : text)
-            }}
+            onWithdraw={inbox.withdrawMessage}
+            withdrawn={inbox.withdrawn}
+            onDismiss={inbox.dismissWithdrawal}
             onResolve={inbox.resolveUncertain}
             onResume={inbox.resume}
           />

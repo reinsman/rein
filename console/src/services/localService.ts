@@ -69,6 +69,7 @@ export type InboxSubmission = {
   attempt_id?: string
 }
 export type InboxMessageRecord = {
+  revision: number
   id: string
   session_id: string
   seq: number
@@ -643,15 +644,15 @@ export const localService = {
       { method: 'POST', body: JSON.stringify(payload) },
     )
   },
-  editInbox(sessionId: string, messageId: string, body: string) {
+  editInbox(sessionId: string, messageId: string, revision: number, body: string) {
     return request<{ message: InboxMessageRecord }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/inbox/${encodeURIComponent(messageId)}`,
-      { method: 'PATCH', body: JSON.stringify({ body }) },
+      { method: 'PATCH', body: JSON.stringify({ body, revision }) },
     )
   },
-  withdrawInbox(sessionId: string, messageId: string) {
+  withdrawInbox(sessionId: string, messageId: string, revision: number) {
     return request<{ message: InboxMessageRecord }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/inbox/${encodeURIComponent(messageId)}`,
+      `/api/sessions/${encodeURIComponent(sessionId)}/inbox/${encodeURIComponent(messageId)}?revision=${revision}`,
       { method: 'DELETE' },
     )
   },

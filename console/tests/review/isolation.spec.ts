@@ -40,6 +40,12 @@ test('A3 - new isolation requirement pauses the old queue before dispatch', asyn
     }),
   )
   expect((await inbox()).deliveries).toHaveLength(0)
-  expect((await request.delete(url + '/' + paused.messages[0].id)).ok()).toBeTruthy()
+  expect(
+    (
+      await request.delete(
+        url + '/' + paused.messages[0].id + '?revision=' + paused.messages[0].revision,
+      )
+    ).ok(),
+  ).toBeTruthy()
   expect((await inbox()).session_state.auto_dispatch_paused).toBe(false)
 })

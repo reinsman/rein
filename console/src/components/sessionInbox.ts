@@ -6,6 +6,7 @@ import {
   type InboxSubmission,
   type SessionInboxSnapshot,
 } from '../services/localService'
+import { useTabValue, storeTabValue } from './requestSlot'
 import { sseHub } from '../services/sseHub'
 
 type PendingIntent = { id: string; digest: string; bodyDigest?: string; draft?: string }
@@ -245,32 +246,62 @@ export function useSessionInbox(
   const paused = Boolean(sessionState?.auto_dispatch_paused)
   const pauseReason = sessionState?.pause_reason ?? null
 
-  async function editMessage(messageId: string, body: string) {
-    if (!sessionId) return
+  // Keep a receipt pointer, not a second copy of the queue body. A reload can
+  // finish a withdrawal even if DELETE committed just before the connection died.
+  const receiptKey = intentKey && 'rein:withdraw:' + intentKey
+  const receipts: Record<string, number> = JSON.parse(useTabValue(receiptKey) || '{}')
+  const withdrawn = messages.filter(
+    (m) => m.state === 'withdrawn' && receipts[m.id] + 1 === m.revision,
+  )
+  const recordWithdrawal = useCallback(
+    (id: string, revision?: number) => {
+      const saved = JSON.parse(sessionStorage.getItem(receiptKey) || '{}')
+      if (revision === undefined) delete saved[id]
+      else saved[id] = revision
+      storeTabValue(receiptKey, Object.keys(saved).length ? JSON.stringify(saved) : null)
+    },
+    [receiptKey],
+  )
+  const recovered = withdrawn[0]
+  useEffect(() => {
+    if (!receiptKey || !recovered || busyId) return
+    if (!draft) restoreDraft(recovered.body)
+    if (draft === recovered.body) recordWithdrawal(recovered.id)
+  }, [recovered, draft, receiptKey, restoreDraft, busyId, recordWithdrawal])
+
+  async function editMessage(messageId: string, revision: number, body: string): Promise<boolean> {
+    if (!sessionId) return false
     setBusyId(messageId)
     setInboxError('')
     try {
-      await localService.editInbox(sessionId, messageId, body)
+      await localService.editInbox(sessionId, messageId, revision, body)
       await reload()
+      return true
     } catch (err) {
+      const latest = await localService.sessionInbox(sessionId).catch(() => null)
+      const saved = latest?.messages.find((m) => m.id === messageId)
+      await reload()
+      if (!(err instanceof HttpError) && saved?.revision === revision + 1 && saved.body === body)
+        return true
       setInboxError(err instanceof Error ? err.message : '编辑排队消息失败')
+      return false
     } finally {
       setBusyId(null)
     }
   }
 
-  async function withdrawMessage(messageId: string): Promise<string | null> {
-    if (!sessionId) return null
-    const existing = messages.find((m) => m.id === messageId)
+  async function withdrawMessage(messageId: string, revision: number) {
+    if (!sessionId || !receiptKey) return
     setBusyId(messageId)
     setInboxError('')
+    recordWithdrawal(messageId, revision)
     try {
-      await localService.withdrawInbox(sessionId, messageId)
+      await localService.withdrawInbox(sessionId, messageId, revision)
       await reload()
-      return existing?.body ?? null
     } catch (err) {
-      setInboxError(err instanceof Error ? err.message : '撤回排队消息失败')
-      return null
+      if (err instanceof HttpError && err.status < 500) recordWithdrawal(messageId)
+      await reload()
+      setInboxError(err instanceof HttpError ? err.message : '撤回回执中断，请核对队列状态。')
     } finally {
       setBusyId(null)
     }
@@ -353,6 +384,8 @@ export function useSessionInbox(
     reload,
     editMessage,
     withdrawMessage,
+    withdrawn,
+    dismissWithdrawal: (id: string) => recordWithdrawal(id),
     resolveUncertain,
     readNotification,
     stopBackground,

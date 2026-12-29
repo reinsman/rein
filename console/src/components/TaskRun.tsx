@@ -1,3 +1,4 @@
+import {RequestNotice} from './RequestNotice'
 import { ComposerConfig } from './ComposerConfig'
 import { ComposerPlusMenu } from './ComposerPlusMenu'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -19,6 +20,7 @@ import { AgentAvatar, ChatSendButton } from './shared'
 import { preferencesService } from '../services/preferences'
 import { chatEnter, steerShortcut, useChatDraft } from './chatDraft'
 import { SessionInboxPanel } from './SessionInboxPanel'
+import { type RequestAction } from './requestSlot'
 import { useDirectIntent } from './directIntent'
 import { useSessionInbox } from './sessionInbox'
 import { SessionUsageBadge } from './UsageIndicator'
@@ -49,7 +51,7 @@ export function TaskRun({
   const [error, setError] = useState('')
   const [sendError, setSendError] = useState('')
   const [stopping, setStopping] = useState(false)
-  const sendIntent = useDirectIntent(`task:${task.id}`, restoreDraft)
+  const direct = useDirectIntent(`task:${task.id}`, restoreDraft, draft)
   const refresh = useRef<(runId?: string, reloadSession?: boolean) => Promise<void>>(async () => {})
   const reopenedWhileSending = useRef(sending)
   const loadOlder = useRef<() => Promise<void>>(async () => {})
@@ -180,11 +182,11 @@ export function TaskRun({
     })
     await refresh.current(run.run_id)
   }
-  async function send(steer = false) {
-    if (!current || sending || stopping || (steer ? !canGuide : !canSend)) return
+  async function send(steer = false, action?: RequestAction) {
+    if (!current || sending || stopping || (!action && (steer ? !canGuide : !canSend))) return
     const text = draft
-    if (!text.trim()) return
-    if (new TextEncoder().encode(text).length > 48 * 1024) {
+    if (!action && !text.trim()) return
+    if (!action && new TextEncoder().encode(text).length > 48 * 1024) {
       setSendError('消息不能超过 48 KiB，请缩短后重试。')
       return
     }
@@ -192,20 +194,26 @@ export function TaskRun({
     setSending(true)
     try {
       followBottom.current = true
-      const result = await sendIntent(text, id ?? undefined, undefined,
-        () => inbox.submit({
-          delivery_mode: steer ? 'steer' : 'queue',
-          body: text,
-          task_id: task.status === 'running' ? task.id : undefined,
-        }),
+      const result = await direct.send(
+        text,
+        id ?? undefined,
+        undefined,
+        () =>
+          inbox.submit({
+            delivery_mode: steer ? 'steer' : 'queue',
+            body: text,
+            task_id: task.status === 'running' ? task.id : undefined,
+          }),
         async (saved) => {
           await postChat(saved.body, saved.id, saved.target)
           return undefined
         },
+        action,
       )
+      if (result.notice) setSendError(result.notice)
       if (!result.confirmed) return
       if (steer) await refresh.current()
-      finishSend()
+      finishSend(undefined, result.submitted)
     } catch (failure) {
       setSendError(
         failure instanceof Error
@@ -349,7 +357,8 @@ export function TaskRun({
       </div>
       <div className="task-session-composer">
         {sendError && <Alert severity="error">{sendError}</Alert>}
-        <SessionInboxPanel
+        {direct.pending && !sending && <RequestNotice text={direct.pending.body} busy={sending} act={action=>void send(false,action)} />}
+          <SessionInboxPanel key={current?.run.sessionId}
           pendingMessages={inbox.pendingMessages}
             notifications={inbox.notifications}
             sessionState={inbox.sessionState}
@@ -366,11 +375,10 @@ export function TaskRun({
           checking={inbox.checking}
           onDiscardPending={inbox.discardPending}
           onEdit={inbox.editMessage}
-          onWithdraw={async (msgId) => {
-            const text = await inbox.withdrawMessage(msgId)
-            if (text) setDraft(draft ? `${text}\n\n${draft}` : text)
-          }}
-          onResolve={inbox.resolveUncertain}
+          onWithdraw={inbox.withdrawMessage}
+            withdrawn={inbox.withdrawn}
+            onDismiss={inbox.dismissWithdrawal}
+            onResolve={inbox.resolveUncertain}
           onResume={inbox.resume}
         />
         <Paper

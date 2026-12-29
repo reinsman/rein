@@ -62,14 +62,14 @@ export function useChatDraft(key: string) {
     if (handled) event.preventDefault()
     return handled
   }
-  function finishSend(nextKey = key) {
-    if (draft.trim()) pushInputHistory(`chat:${key}`, draft)
+  function finishSend(nextKey = key, submitted = draft) {
+    if (submitted.trim()) pushInputHistory(`chat:${key}`, submitted)
     history.reset()
     setDrafts((previous) => {
       const current = previous.get(key)
       const destination = previous.get(nextKey) ?? emptyDraft
       if (!current?.text) return previous
-      const edited = current.text !== draft
+      const edited = current.text !== submitted
       if (edited && (nextKey === key || destination.text)) return previous
       const next = new Map(previous)
       writeDraft(next, key, { ...current, text: '' })

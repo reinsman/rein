@@ -277,14 +277,25 @@ for (const terminal of ['completed', 'failed']) {
       ).ok(),
     ).toBeTruthy()
     const input = detail.getByRole('textbox', { name: '给任务 Agent 发消息', exact: true })
+    // The original completed run may already render "Hello 1".
+    const reply = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && r.url().endsWith(`/api/tasks/${task.id}/chat`),
+    )
     await input.fill('请说明刚才发生了什么。')
     await detail.getByRole('button', { name: '发送消息', exact: true }).click()
+    const response = await reply
+    expect(response.ok()).toBe(true)
+    const { run } = await response.json()
+    await expect
+      .poll(async () => (await (await request.get(`/api/runs/${run.run_id}`)).json()).run.state)
+      .toBe('completed')
     await expect(detail.getByText(/^Hello [12]$/).last()).toBeVisible()
     const history = await (
       await request.get(`/api/agents/${provider}/history?session_id=${original.session_id}`)
     ).json()
     expect(history.runs).toHaveLength(2)
     expect(history.runs[0].run).toMatchObject({
+      run_id: run.run_id,
       session_id: original.session_id,
       acp_session_id: original.acp_session_id,
       working_directory: original.working_directory,
