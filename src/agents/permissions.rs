@@ -148,11 +148,20 @@ impl ExecutionPlan {
         } else {
             (native_mode(options, requested), "policy")
         };
-        let launch_args =
-            super::type_defaults::effective_launch_args(agent, inherited.unwrap_or_default());
+        let provider_bypass = if full && inherited.is_none() && !manual_bypass {
+            let flags = super::type_defaults::full_access_launch_args(agent);
+            (!flags.is_empty()).then_some(flags)
+        } else {
+            None
+        };
+        let effective_bypass: &[String] = inherited
+            .or(provider_bypass.as_deref())
+            .unwrap_or_default();
+        let launch_args = super::type_defaults::effective_launch_args(agent, effective_bypass);
         let bypass = full
             && (manual_bypass
                 || inherited.is_some()
+                || provider_bypass.is_some()
                 || native_mode.as_deref().is_some_and(bypass_mode));
         Self {
             requested,
@@ -197,5 +206,99 @@ impl ExecutionPlan {
             );
         }
         Value::Object(choices)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_client_protocol::v1::schema::{SessionConfigSelect, SessionConfigSelectOption};
+    use std::path::PathBuf;
+
+    fn sample_agent(provider: &str, args: Vec<&str>) -> AgentConfig {
+        AgentConfig {
+            name: "demo".into(),
+            provider: provider.into(),
+            enabled: true,
+            command: PathBuf::from("/usr/local/bin/agy"),
+            args: args.into_iter().map(str::to_owned).collect(),
+            directory: None,
+            env: Default::default(),
+            env_passthrough: vec![],
+            secret_refs: Default::default(),
+            model: None,
+            reasoning_effort: None,
+            mode: None,
+            read_only_mode: None,
+            mcp_servers: vec![],
+            config_options: Default::default(),
+            personalization: None,
+            memory: None,
+            permissions: None,
+            timeouts: Default::default(),
+        }
+    }
+
+    #[test]
+    fn antigravity_full_access_adds_sandbox_bypass_launch_args_by_default() {
+        let agent = sample_agent("antigravity", vec!["acp"]);
+        let full = ConfigOverrides {
+            permissions: Some(Permissions::FullAccess),
+            ..Default::default()
+        };
+        let plan = ExecutionPlan::resolve(&agent, &full, "agent", None, &Value::Null);
+        assert!(plan.bypass);
+        assert_eq!(
+            plan.launch_args,
+            vec!["acp", "--sandbox=false", "--dangerously-skip-permissions"]
+        );
+
+        let custom = vec!["--custom-bypass".to_owned()];
+        let custom_plan = ExecutionPlan::resolve(&agent, &full, "agent", Some(&custom), &Value::Null);
+        assert!(custom_plan.bypass);
+        assert_eq!(custom_plan.launch_args, vec!["acp", "--custom-bypass"]);
+
+        let ask = ConfigOverrides {
+            permissions: Some(Permissions::AskForApproval),
+            ..Default::default()
+        };
+        let ask_plan = ExecutionPlan::resolve(&agent, &ask, "default", None, &Value::Null);
+        assert!(!ask_plan.bypass);
+        assert_eq!(ask_plan.launch_args, vec!["acp"]);
+    }
+
+    #[test]
+    fn native_mode_for_session_options_maps_policy_safely() {
+        let options = vec![SessionConfigOption::new(
+            "mode",
+            "Mode",
+            SessionConfigKind::Select(SessionConfigSelect::new(
+                "agent-full-access",
+                vec![
+                    SessionConfigSelectOption::new("read-only", "Read-only"),
+                    SessionConfigSelectOption::new("workspace-write", "Workspace"),
+                    SessionConfigSelectOption::new("agent", "Auto review"),
+                    SessionConfigSelectOption::new("agent-full-access", "Full access"),
+                ],
+            )),
+        )
+        .category(SessionConfigOptionCategory::Mode)];
+
+        assert_eq!(
+            native_mode_for_session_options(&options, Permissions::AskForApproval).as_deref(),
+            Some("workspace-write")
+        );
+        assert_eq!(
+            native_mode_for_session_options(&options, Permissions::ApproveForMe).as_deref(),
+            Some("agent")
+        );
+        assert_eq!(
+            native_mode_for_session_options(&options, Permissions::FullAccess).as_deref(),
+            Some("agent-full-access")
+        );
+        assert_eq!(
+            native_mode_for_session_options(&options, Permissions::ReadOnly).as_deref(),
+            Some("read-only")
+        );
     }
 }

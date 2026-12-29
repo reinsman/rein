@@ -2429,6 +2429,7 @@ impl LocalRuntime {
             "task":agent_context.task_id, "permissions":agent_context.permission_policy,
             "configured_mode":if plan.mode_source == "configured" { plan.native_mode.as_deref() } else { None },
             "bypass":plan.bypass,
+            "launch_args":&plan.launch_args,
         }))?;
         let lock_mode = crate::execution::LOCAL_LOCK_MODE;
         writable_directories.push(directory.clone());

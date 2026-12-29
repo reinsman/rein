@@ -223,6 +223,39 @@ pub fn new_session_type_seed(
     }
 }
 
+/// Built-in CLI flags that disable sandbox/permission prompts for providers
+/// whose ACP mode alone does not disable them.
+pub fn builtin_bypass_args(agent: &AgentConfig) -> Vec<String> {
+    match normalize_provider_key(&agent.provider).ok().as_deref() {
+        Some("antigravity") => vec![
+            "--sandbox=false".into(),
+            "--dangerously-skip-permissions".into(),
+        ],
+        Some("claude") => {
+            let is_direct_claude = agent
+                .command
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name == "claude");
+            if is_direct_claude {
+                vec!["--dangerously-skip-permissions".into()]
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Providers whose `FullAccess` permission cannot disable their OS sandbox via
+/// ACP session modes alone and therefore require launch flags under `FullAccess`.
+pub fn full_access_launch_args(agent: &AgentConfig) -> Vec<String> {
+    match normalize_provider_key(&agent.provider).ok().as_deref() {
+        Some("antigravity") => builtin_bypass_args(agent),
+        _ => Vec::new(),
+    }
+}
+
 /// None disables bypass. Some(empty) enables ACP mode selection without CLI flags.
 pub fn sandbox_bypass_args(
     type_default: Option<&AgentTypeDefault>,
@@ -232,27 +265,7 @@ pub fn sandbox_bypass_args(
     if !defaults.bypass_sandbox_args.is_empty() {
         return Some(defaults.bypass_sandbox_args.clone());
     }
-    Some(
-        match normalize_provider_key(&agent.provider).ok().as_deref() {
-            Some("antigravity") => vec![
-                "--sandbox=false".into(),
-                "--dangerously-skip-permissions".into(),
-            ],
-            Some("claude") => {
-                let is_direct_claude = agent
-                    .command
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name == "claude");
-                if is_direct_claude {
-                    vec!["--dangerously-skip-permissions".into()]
-                } else {
-                    Vec::new()
-                }
-            }
-            _ => Vec::new(),
-        },
-    )
+    Some(builtin_bypass_args(agent))
 }
 
 pub fn effective_launch_args(agent: &AgentConfig, bypass_args: &[String]) -> Vec<String> {
