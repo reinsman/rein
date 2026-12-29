@@ -1,4 +1,3 @@
-import type { ConfigOverrides } from '../services/acpConfig'
 import { Alert, Button, Paper, Tooltip } from '@mui/material'
 import { CornerUpLeft, ListPlus, ListTodo, MessagesSquare, RotateCcw, Square } from 'lucide-react'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -11,8 +10,6 @@ import {
   type GroupDiscussion,
   type GroupConversation,
   type GroupMessage,
-  type GroupPart,
-  type GroupTarget,
   type GroupTaskTarget,
   type WorkflowState,
 } from '../services/workflow'
@@ -71,7 +68,6 @@ export function GroupChat({
   const log = useRef<HTMLDivElement>(null)
   const bottom = useRef(true)
   const restoreHeight = useRef<number | null>(null)
-  const nextRequest = useRef<{ key: string; id: string } | undefined>(undefined)
   const cancelIds = useRef(new Map<string, string>())
   const refresh = useRef(async () => {})
   const byAgent = new Map(agents.map((agent) => [agent.id, agent]))
@@ -159,27 +155,10 @@ export function GroupChat({
     }
   }
 
-  async function send(parts: GroupPart[], config?: ConfigOverrides, explicit?: GroupTarget) {
-    const key = JSON.stringify({ parts, config, target: explicit, quote: target?.id })
-    if (nextRequest.current?.key !== key) nextRequest.current = { key, id: crypto.randomUUID() }
-    try {
-      await workflowService.postGroupMessage(
-        requirementId,
-        parts,
-        nextRequest.current.id,
-        config,
-        explicit,
-        target?.id,
-      )
-      nextRequest.current = undefined
-      setTarget((current) => (current === target ? undefined : current))
-      bottom.current = true
-      void refresh.current()
-      return true
-    } catch (failure) {
-      notify(failure instanceof Error ? failure.message : '发送失败，消息已保留')
-      return false
-    }
+  function sent(quote?: string) {
+    setTarget(current => current?.id === quote ? undefined : current)
+    bottom.current = true
+    void refresh.current()
   }
 
   function routeFor(message: GroupMessage) {
@@ -991,7 +970,7 @@ export function GroupChat({
           target={target}
           onTarget={chooseTarget}
           sendMode={sendMode}
-          onSend={send}
+          onSent={sent}
           onNotify={notify}
           taskDraft={taskDraft}
           decisionEnabled={decisionEnabled}

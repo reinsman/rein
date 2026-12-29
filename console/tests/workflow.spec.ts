@@ -1895,7 +1895,13 @@ test('requirement group dispatches selected mentions and records one public Open
     (response) => response.url().endsWith(path) && response.request().method() === 'POST',
   )
   await send.click()
-  const { message_id } = await (await submitted).json()
+  const response = await submitted
+  const { message_id } = await response.json()
+  const original = response.request().postDataJSON()
+  const replay = await request.post(path, { data: original })
+  expect((await replay.json()).message_id).toBe(message_id)
+  const changed = { ...original, parts: original.parts.slice(1) }
+  expect((await request.post(path, { data: changed })).ok()).toBe(false)
   await expect(timeline.locator('.group-mention')).toHaveText(['@Chris', '@Mina'])
 
   async function replies(replyTo: string) {

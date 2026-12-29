@@ -1,3 +1,6 @@
+import { RequestNotice } from './RequestNotice'
+import { useRequestSlot, type Receipt, type RequestAction } from './requestSlot'
+import { HttpError, request } from '../services/localService'
 import { ComposerPlusMenu } from './ComposerPlusMenu'
 import type { ConfigOverrides } from '../services/acpConfig'
 import { defaultKeymap } from '@codemirror/commands'
@@ -37,6 +40,14 @@ type MentionCategoryGroup = {
   kind: MentionCategoryKind
   label: string
   items: MentionCandidate[]
+}
+type Submission = {
+  id: string
+  parts: GroupPart[]
+  draft: Draft
+  config?: ConfigOverrides
+  explicit?: GroupTarget
+  quote?: string
 }
 const drafts = new Map<string, Draft>()
 const addMention = StateEffect.define<Mention>()
@@ -110,7 +121,7 @@ export function GroupComposer({
   target,
   onTarget,
   sendMode,
-  onSend,
+  onSent,
   onNotify,
   taskDraft,
   decisionEnabled,
@@ -129,7 +140,7 @@ export function GroupComposer({
   decisionEnabled: boolean
   taskDraft?: { title: string; description: string; agent: string }
   onNotify: (message: string) => void
-  onSend: (parts: GroupPart[], config?: ConfigOverrides, explicit?: GroupTarget) => Promise<boolean>
+  onSent: (quote?: string) => void
 }) {
   const element = useRef<HTMLDivElement>(null)
   const editor = useRef<EditorView>(null)
@@ -168,13 +179,15 @@ export function GroupComposer({
   const fixedCreate =
     !target &&
     !mentioned.length &&
-    /^(添加任务|新建任务)[：:]\s*\S/.test(
-      (editor.current?.state.doc.toString() ?? initialDraft?.doc ?? '').trim(),
-    )
-  const [taskForm, setTaskForm] = useState<{ title: string; agent: string; description: string }>()
-  useEffect(() => {
+    /^(添加任务|新建任务)[：:]\s*\S/.test((initialDraft?.doc ?? '').trim())
+  const [taskForm, setTaskForm] = useState<
+    { title: string; agent: string; description: string } | undefined
+  >(taskDraft)
+  const [lastTaskDraft, setLastTaskDraft] = useState(taskDraft)
+  if (taskDraft !== lastTaskDraft) {
+    setLastTaskDraft(taskDraft)
     if (taskDraft) setTaskForm(taskDraft)
-  }, [taskDraft])
+  }
   const [creating, setCreating] = useState(false)
   async function createTask(start: boolean) {
     if (!taskForm || creating) return
@@ -199,7 +212,11 @@ export function GroupComposer({
   }
   const [sending, setSending] = useState(false)
   const busy = useRef(false)
-  const historyNav = useRef<HistoryNavState>({ scope: `group:${requirementId}`, index: -1, stashed: '' })
+  const historyNav = useRef<HistoryNavState>({
+    scope: `group:${requirementId}`,
+    index: -1,
+    stashed: '',
+  })
   const keyboard = useRef<(event: KeyboardEvent) => boolean>(() => false)
   const optionRefs = useRef(new Map<number, HTMLElement>())
   useEffect(() => {
@@ -313,39 +330,123 @@ export function GroupComposer({
     setQuery(undefined)
     view.focus()
   }
-  async function send(discuss = false) {
+  const { pending, open, key } = useRequestSlot<Submission>(
+    `rein:group:{instance}:${requirementId}`,
+  )
+  const pendingKey = pending ? key + ':edit:' + pending.id : ''
+  const editStorage = useRef('')
+  useEffect(() => {
+    editStorage.current = pendingKey
+    if (!pendingKey || !pending) return
+    const view = editor.current
+    if (!view || view.state.doc.length) return
+    const raw = sessionStorage.getItem(pendingKey)
+    const saved: Draft = raw ? JSON.parse(raw) : pending.draft
+    if (saved.doc)
+      view.dispatch({
+        changes: { from: 0, insert: saved.doc },
+        effects: saved.mentions.map((m) => addMention.of(m)),
+      })
+  }, [pendingKey, pending])
+
+  async function send(discuss = false, action?: RequestAction) {
     const view = editor.current
     if (
       !view ||
       busy.current ||
-      (!reachable &&
-        !fixedCreate &&
-        !(decisionEnabled && !target?.agent_id && !mentioned.length)) ||
-      !view.state.doc.toString().trim()
+      (!action &&
+        ((!reachable &&
+          !fixedCreate &&
+          !(decisionEnabled && !target?.agent_id && !mentioned.length)) ||
+          !view.state.doc.toString().trim()))
     )
       return
     const submitted = view.state.doc
-    const submittedText = submitted.toString()
+    const proposed: Submission = {
+      id: crypto.randomUUID(),
+      parts: partsFrom(view.state),
+      draft: { doc: submitted.toString(), mentions: view.state.field(mentions) },
+      explicit: discuss ? { type: 'discussion' } : undefined,
+      quote: target?.id,
+    }
     busy.current = true
     setSending(true)
     setQuery(undefined)
     try {
-      if (
-        await onSend(
-          partsFrom(view.state),
-          undefined,
-          discuss ? { type: 'discussion' } : undefined,
+      const slot = await open()
+      if (action && (!slot.saved || slot.saved.id !== pending?.id)) return
+      const intent = slot.saved ?? proposed
+      const clear = () => {
+        if (!slot.clear(intent.id)) return false
+        sessionStorage.removeItem(key + ':edit:' + intent.id)
+        editStorage.current = ''
+        return true
+      }
+      let accepted = false
+      const same = JSON.stringify(intent.parts) === JSON.stringify(proposed.parts)
+      if (slot.saved) {
+        const result = await request<Receipt>(
+          `/api/requirements/${requirementId}/chat/requests/${intent.id}`,
+          { method: action === 'discard' ? 'DELETE' : 'GET' },
         )
-      ) {
-        pushInputHistory(`group:${requirementId}`, submittedText)
-        historyNav.current = { scope: `group:${requirementId}`, index: -1, stashed: '' }
-        if (editor.current === view && view.state.doc === submitted) {
-          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' } })
-          view.focus()
-        } else if (!editor.current && drafts.get(requirementId)?.doc === submitted.toString()) {
-          drafts.delete(requirementId)
+        if (result.state === 'discarded') {
+          clear()
+          onNotify('原消息已放弃，草稿已保留')
+          return
+        }
+        accepted = result.state === 'accepted'
+        if (
+          !accepted &&
+          (action === 'check' || action === 'discard' || result.state !== 'missing')
+        ) {
+          onNotify('尚未查到原消息，请重试或放弃')
+          return
+        }
+        if (
+          !accepted &&
+          action !== 'retry' &&
+          (!same ||
+            intent.quote !== proposed.quote ||
+            intent.explicit?.type !== proposed.explicit?.type)
+        ) {
+          onNotify('请先核对上次提交，当前输入已保留')
+          return
         }
       }
+      if (!accepted) {
+        if (!slot.save(intent)) return
+        try {
+          await workflowService.postGroupMessage(
+            requirementId,
+            intent.parts,
+            intent.id,
+            intent.config,
+            intent.explicit,
+            intent.quote,
+          )
+        } catch (error) {
+          if (!slot.saved && error instanceof HttpError && error.status < 500) clear()
+          throw error
+        }
+      }
+      if (!clear()) return
+      onSent(intent.quote)
+      pushInputHistory(`group:${requirementId}`, intent.draft.doc)
+      historyNav.current = { scope: `group:${requirementId}`, index: -1, stashed: '' }
+      if (
+        same &&
+        (!proposed.quote || proposed.quote === intent.quote) &&
+        editor.current === view &&
+        view.state.doc === submitted
+      ) {
+        view.dispatch({ changes: { from: 0, to: submitted.length, insert: '' } })
+        view.focus()
+      } else if (!editor.current && drafts.get(requirementId)?.doc === intent.draft.doc) {
+        drafts.delete(requirementId)
+      }
+      if (accepted) onNotify('已确认原群聊消息，无需重复发送')
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : '发送失败，消息已保留')
     } finally {
       busy.current = false
       setSending(false)
@@ -394,9 +495,7 @@ export function GroupComposer({
           const pos = view.state.selection.main.head
           const line = view.state.doc.lineAt(pos)
           const onEdge =
-            event.key === 'ArrowUp'
-              ? line.number === 1
-              : line.number === view.state.doc.lines
+            event.key === 'ArrowUp' ? line.number === 1 : line.number === view.state.doc.lines
           if (onEdge) {
             const scope = `group:${requirementId}`
             const result = stepInputHistory(
@@ -459,6 +558,11 @@ export function GroupComposer({
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
               const doc = update.state.doc.toString()
+              if (editStorage.current)
+                sessionStorage.setItem(
+                  editStorage.current,
+                  JSON.stringify({ doc, mentions: update.state.field(mentions) }),
+                )
               if (doc) drafts.set(requirementId, { doc, mentions: update.state.field(mentions) })
               else drafts.delete(requirementId)
               const addressed = addressedAgents(update.state.field(mentions))
@@ -484,233 +588,244 @@ export function GroupComposer({
   }, [requirementId])
 
   return (
-    <Paper
-      component="form"
-      variant="outlined"
-      className="composer group-composer"
-      onSubmit={(event) => {
-        event.preventDefault()
-        void send()
-      }}
-    >
-      {target && (
-        <div className="group-conversation-target">
-          <span>
-            引用 {target.author} · {target.snippet}
-          </span>
-          <ButtonBase
-            className="group-target-reset"
-            aria-label="取消引用"
-            onClick={() => onTarget(undefined)}
-            disabled={sending}
-          >
-            ×
-          </ButtonBase>
-        </div>
+    <>
+      {pending && !sending && (
+        <RequestNotice
+          text={pending.draft.doc}
+          busy={sending}
+          act={(action) => void send(false, action)}
+        />
       )}
-      {taskForm && (
-        <div className="group-task-form">
-          <TextField
-            size="small"
-            label="任务标题"
-            value={taskForm.title}
-            onChange={(e) => setTaskForm({ ...taskForm, title: e.target.value })}
-            disabled={creating}
-          />
-          <TextField
-            size="small"
-            select
-            label="执行人"
-            value={taskForm.agent}
-            onChange={(e) => setTaskForm({ ...taskForm, agent: e.target.value })}
-            disabled={creating}
-          >
-            {online
-              .filter((agent) => codingAgents.includes(agent.id) || reviewAgents.includes(agent.id))
-              .map((agent) => (
-                <MenuItem key={agent.id} value={agent.id}>
-                  {agent.name}
-                </MenuItem>
-              ))}
-          </TextField>
-          <TextField
-            size="small"
-            multiline
-            label="任务描述"
-            value={taskForm.description}
-            onChange={(e) => setTaskForm({ ...taskForm, description: e.target.value })}
-            disabled={creating}
-          />
-          <Button disabled={creating} onClick={() => setTaskForm(undefined)}>
-            取消
-          </Button>
-          <Button
-            disabled={creating || !taskForm.title.trim() || !taskForm.agent}
-            onClick={() => void createTask(false)}
-          >
-            仅创建
-          </Button>
-          <Button
-            disabled={creating || !taskForm.title.trim() || !taskForm.agent}
-            onClick={() => void createTask(true)}
-          >
-            创建并执行
-          </Button>
-        </div>
-      )}
-      {!!candidates.length && (
-        <div className="group-mention-picker">
-          <div
-            className="group-mention-list"
-            id={listId}
-            role="listbox"
-            aria-label="选择要 @ 的 Agent"
-          >
-            {(() => {
-              let cursor = 0
-              return mentionGroups.map((group) => {
-                const groupLabelId = `${listId}-group-${group.kind}`
-                return (
-                  <div
-                    key={group.kind}
-                    className="group-mention-group"
-                    role="group"
-                    aria-labelledby={groupLabelId}
-                  >
-                    <div id={groupLabelId} className="group-mention-group-header">
-                      {group.kind === 'task' ? (
-                        <ListTodo size={12} aria-hidden="true" />
-                      ) : group.kind === 'spec' ? (
-                        <FileText size={12} aria-hidden="true" />
-                      ) : (
-                        <Bot size={12} aria-hidden="true" />
-                      )}
-                      <span>{group.label}</span>
-                      <span className="group-mention-group-count">{group.items.length}</span>
-                    </div>
-                    {group.items.map((candidate) => {
-                      const position = cursor++
-                      const isSelected = index === position
-                      return (
-                        <div
-                          key={`${candidate.kind}:${candidate.id}`}
-                          className="group-mention-row"
-                        >
-                          <ButtonBase
-                            ref={(node: HTMLButtonElement | null) => {
-                              if (node) optionRefs.current.set(position, node)
-                              else optionRefs.current.delete(position)
-                            }}
-                            className={`group-mention-item${isSelected ? ' is-selected' : ''}`}
-                            role="option"
-                            id={`${listId}-${position}`}
-                            aria-selected={isSelected}
-                            onMouseDown={(event) => event.preventDefault()}
-                            onMouseMove={() => {
-                              if (index !== position) setSelected(position)
-                            }}
-                            onClick={() => choose(candidate)}
-                          >
-                            {candidate.kind === 'agent' ? (
-                              <AgentAvatar agent={candidate.agent} size={20} />
-                            ) : candidate.kind === 'task' ? (
-                              <ListTodo size={20} />
-                            ) : (
-                              <FileText size={20} />
-                            )}
-                            <span className="group-mention-item-main">
-                              <span className="group-mention-item-name">{candidate.label}</span>
-                              {candidate.subtitle && (
-                                <span className="group-mention-item-meta">
-                                  {candidate.subtitle}
-                                </span>
-                              )}
-                            </span>
-                            {!candidate.online && (
-                              <small className="group-mention-offline">离线</small>
-                            )}
-                            {isSelected && (
-                              <CornerDownLeft
-                                size={12}
-                                className="group-mention-enter"
-                                aria-hidden="true"
-                              />
-                            )}
-                          </ButtonBase>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )
-              })
-            })()}
-          </div>
-          <div className="group-mention-footer" aria-hidden="true">
-            <span>↑↓ 选择</span>
-            <span>Enter 确认</span>
-            <span>Esc 关闭</span>
-          </div>
-        </div>
-      )}
-      <div
-        ref={element}
-        className="group-compose-editor"
-        onMouseDown={(event) => {
-          if (event.target === event.currentTarget) {
-            event.preventDefault()
-            editor.current?.focus()
-          }
+      <Paper
+        component="form"
+        variant="outlined"
+        className="composer group-composer"
+        onSubmit={(event) => {
+          event.preventDefault()
+          void send()
         }}
-      />
-      <div className="composer-actions">
-        <ComposerPlusMenu
-          disabled={sending || creating}
-          onCreateTask={() => {
-            const description = editor.current?.state.doc.toString() ?? ''
-            setTaskForm({
-              title: description.trim().slice(0, 80),
-              description,
-              agent:
-                online.find(
+      >
+        {target && (
+          <div className="group-conversation-target">
+            <span>
+              引用 {target.author} · {target.snippet}
+            </span>
+            <ButtonBase
+              className="group-target-reset"
+              aria-label="取消引用"
+              onClick={() => onTarget(undefined)}
+              disabled={sending}
+            >
+              ×
+            </ButtonBase>
+          </div>
+        )}
+        {taskForm && (
+          <div className="group-task-form">
+            <TextField
+              size="small"
+              label="任务标题"
+              value={taskForm.title}
+              onChange={(e) => setTaskForm({ ...taskForm, title: e.target.value })}
+              disabled={creating}
+            />
+            <TextField
+              size="small"
+              select
+              label="执行人"
+              value={taskForm.agent}
+              onChange={(e) => setTaskForm({ ...taskForm, agent: e.target.value })}
+              disabled={creating}
+            >
+              {online
+                .filter(
                   (agent) => codingAgents.includes(agent.id) || reviewAgents.includes(agent.id),
-                )?.id ?? '',
-            })
+                )
+                .map((agent) => (
+                  <MenuItem key={agent.id} value={agent.id}>
+                    {agent.name}
+                  </MenuItem>
+                ))}
+            </TextField>
+            <TextField
+              size="small"
+              multiline
+              label="任务描述"
+              value={taskForm.description}
+              onChange={(e) => setTaskForm({ ...taskForm, description: e.target.value })}
+              disabled={creating}
+            />
+            <Button disabled={creating} onClick={() => setTaskForm(undefined)}>
+              取消
+            </Button>
+            <Button
+              disabled={creating || !taskForm.title.trim() || !taskForm.agent}
+              onClick={() => void createTask(false)}
+            >
+              仅创建
+            </Button>
+            <Button
+              disabled={creating || !taskForm.title.trim() || !taskForm.agent}
+              onClick={() => void createTask(true)}
+            >
+              创建并执行
+            </Button>
+          </div>
+        )}
+        {!!candidates.length && (
+          <div className="group-mention-picker">
+            <div
+              className="group-mention-list"
+              id={listId}
+              role="listbox"
+              aria-label="选择要 @ 的 Agent"
+            >
+              {(() => {
+                let cursor = 0
+                return mentionGroups.map((group) => {
+                  const groupLabelId = `${listId}-group-${group.kind}`
+                  return (
+                    <div
+                      key={group.kind}
+                      className="group-mention-group"
+                      role="group"
+                      aria-labelledby={groupLabelId}
+                    >
+                      <div id={groupLabelId} className="group-mention-group-header">
+                        {group.kind === 'task' ? (
+                          <ListTodo size={12} aria-hidden="true" />
+                        ) : group.kind === 'spec' ? (
+                          <FileText size={12} aria-hidden="true" />
+                        ) : (
+                          <Bot size={12} aria-hidden="true" />
+                        )}
+                        <span>{group.label}</span>
+                        <span className="group-mention-group-count">{group.items.length}</span>
+                      </div>
+                      {group.items.map((candidate) => {
+                        const position = cursor++
+                        const isSelected = index === position
+                        return (
+                          <div
+                            key={`${candidate.kind}:${candidate.id}`}
+                            className="group-mention-row"
+                          >
+                            <ButtonBase
+                              ref={(node: HTMLButtonElement | null) => {
+                                if (node) optionRefs.current.set(position, node)
+                                else optionRefs.current.delete(position)
+                              }}
+                              className={`group-mention-item${isSelected ? ' is-selected' : ''}`}
+                              role="option"
+                              id={`${listId}-${position}`}
+                              aria-selected={isSelected}
+                              onMouseDown={(event) => event.preventDefault()}
+                              onMouseMove={() => {
+                                if (index !== position) setSelected(position)
+                              }}
+                              onClick={() => choose(candidate)}
+                            >
+                              {candidate.kind === 'agent' ? (
+                                <AgentAvatar agent={candidate.agent} size={20} />
+                              ) : candidate.kind === 'task' ? (
+                                <ListTodo size={20} />
+                              ) : (
+                                <FileText size={20} />
+                              )}
+                              <span className="group-mention-item-main">
+                                <span className="group-mention-item-name">{candidate.label}</span>
+                                {candidate.subtitle && (
+                                  <span className="group-mention-item-meta">
+                                    {candidate.subtitle}
+                                  </span>
+                                )}
+                              </span>
+                              {!candidate.online && (
+                                <small className="group-mention-offline">离线</small>
+                              )}
+                              {isSelected && (
+                                <CornerDownLeft
+                                  size={12}
+                                  className="group-mention-enter"
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </ButtonBase>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )
+                })
+              })()}
+            </div>
+            <div className="group-mention-footer" aria-hidden="true">
+              <span>↑↓ 选择</span>
+              <span>Enter 确认</span>
+              <span>Esc 关闭</span>
+            </div>
+          </div>
+        )}
+        <div
+          ref={element}
+          className="group-compose-editor"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              event.preventDefault()
+              editor.current?.focus()
+            }
           }}
         />
-        <span className="spacer" />
-        {
-          <span className="group-target-hint" aria-live="polite">
-            {fixedCreate
-              ? '创建待办'
-              : reachable
-                ? recipients
-                    .map((id) => agents.find((agent) => agent.id === id)?.name ?? id)
-                    .join('、')
-                : recipients.length
-                  ? '成员不可用，请重选'
-                  : decisionEnabled
-                    ? '智能路由'
-                    : '用 @ 选择成员'}
-          </span>
-        }
-        {!target && mentioned.length >= 2 && mentioned.length <= 3 && reachable && (
-          <Button size="small" disabled={empty || sending} onClick={() => void send(true)}>
-            发起讨论
-          </Button>
-        )}
-        <ChatSendButton
-          label="发送消息按钮"
-          sendMode={sendMode}
-          disabled={
-            empty ||
-            sending ||
-            (!reachable &&
-              !fixedCreate &&
-              !(decisionEnabled && !target?.agent_id && !mentioned.length))
+        <div className="composer-actions">
+          <ComposerPlusMenu
+            disabled={sending || creating}
+            onCreateTask={() => {
+              const description = editor.current?.state.doc.toString() ?? ''
+              setTaskForm({
+                title: description.trim().slice(0, 80),
+                description,
+                agent:
+                  online.find(
+                    (agent) => codingAgents.includes(agent.id) || reviewAgents.includes(agent.id),
+                  )?.id ?? '',
+              })
+            }}
+          />
+          <span className="spacer" />
+          {
+            <span className="group-target-hint" aria-live="polite">
+              {fixedCreate
+                ? '创建待办'
+                : reachable
+                  ? recipients
+                      .map((id) => agents.find((agent) => agent.id === id)?.name ?? id)
+                      .join('、')
+                  : recipients.length
+                    ? '成员不可用，请重选'
+                    : decisionEnabled
+                      ? '智能路由'
+                      : '用 @ 选择成员'}
+            </span>
           }
-          className="send-button"
-        />
-      </div>
-    </Paper>
+          {!target && mentioned.length >= 2 && mentioned.length <= 3 && reachable && (
+            <Button size="small" disabled={empty || sending} onClick={() => void send(true)}>
+              发起讨论
+            </Button>
+          )}
+          <ChatSendButton
+            label="发送消息按钮"
+            sendMode={sendMode}
+            disabled={
+              empty ||
+              sending ||
+              (!reachable &&
+                !fixedCreate &&
+                !(decisionEnabled && !target?.agent_id && !mentioned.length))
+            }
+            className="send-button"
+          />
+        </div>
+      </Paper>
+    </>
   )
 }
