@@ -1,6 +1,21 @@
 # 群聊路由与确认
 
-需求群聊、成员会话和任务执行会话各有独立的投递目标。群聊中引用任务提供上下文，在任务详情里发消息才会直接跟进对应执行。指定成员时使用结构化 @ 提及。见[群聊处理](../src/workflow/group_chat.rs)和[接口说明](console-integration.md)。
+需求群聊、成员会话和任务执行会话各有独立的投递目标。群聊中引用任务提供上下文，在任务详情里发消息才会直接跟进对应执行。见[群聊处理](../src/workflow/group_chat.rs)和[接口说明](console-integration.md)。
+
+## 选择收件人
+
+| Console 输入 | 处理方式 |
+| --- | --- |
+| `Annie 别闲着，你也来验证` | 识别开头直接点名的 Annie，发给她。普通正文中提及名字不会自动邀请该成员 |
+| `@所有人 请分别给出意见` | 发送给提交时已启用的每位成员，各自回复 |
+| `所有人开始讨论一个问题`、`大家讨论一下上线方案` | 邀请全部可用成员轮流发言，最后由主 Agent 或可用成员总结 |
+| `Annie 和 Peter 一起讨论方案` | 邀请这两位成员讨论。也可以用 @ 选中至少两人，再点「发起讨论」 |
+
+将鼠标移到自己发出的消息，再悬停下方的纸飞机图标，可查看收件人、回复状态和路由依据。点击图标固定提示，再次点击或点击外部关闭。讨论分轮派发，等待发言的成员会单独列出。待确认的操作不会显示为已经投递。
+
+直接点名、全员邀请和明确的讨论请求无需启用 System One。已有明确投递目标、任务引用或引用回复时，优先保留原目标语义。普通消息没有明确目标时会使用智能路由（如已开启）。无法判断时按 @ 选择发送，没有点名则交给主 Agent。未设置主 Agent 且只有一个可用成员时交给该成员，否则提示选择。
+
+「设置 → Agent 角色 → 讨论人数上限」默认允许所有可用成员参加。可设置至少 2 人的上限，超出时需重新选人或调整设置。此上限只约束讨论，独立广播不受影响。已发出的消息和讨论保留原成员列表。
 
 ## 群聊决策
 
@@ -8,7 +23,7 @@
 
 | 设置 | 对进入待确认状态的任务操作的影响 |
 | --- | --- |
-| `require_confirmation = false`（默认） | [路由处理器](../src/workflow/group_routing.rs#L559)自动确认。建单采用 `confirm_start`，会申请启动任务，其他动作采用 `confirm` |
+| `require_confirmation = false`（默认） | [路由处理器](../src/workflow/group_routing.rs)自动确认。建单采用 `confirm_start`，会申请启动任务，其他动作采用 `confirm` |
 | `require_confirmation = true` | 等待用户确认。操作时仍需校验目标和状态 |
 
 例如，想让系统识别自然语言派单、但希望先检查执行人和任务内容，应同时启用决策和手动确认。自动确认发出启动请求后，还可能等待可用 Agent 或目录。
@@ -30,8 +45,9 @@
 从仓库根目录运行以下命令。Rust 用例使用独立临时目录和本地模拟服务，分别检查关闭决策、手动确认、工具审批和自动确认。Console 用例检查刷新后确认卡片、处理后的按钮及设置恢复。
 
 ```sh
+cargo test --locked --test cli group_addresses
 cargo test --locked --test cli system_one_ -- --test-threads=1 --nocapture
-(cd console && npm run test:e2e -- workflow.spec.ts -g 'System One')
+(cd console && npm run test:e2e -- workflow.spec.ts -g 'System One|group delivery icon')
 ```
 
 查看[集成测试](../tests/cli.rs)中的 `system_one_disabled_uses_basic_routes_and_rejects_unknown_settings`、`system_one_manual_confirmation_and_discussion_use_durable_group_routes`、`system_one_confirm_start_requires_separate_tool_approval` 和 `system_one_auto_confirms_and_starts_once_after_replay_and_restart`。自动确认用例核对请求、任务、Run、分类次数和实际 Prompt 次数。
@@ -39,5 +55,6 @@ cargo test --locked --test cli system_one_ -- --test-threads=1 --nocapture
 真实服务用例 `system_one_live_synthetic_group_smoke` 默认忽略。仅在获准调用真实服务时指定 `REIN_DECISION_SMOKE_CONFIG` 为本地配置文件路径，运行下列命令。用例只在临时副本上启用手动确认。
 
 ```sh
+cargo test --locked --test cli group_addresses
 cargo test --locked --test cli system_one_live_synthetic_group_smoke -- --ignored
 ```

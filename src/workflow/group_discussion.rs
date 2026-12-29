@@ -40,7 +40,7 @@ impl Workflow {
         if active {
             return Ok(false);
         }
-        ensure!((2..=3).contains(&members.len()), "请选择 2～3 位成员");
+        ensure!(members.len() >= 2, "讨论至少需要 2 位成员");
         sqlx::query("DELETE FROM group_dispatches WHERE message_id=?")
             .bind(message)
             .execute(&mut **tx)

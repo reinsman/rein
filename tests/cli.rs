@@ -9659,6 +9659,7 @@ async fn system_one_answers(body: &Value) -> Value {
         let criteria = question["criteria"].as_object().unwrap();
         let selected = match key.as_str() {
             "intent" if create => "create_task",
+            "intent" if message.contains("plan speak") => "plan",
             "intent" if message.contains("status of login") => "task_status",
             "intent" if message.contains("discuss topic") => "discuss",
             "intent" => "consult",
@@ -9756,6 +9757,63 @@ fn system_one_fixture() -> SystemOneFixture {
 }
 
 #[test]
+fn group_addresses_broadcast_and_discussion_have_durable_receipts() {
+    let f = system_one_fixture();
+    let h = &f.h;
+    h.workflow_agent("fixture", "Annie");
+    h.workflow_agent("fixture", "Peter");
+    h.workflow_agent("fixture", "offline");
+    h.api("POST", "/api/agents/offline/availability", json!({"enabled":false}));
+    f.configure(true, false);
+    let send = |text: &str| json!({
+        "routing":"auto", "request_id":Uuid::new_v4(),
+        "parts":[{"type":"text","text":text}]
+    });
+    let details = |post: &Value| h.api("GET", &format!("{}/delivery/{}", f.path, post["request_id"].as_str().unwrap()), Value::Null);
+    assert_eq!(h.http("POST", &f.path, send("offline 请处理")).0, 400);
+    let named = send("Annie 别闲着，你也来验证");
+    h.api("POST", &f.path, named.clone());
+    let receipt = details(&named);
+    assert_eq!(receipt["rule"], "named");
+    assert_eq!(receipt["deliveries"][0]["agent_id"], "Annie");
+    assert_eq!(receipt["deliveries"].as_array().unwrap().len(), 1);
+    let all = send("@所有人 请分别回复");
+    h.api("POST", &f.path, all.clone());
+    assert_eq!(details(&all)["deliveries"].as_array().unwrap().len(), 4);
+    let settings = |limit| json!({"main_agent":"coordinator","max_discussion_members":limit});
+    assert_eq!(h.http("POST","/api/agents/roles",settings(1)).0,400);
+    h.api("POST","/api/agents/roles",settings(3));
+    let topic = send("所有人开始讨论一个问题");
+    let (status, reason) = h.http("POST", &f.path, topic.clone());
+    assert_eq!(status,400,"{reason}");
+    assert!(reason.to_string().contains("最多允许 3 人"));
+    h.api("POST","/api/agents/roles",settings(4));
+    h.api("POST", &f.path, topic.clone());
+    h.api("POST", &f.path, topic.clone());
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        let receipt = details(&topic);
+        assert_eq!(receipt["members"].as_array().unwrap().len(),4);
+        if receipt["discussion"] == "done" {
+            let deliveries = receipt["deliveries"].as_array().unwrap();
+            assert_eq!(deliveries.len(),5,"{receipt}");
+            for member in receipt["members"].as_array().unwrap() {
+                assert!(deliveries.iter().any(|d| d["agent_id"] == *member && d["summary"] == false && d["state"] == "replied"));
+            }
+            assert_eq!(deliveries[4]["summary"],true);
+            break;
+        }
+        assert!(Instant::now()<deadline,"{receipt}");
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(f.calls(),0);
+    h.ok(&["daemon","restart"]);
+    assert_eq!(details(&topic)["deliveries"].as_array().unwrap().len(),5);
+    assert_eq!(h.api("GET","/api/agents/roles",Value::Null)["settings"]["max_discussion_members"],4);
+    assert_eq!(details(&named)["rule"],"named");
+}
+
+#[test]
 fn system_one_disabled_uses_basic_routes_and_rejects_unknown_settings() {
     let fixture = system_one_fixture();
     let h = &fixture.h;
@@ -9788,6 +9846,123 @@ fn system_one_disabled_uses_basic_routes_and_rejects_unknown_settings() {
     );
     assert_eq!(defaults["require_confirmation"], false);
     fixture.restore();
+}
+
+#[test]
+fn system_one_plan_intent_never_hijacks_explicit_non_main_mention() {
+    let fixture = system_one_fixture();
+    let h = &fixture.h;
+    fixture.configure(true, false);
+    let mentioned = h.api(
+        "POST",
+        &fixture.path,
+        json!({
+            "request_id": Uuid::new_v4(),
+            "routing": "auto",
+            "parts": [
+                {"type": "mention", "agent_id": "worker", "label": "worker"},
+                {"type": "text", "text": " plan speak"}
+            ]
+        }),
+    );
+    let route = fixture.wait_route(&mentioned, "dispatched");
+    assert_eq!(route["recipients"], json!(["worker"]));
+    let reply = h.group_reply(fixture.requirement, &mentioned);
+    assert_eq!(h.get(&reply)["agent_id"], "worker");
+
+    let unmentioned = h.api(
+        "POST",
+        &fixture.path,
+        json!({
+            "request_id": Uuid::new_v4(),
+            "routing": "auto",
+            "parts": [{"type": "text", "text": "plan speak"}]
+        }),
+    );
+    let plan_route = fixture.wait_route(&unmentioned, "dispatched");
+    assert_eq!(plan_route["action"]["kind"], "plan");
+    assert_eq!(plan_route["action"]["agent_id"], "coordinator");
+    fixture.restore();
+}
+
+#[test]
+fn group_unseen_uses_recent_tail_for_fresh_session_and_advances_after_reply() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.workflow_agent("fixture", "coordinator");
+    h.workflow_agent("fixture", "worker");
+    h.api(
+        "POST",
+        "/api/agents/roles",
+        json!({"main_agent":"coordinator","coding_agents":["worker"],"automatic":false}),
+    );
+    let project = Uuid::new_v4();
+    h.api(
+        "POST",
+        "/api/projects",
+        json!({"project":{"id":project,"name":"Unseen","directories":[h.0.path().join("worker")]}}),
+    );
+    let requirement = h.requirement(project, "Unseen cursor");
+
+    // Seed several earlier turns with coordinator before worker ever speaks.
+    let mut seeded = Vec::new();
+    for i in 1..=3 {
+        let msg = h.group_post(requirement, &format!("seed {i}"), Some("coordinator"));
+        let _ = h.group_reply(requirement, &msg);
+        seeded.push(msg["message_id"].as_str().unwrap().to_owned());
+    }
+
+    // Fresh worker session calling --unseen --limit 2 gets the 2 most recent messages, not seq 1..2.
+    let first = h.group_post(requirement, "fixture-unseen-tail", Some("worker"));
+    let first_reply = json_agent_reply(&h.get(&h.group_reply(requirement, &first)));
+    let unseen_first = first_reply["unseen"]["messages"].as_array().unwrap();
+    assert_eq!(unseen_first.len(), 2, "{first_reply}");
+    assert!(
+        unseen_first[0]["sequence"].as_i64().unwrap()
+            < unseen_first[1]["sequence"].as_i64().unwrap(),
+        "unseen tail should remain chronological: {first_reply}"
+    );
+    assert!(
+        unseen_first
+            .iter()
+            .any(|m| m["id"] == seeded[2] || m["reply_to"] == seeded[2]),
+        "fresh session should see latest messages instead of seq 1..2: {first_reply}"
+    );
+    assert_eq!(first_reply["again"]["messages"], json!([]));
+
+    // Now have coordinator speak a turn without calling --unseen, then worker speaks again.
+    // Coordinator's prior reply must have advanced coordinator's group_read_sequence so
+    // coordinator only sees messages posted AFTER its own last reply.
+    let between = h.group_post(requirement, "between turns", Some("worker"));
+    let _ = h.group_reply(requirement, &between);
+
+    let coord_check = h.group_post(requirement, "fixture-unseen-tail", Some("coordinator"));
+    let coord_reply = json_agent_reply(&h.get(&h.group_reply(requirement, &coord_check)));
+    let coord_page1 = coord_reply["unseen"]["messages"].as_array().unwrap();
+    let coord_page2 = coord_reply["again"]["messages"].as_array().unwrap();
+    assert_eq!(coord_page1.len(), 2, "{coord_reply}");
+    assert_eq!(coord_page2.len(), 2, "{coord_reply}");
+    assert!(
+        coord_page1
+            .iter()
+            .chain(coord_page2.iter())
+            .all(|m| m["id"] != seeded[0] && m["id"] != seeded[1] && m["id"] != seeded[2]),
+        "coordinator must not replay messages from before its last reply: {coord_reply}"
+    );
+    assert!(
+        coord_page1
+            .iter()
+            .any(|m| m["id"] == first["message_id"] || m["reply_to"] == first["message_id"]),
+        "page 1 should start right after coordinator's last reply: {coord_reply}"
+    );
+    assert!(
+        coord_page2
+            .iter()
+            .any(|m| m["id"] == between["message_id"] || m["reply_to"] == between["message_id"]),
+        "page 2 should continue smoothly to subsequent messages: {coord_reply}"
+    );
+    assert_eq!(coord_reply["unseen"]["pagination"]["has_more"], true);
+    assert_eq!(coord_reply["again"]["pagination"]["has_more"], false);
 }
 
 #[test]

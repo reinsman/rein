@@ -102,11 +102,11 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
             >
               <option value="">未配置</option>
               {agents.map((agent) => (
-                  <option key={agent.id} value={agent.id}>
-                    {agent.name}
-                    {agent.disabled ? '（已下线）' : ''}
-                  </option>
-                ))}
+                <option key={agent.id} value={agent.id}>
+                  {agent.name}
+                  {agent.disabled ? '（已下线）' : ''}
+                </option>
+              ))}
             </select>
           </label>
           <p className="muted">
@@ -203,6 +203,30 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
               onChange={(event) => setValue({ ...value, automatic: event.target.checked })}
             />
             空闲 Agent 自动领取待开始任务
+          </label>
+          <label>
+            讨论人数上限
+            <select
+              aria-label="讨论人数上限"
+              disabled={busy}
+              value={value.max_discussion_members ?? 0}
+              onChange={(event) =>
+                setValue({ ...value, max_discussion_members: Number(event.target.value) })
+              }
+            >
+              <option value={0}>所有可用成员（默认）</option>
+              {Array.from({ length: Math.max(10, agents.length) - 1 }, (_, i) => i + 2)
+                .concat(
+                  (value.max_discussion_members ?? 0) > Math.max(10, agents.length)
+                    ? [value.max_discussion_members!]
+                    : [],
+                )
+                .map((count) => (
+                  <option key={count} value={count}>
+                    {count} 人
+                  </option>
+                ))}
+            </select>
           </label>
           <label>
             自动返修熔断上限

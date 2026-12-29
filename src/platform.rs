@@ -1551,7 +1551,18 @@ async fn chat_operation(
                 return Ok(view.counts(counts));
             }
             let detailed = !view.brief;
-            let order = if forward { "ASC" } else { "DESC" };
+            let initial_unseen_tail =
+                unseen && progress == 0 && anchor.is_none() && view.after_position()? == 0;
+            let order = if forward && !initial_unseen_tail {
+                "ASC"
+            } else {
+                "DESC"
+            };
+            let query_limit = if initial_unseen_tail {
+                view.limit() as i64
+            } else {
+                view.fetch_limit()
+            };
             let sql = format!("SELECT sequence,id,kind,agent_id,created_at,run_id,
                  CASE WHEN ?1 THEN content ELSE substr(content,1,121) END AS text,
                  CASE WHEN ?1 THEN parts END AS parts,
@@ -1561,7 +1572,7 @@ async fn chat_operation(
                 .bind(detailed)
                 .bind(id)
                 .bind(position)
-                .bind(view.fetch_limit())
+                .bind(query_limit)
                 .bind(&discussion)
                 .bind(&task)
                 .bind(upper)
@@ -1595,6 +1606,9 @@ async fn chat_operation(
                     }
                 }
                 messages.push(item);
+            }
+            if initial_unseen_tail {
+                messages.reverse();
             }
             if let Some(session) = session {
                 let through = if messages.len() > view.limit() {

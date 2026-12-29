@@ -1,6 +1,71 @@
 use super::*;
 
 impl Workflow {
+    /// Read the persisted dispatches, including later discussion turns whose
+    /// message_id points at the previous speaker rather than the user's post.
+    pub(crate) async fn group_delivery(&self, id: &str, message: &str) -> Result<Value> {
+        self.requirement(id)?;
+        let mut tx = self.local.store.pool.begin().await?;
+        let row = sqlx::query(
+            "SELECT r.status,r.action,json_extract(r.decision,'$.fallback') AS fallback,
+                    g.members,g.state,m.reply_to_message_id,
+                    EXISTS(SELECT 1 FROM json_each(m.parts) WHERE value->>'$.type'='mention') AS mentioned
+             FROM group_messages m LEFT JOIN group_message_routes r ON r.message_id=m.id
+             LEFT JOIN group_discussions g ON g.id=m.id
+             WHERE m.id=? AND m.requirement_id=? AND m.kind='user'",
+        )
+        .bind(message).bind(id).fetch_optional(&mut *tx).await?.context("群消息不存在")?;
+        let status = row.get::<Option<String>, _>("status").unwrap_or_else(|| "dispatched".into());
+        let action = row.get::<Option<String>, _>("action")
+            .map(|a| serde_json::from_str::<Value>(&a)).transpose()?.unwrap_or_default();
+        let members = row.get::<Option<String>, _>("members")
+            .map(|m| serde_json::from_str::<Vec<String>>(&m)).transpose()?.unwrap_or_default();
+        let mut deliveries = Vec::new();
+        let mut main = false;
+        let mut task = false;
+        // Proposed recipients are not deliveries until routing is settled.
+        if !matches!(status.as_str(), "pending" | "awaiting_confirmation" | "cancelled") {
+            let rows = sqlx::query(
+                "SELECT d.agent_id,d.coordinator,d.target_task_id,t.is_summary,
+                    CASE WHEN reply.kind='assistant' THEN 'replied'
+                         WHEN d.done THEN 'failed'
+                         WHEN l.id IS NOT NULL OR d.task_followup THEN 'running'
+                         ELSE 'queued' END AS progress
+                 FROM group_dispatches d
+                 LEFT JOIN group_discussion_turns t ON t.dispatch_id=d.request_id
+                 LEFT JOIN group_messages reply ON reply.id=d.request_id
+                 LEFT JOIN local_runs l ON l.request_id=d.request_id
+                 WHERE d.message_id=? OR d.request_id IN
+                     (SELECT dispatch_id FROM group_discussion_turns WHERE discussion_id=?)
+                 ORDER BY d.rowid",
+            )
+            .bind(message).bind(message).fetch_all(&mut *tx).await?;
+            for item in rows {
+                main |= item.get::<bool, _>("coordinator");
+                task |= item.get::<Option<String>, _>("target_task_id").is_some();
+                deliveries.push(json!({
+                    "agent_id": item.get::<String, _>("agent_id"),
+                    "state": item.get::<String, _>("progress"),
+                    "summary": item.get::<Option<bool>, _>("is_summary").unwrap_or(false),
+                }));
+            }
+        }
+        tx.commit().await?;
+        let rule = action["rule"].as_str().unwrap_or_else(|| {
+            if task { "task" }
+            else if row.get::<bool,_>("mentioned") { "mention" }
+            else if row.get::<Option<String>,_>("reply_to_message_id").is_some() { "reply" }
+            else if main { "main" }
+            else { "direct" }
+        });
+        Ok(json!({
+            "rule":rule, "status":status, "action":action["kind"],
+            "fallback":row.get::<Option<String>,_>("fallback"),
+            "discussion":row.get::<Option<String>,_>("state"),
+            "members":members, "deliveries":deliveries
+        }))
+    }
+
     pub(crate) async fn group_route_status(&self, id: &str) -> Result<Vec<Value>> {
         let rows = sqlx::query("SELECT r.message_id,r.status,r.action,r.updated_at, CASE WHEN json_extract(r.decision,'$.fallback') IS NOT NULL THEN 1 ELSE 0 END AS fallback,(SELECT json_group_array(agent_id) FROM group_dispatches WHERE message_id=m.id) AS recipients FROM group_message_routes r JOIN group_messages m ON m.id=r.message_id WHERE m.requirement_id=? AND (r.status IN ('pending','awaiting_confirmation','stopping') OR r.message_id IN (SELECT recent.message_id FROM group_message_routes recent JOIN group_messages message ON message.id=recent.message_id WHERE message.requirement_id=m.requirement_id ORDER BY message.sequence DESC LIMIT 100)) ORDER BY m.sequence DESC")
             .bind(id).fetch_all(&self.local.store.pool).await?;
@@ -414,7 +479,11 @@ impl Workflow {
                             result_status = "awaiting_confirmation";
                         }
                     }
-                    Some("plan") => {
+                    Some("plan")
+                        if mentioned.is_empty()
+                            || (mentioned.len() == 1
+                                && mentioned.first() == guard.settings.main_agent.as_ref()) =>
+                    {
                         if let Some(agent) = guard
                             .settings
                             .main_agent
@@ -457,7 +526,8 @@ impl Workflow {
                     }
                     Some("discuss")
                         if mentioned.len() >= 2
-                            && mentioned.len() <= 3
+                            && (guard.settings.max_discussion_members == 0
+                                || mentioned.len() <= guard.settings.max_discussion_members as usize)
                             && crate::decision::accepted(&decision, "interaction")
                                 == Some("discussion") =>
                     {
@@ -469,11 +539,11 @@ impl Workflow {
                         if members.len() == mentioned.len()
                             && self
                                 .start_group_discussion_tx(
-                                    &mut tx, &id, &request, &members, &original, 4,
+                                    &mut tx, &id, &request, &members, &original, 4.max(members.len() as i64),
                                 )
                                 .await?
                         {
-                            action = Some(json!({"kind":"discussion"}));
+                            action = Some(json!({"kind":"discussion","members":members}));
                         }
                     }
                     _ => {}

@@ -318,6 +318,8 @@ enum AgentRoleCommand {
         /// Pause automatic repair after this many consecutive failed verification rounds (1-20)
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=20))]
         max_repair_rounds: Option<u32>,
+        #[arg(long)]
+        max_discussion_members: Option<u32>,
     },
 }
 #[derive(Subcommand)]
@@ -846,6 +848,7 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                     clear_review_agents,
                     automatic,
                     max_repair_rounds,
+                    max_discussion_members,
                 } => {
                     let changes = rein::workflow::SettingsPatch {
                         main_agent,
@@ -856,6 +859,7 @@ fn execute(cli: Cli, output: rein::output::Options) -> Result<()> {
                             .then_some(review_agent),
                         automatic,
                         max_repair_rounds,
+                        max_discussion_members,
                     };
                     Request::SetWorkflowSettings { changes }
                 }

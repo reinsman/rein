@@ -335,6 +335,10 @@ pub fn router(
         )
         .route("/api/requirements/{id}/chat/events", get(group_events))
         .route(
+            "/api/requirements/{id}/chat/delivery/{message}",
+            get(group_delivery),
+        )
+        .route(
             "/api/requirements/{id}/chat/decision-audit",
             get(group_decision_audit),
         )
@@ -735,6 +739,13 @@ async fn post_group_chat(
     Json(body): Json<crate::workflow::GroupPost>,
 ) -> ApiResult {
     Ok(Json(s.workflow.post_group_chat(&id, body).await?))
+}
+
+async fn group_delivery(
+    State(s): State<WebState>,
+    Path((id, message)): Path<(String, String)>,
+) -> ApiResult {
+    Ok(Json(s.workflow.group_delivery(&id, &message).await?))
 }
 
 async fn group_decision_audit(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {

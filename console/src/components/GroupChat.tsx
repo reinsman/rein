@@ -23,6 +23,7 @@ import { TaskArtifactSummary } from './HandoffLinks'
 import { ChatText } from './ChatContent'
 import { formatChatTime } from './chatTime'
 import { taskMentionKey } from './chatMentions'
+import { DeliveryInfo } from './DeliveryInfo'
 import { GroupComposer } from './GroupComposer'
 import { Action, AgentAvatar, Icon, StatusDot } from './shared'
 
@@ -66,6 +67,7 @@ export function GroupChat({
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState('')
   const log = useRef<HTMLDivElement>(null)
+  const lastLogTop = useRef<number | null>(null)
   const bottom = useRef(true)
   const restoreHeight = useRef<number | null>(null)
   const cancelIds = useRef(new Map<string, string>())
@@ -132,13 +134,23 @@ export function GroupChat({
 
   useLayoutEffect(() => {
     if (!log.current) return
+    const top = log.current.getBoundingClientRect().top
+    const previousTop = lastLogTop.current
+    lastLogTop.current = top
     if (restoreHeight.current !== null) {
       log.current.scrollTop += log.current.scrollHeight - restoreHeight.current
       restoreHeight.current = null
+    } else if (
+      log.current.querySelector(
+        '.group-delivery-footer:hover, .group-receipt-anchor[data-open="true"]',
+      )
+    ) {
+      // The discussion bar can disappear while the user is reading the result.
+      if (previousTop !== null) log.current.scrollTop += top - previousTop
     } else if (bottom.current) {
       log.current.scrollTop = log.current.scrollHeight
     }
-  }, [messages, executions.length])
+  }, [messages, executions.length, discussion?.state])
 
   async function loadOlder() {
     if (!before || older) return
@@ -156,7 +168,7 @@ export function GroupChat({
   }
 
   function sent(quote?: string) {
-    setTarget(current => current?.id === quote ? undefined : current)
+    setTarget((current) => (current?.id === quote ? undefined : current))
     bottom.current = true
     void refresh.current()
   }
@@ -640,6 +652,12 @@ export function GroupChat({
                           ? (message.parts?.map((part, index) => {
                               if (part.type === 'text')
                                 return <Fragment key={index}>{part.text}</Fragment>
+                              if (part.type === 'all')
+                                return (
+                                  <span key={index} className="group-mention group-mention-agent">
+                                    @所有人
+                                  </span>
+                                )
                               if (part.type === 'mention') {
                                 const displayName =
                                   part.label ?? byAgent.get(part.agent_id)?.name ?? part.agent_id
@@ -691,10 +709,38 @@ export function GroupChat({
                       </span>
                     </Paper>
                     {message.kind === 'user' &&
+                      (() => {
+                        const route = routeFor(message)
+                        const action = route?.action
+                        return (
+                          <div className="hub-message-footer group-delivery-footer">
+                            <div className="hub-message-actions">
+                              <DeliveryInfo requirement={requirementId} message={message.id} />
+                              {action?.task_id && (
+                                <Action
+                                  label="查看任务"
+                                  onClick={() => {
+                                    if (action.kind === 'open_task')
+                                      preferencesService.setTaskTab(action.task_id!, 1)
+                                    onTask(action.task_id!)
+                                  }}
+                                >
+                                  <ListTodo size={14} />
+                                </Action>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      })()}
+                    {message.kind === 'user' &&
                       routeFor(message) &&
                       (() => {
                         const route = routeFor(message)!
                         const action = route.action
+                        if (
+                          !['pending', 'awaiting_confirmation', 'stopping'].includes(route.status)
+                        )
+                          return null
                         const labels: Record<string, string> = {
                           create_task: '创建任务',
                           open_task: '打开任务会话',
@@ -719,7 +765,7 @@ export function GroupChat({
                                   size="small"
                                   onClick={() => void controlRoute(message.id, 'fallback')}
                                 >
-                                  按基础规则发送
+                                  按点名或默认成员发送
                                 </Button>
                                 <Button
                                   size="small"
@@ -728,8 +774,6 @@ export function GroupChat({
                                   取消
                                 </Button>
                               </>
-                            ) : route.status === 'cancelled' ? (
-                              <span>已取消派发</span>
                             ) : route.status === 'awaiting_confirmation' && action ? (
                               <>
                                 <span>
@@ -753,7 +797,7 @@ export function GroupChat({
                                   size="small"
                                   onClick={() => void controlRoute(message.id, 'fallback')}
                                 >
-                                  按基础规则发送
+                                  按点名或默认成员发送
                                 </Button>
                                 <Button
                                   size="small"
@@ -763,86 +807,11 @@ export function GroupChat({
                                 </Button>
                               </>
                             ) : (
-                              <>
-                                {action ? (
-                                  <span>
-                                    System 1 · {labels[action.kind] ?? action.kind}
-                                    {action.agent_id ? ` · ${action.agent_id}` : ''}
-                                  </span>
-                                ) : route.fallback ? (
-                                  <span>
-                                    基础规则（System 1 降级）
-                                    {route.recipients?.length === 1
-                                      ? ` · ${byAgent.get(route.recipients[0])?.name ?? route.recipients[0]}`
-                                      : ''}
-                                  </span>
-                                ) : (
-                                  <span>
-                                    System 1 路由
-                                    {route.recipients?.length === 1
-                                      ? ` · ${byAgent.get(route.recipients[0])?.name ?? route.recipients[0]}`
-                                      : ''}
-                                  </span>
-                                )}
-                                {action?.task_id && (
-                                  <Action
-                                    label="查看任务"
-                                    onClick={() => {
-                                      if (action.kind === 'open_task')
-                                        preferencesService.setTaskTab(action.task_id!, 1)
-                                      onTask(action.task_id!)
-                                    }}
-                                  >
-                                    <ListTodo size={14} />
-                                  </Action>
-                                )}
-                                {route.status === 'stopping' && <span>正在停止任务</span>}
-                                {(route.recipients?.length ?? 0) > 1 && (
-                                  <span>
-                                    {route.recipients
-                                      ?.map((id) => {
-                                        const reply = messages.find(
-                                          (item) =>
-                                            item.reply_to === message.id && item.agent_id === id,
-                                        )
-                                        return `${byAgent.get(id)?.name ?? id} · ${reply ? (reply.kind === 'notice' ? '未完成' : '已回复') : '等待回复'}`
-                                      })
-                                      .join('　')}
-                                  </span>
-                                )}
-                              </>
+                              <span>正在停止任务</span>
                             )}
                           </div>
                         )
                       })()}
-                    {message.kind === 'user' && !routeFor(message) && (
-                      <div className="group-route-status">
-                        <span>
-                          {message.target_task_id
-                            ? '基础规则 · 任务会话回复'
-                            : message.reply_to
-                              ? '基础规则 · 引用回复'
-                              : message.parts?.some((part) => part.type === 'mention')
-                                ? '基础规则 · @提及'
-                                : '基础规则 · 默认路由'}
-                          {message.recipients?.length === 1
-                            ? ` · ${byAgent.get(message.recipients[0])?.name ?? message.recipients[0]}`
-                            : ''}
-                        </span>
-                        {(message.recipients?.length ?? 0) > 1 && (
-                          <span>
-                            {message.recipients
-                              ?.map((id) => {
-                                const reply = messages.find(
-                                  (item) => item.reply_to === message.id && item.agent_id === id,
-                                )
-                                return `${byAgent.get(id)?.name ?? id} · ${reply ? (reply.kind === 'notice' ? '未完成' : '已回复') : '等待回复'}`
-                              })
-                              .join('　')}
-                          </span>
-                        )}
-                      </div>
-                    )}
                     {note && preview.preview && (
                       <div className="message-handoff-row">
                         <TaskArtifactSummary {...preview.preview} runId={note.run_id} />

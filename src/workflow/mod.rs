@@ -49,6 +49,9 @@ pub struct Settings {
         skip_serializing_if = "is_default_max_repair_rounds"
     )]
     pub max_repair_rounds: u32,
+    /// Zero allows every enabled member.
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub max_discussion_members: u32,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -58,6 +61,7 @@ impl Default for Settings {
             review_agents: Vec::new(),
             automatic: false,
             max_repair_rounds: DEFAULT_MAX_REPAIR_ROUNDS,
+            max_discussion_members: 0,
         }
     }
 }
@@ -103,6 +107,7 @@ pub struct SettingsPatch {
     pub review_agents: Option<Vec<String>>,
     pub automatic: Option<bool>,
     pub max_repair_rounds: Option<u32>,
+    pub max_discussion_members: Option<u32>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
@@ -784,6 +789,7 @@ impl Workflow {
                 .is_none_or(|name| names.contains(name.as_str())),
             "unknown main agent"
         );
+        ensure!(settings.max_discussion_members != 1, "讨论人数上限至少为 2，0 表示所有可用成员");
         ensure!(
             (1..=20).contains(&settings.max_repair_rounds),
             "max_repair_rounds must be between 1 and 20"
@@ -832,6 +838,9 @@ impl Workflow {
         }
         if let Some(automatic) = changes.automatic {
             next.settings.automatic = automatic;
+        }
+        if let Some(limit) = changes.max_discussion_members {
+            next.settings.max_discussion_members = limit;
         }
         if let Some(rounds) = changes.max_repair_rounds {
             next.settings.max_repair_rounds = rounds;
@@ -2109,6 +2118,7 @@ mod deletion_tests {
                 review_agents: vec!["reviewer".into()],
                 automatic: false,
                 max_repair_rounds: 2,
+                max_discussion_members: 0,
             },
             specs: Vec::new(),
             tasks: vec![active_task.clone(), old_superseded],

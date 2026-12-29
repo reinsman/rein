@@ -7,7 +7,7 @@ import { defaultKeymap } from '@codemirror/commands'
 import { EditorState, Prec, StateEffect, StateField } from '@codemirror/state'
 import { Decoration, EditorView, keymap, placeholder } from '@codemirror/view'
 import { Button, ButtonBase, Paper, TextField, MenuItem } from '@mui/material'
-import { Bot, CornerDownLeft, ListTodo, FileText } from 'lucide-react'
+import { Bot, Users, CornerDownLeft, ListTodo, FileText } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { pushInputHistory, stepInputHistory, type HistoryNavState } from './inputHistory'
 import type { Agent } from '../types'
@@ -52,7 +52,11 @@ type Submission = {
 const drafts = new Map<string, Draft>()
 const addMention = StateEffect.define<Mention>()
 const addressedAgents = (items: readonly Mention[]) => [
-  ...new Set(items.flatMap(({ part }) => (part.type === 'mention' ? [part.agent_id] : []))),
+  ...new Set(
+    items.flatMap(({ part }) =>
+      part.type === 'all' ? ['@所有人'] : part.type === 'mention' ? [part.agent_id] : [],
+    ),
+  ),
 ]
 const mentions = StateField.define<readonly Mention[]>({
   create: () => [],
@@ -80,7 +84,7 @@ const mentions = StateField.define<readonly Mention[]>({
       Decoration.set(
         items.map(({ from, to, part }) =>
           Decoration.mark({
-            class: `group-mention group-mention-${part.type === 'mention' ? 'agent' : part.kind}`,
+            class: `group-mention group-mention-${part.type === 'reference' ? part.kind : 'agent'}`,
           }).range(from, to),
         ),
       ),
@@ -163,8 +167,11 @@ export function GroupComposer({
   const initialDraft = drafts.get(requirementId)
   const initialAddressed = addressedAgents(initialDraft?.mentions ?? [])
   const empty = editorState.scope === requirementId ? editorState.empty : !initialDraft?.doc.trim()
-  const mentioned = editorState.scope === requirementId ? editorState.recipients : initialAddressed
+  const addressed = editorState.scope === requirementId ? editorState.recipients : initialAddressed
   const online = agents.filter((agent) => agent.online)
+  const all =
+    addressed.includes('@所有人') || (initialDraft?.doc ?? '').trimStart().startsWith('@所有人')
+  const mentioned = all ? online.map((agent) => agent.id) : addressed
   const recipients = mentioned.length
     ? mentioned
     : target?.agent_id
@@ -180,6 +187,18 @@ export function GroupComposer({
     !target &&
     !mentioned.length &&
     /^(添加任务|新建任务)[：:]\s*\S/.test((initialDraft?.doc ?? '').trim())
+  const text = (initialDraft?.doc ?? '').trimStart()
+  const direct = text.replace(/^(?:请让|请|让|麻烦|叫)\s*/, '').toLowerCase()
+  const possibleAddress =
+    !target &&
+    !mentioned.length &&
+    (/^(?:请|让)?\s*(?:大家|所有人|全员|各位)/.test(text) ||
+      online.some((agent) => direct.startsWith(agent.id.toLowerCase())))
+  const canSubmit =
+    reachable ||
+    fixedCreate ||
+    possibleAddress ||
+    (decisionEnabled && !target?.agent_id && !mentioned.length)
   const [taskForm, setTaskForm] = useState<
     { title: string; agent: string; description: string } | undefined
   >(taskDraft)
@@ -229,25 +248,39 @@ export function GroupComposer({
           {
             kind: 'agent' as const,
             label: 'Agent',
-            items: agents
-              .filter((agent) => agent.name.toLocaleLowerCase().includes(needle))
-              .map((agent) => ({
-                kind: 'agent' as const,
-                id: agent.id,
-                label: agent.name,
-                subtitle:
-                  [
-                    agent.id === mainAgent ? '主 Agent' : '',
-                    codingAgents.includes(agent.id) ? 'Coding' : '',
-                    reviewAgents.includes(agent.id) ? 'Review' : '',
+            items: [
+              ...agents
+                .filter((agent) => agent.name.toLocaleLowerCase().includes(needle))
+                .map((agent) => ({
+                  kind: 'agent' as const,
+                  id: agent.id,
+                  label: agent.name,
+                  subtitle:
+                    [
+                      agent.id === mainAgent ? '主 Agent' : '',
+                      codingAgents.includes(agent.id) ? 'Coding' : '',
+                      reviewAgents.includes(agent.id) ? 'Review' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') ||
+                    (agent.role && agent.role !== agent.name ? agent.role : undefined),
+                  online: agent.online,
+                  agent,
+                  part: { type: 'mention', agent_id: agent.id, label: agent.name } as const,
+                })),
+              ...('所有人'.includes(needle)
+                ? [
+                    {
+                      kind: 'agent' as const,
+                      id: '@所有人',
+                      label: '所有人',
+                      subtitle: `${online.length} 位可用成员`,
+                      online: online.length > 0,
+                      part: { type: 'all' } as const,
+                    },
                   ]
-                    .filter(Boolean)
-                    .join(' · ') ||
-                  (agent.role && agent.role !== agent.name ? agent.role : undefined),
-                online: agent.online,
-                agent,
-                part: { type: 'mention', agent_id: agent.id, label: agent.name } as const,
-              })),
+                : []),
+            ],
           },
           {
             kind: 'task' as const,
@@ -351,15 +384,7 @@ export function GroupComposer({
 
   async function send(discuss = false, action?: RequestAction) {
     const view = editor.current
-    if (
-      !view ||
-      busy.current ||
-      (!action &&
-        ((!reachable &&
-          !fixedCreate &&
-          !(decisionEnabled && !target?.agent_id && !mentioned.length)) ||
-          !view.state.doc.toString().trim()))
-    )
+    if (!view || busy.current || (!action && (!canSubmit || !view.state.doc.toString().trim())))
       return
     const submitted = view.state.doc
     const proposed: Submission = {
@@ -725,7 +750,9 @@ export function GroupComposer({
                               }}
                               onClick={() => choose(candidate)}
                             >
-                              {candidate.kind === 'agent' ? (
+                              {candidate.part.type === 'all' ? (
+                                <Users size={20} />
+                              ) : candidate.kind === 'agent' ? (
                                 <AgentAvatar agent={candidate.agent} size={20} />
                               ) : candidate.kind === 'task' ? (
                                 <ListTodo size={20} />
@@ -796,18 +823,22 @@ export function GroupComposer({
             <span className="group-target-hint" aria-live="polite">
               {fixedCreate
                 ? '创建待办'
-                : reachable
-                  ? recipients
-                      .map((id) => agents.find((agent) => agent.id === id)?.name ?? id)
-                      .join('、')
-                  : recipients.length
-                    ? '成员不可用，请重选'
-                    : decisionEnabled
-                      ? '智能路由'
-                      : '用 @ 选择成员'}
+                : all
+                  ? `所有可用成员（${online.length}）`
+                  : !mentioned.length && !target && !empty && canSubmit
+                    ? '自动选择收件人'
+                    : reachable
+                      ? recipients
+                          .map((id) => agents.find((agent) => agent.id === id)?.name ?? id)
+                          .join('、')
+                      : recipients.length
+                        ? '成员不可用，请重选'
+                        : decisionEnabled
+                          ? '智能路由'
+                          : '用 @ 选择成员'}
             </span>
           }
-          {!target && mentioned.length >= 2 && mentioned.length <= 3 && reachable && (
+          {!target && mentioned.length >= 2 && reachable && (
             <Button size="small" disabled={empty || sending} onClick={() => void send(true)}>
               发起讨论
             </Button>
@@ -815,13 +846,7 @@ export function GroupComposer({
           <ChatSendButton
             label="发送消息按钮"
             sendMode={sendMode}
-            disabled={
-              empty ||
-              sending ||
-              (!reachable &&
-                !fixedCreate &&
-                !(decisionEnabled && !target?.agent_id && !mentioned.length))
-            }
+            disabled={empty || sending || !canSubmit}
             className="send-button"
           />
         </div>

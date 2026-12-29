@@ -249,7 +249,7 @@ rein doctor todo [--requirement ID]
 
 `--unseen` 仅供 Agent 使用，按 Session 保存已返回的连续位置，以当前群聊消息为上界，跳过已投递给该 Session 的消息和对应答复。此模式返回全文，读取后推进位置。需要重读时用消息 ID 或普通分页。
 
-用户的需求群聊 `chat send` 默认由主 Agent 响应；未配置主 Agent 时仅记录消息。`chat mention` 显式邀请指定 Agent 在群中发言。Console 普通群聊通过结构化 `@Agent` 点名或默认主 Agent 路由，任务详情承载工作会话。可选 System One 增强只作用于新版 Console 的自然消息，CLI 的显式 `chat send` / `chat mention` 保持原行为。
+用户的需求群聊 `chat send` 默认由主 Agent 响应；未配置主 Agent 时仅记录消息。`chat mention` 显式邀请指定 Agent 在群中发言。Console 支持开头点名、`@所有人` 和自然语言讨论邀请。用 `rein agent role set --max-discussion-members 5` 可把讨论人数限制为 5，设为 0 恢复全部可用成员。详见[群聊路由](group-routing.md)。可选 System One 增强只作用于新版 Console 的自然消息，CLI 的显式 `chat send` / `chat mention` 保持原行为。
 
 方括号表示可选参数。新操作使用新 UUID，同一次重试复用 ID 和内容。私聊、分叉、直接控制运行和删除 Todo 仅限本机用户。群内协调者可以发消息、@ 其他 Agent、指导当前任务。Agent 发言保留身份，不能以用户名义派单。运行指令发给当前尝试，停止请求的最终结果用 `run get` 查看。
 

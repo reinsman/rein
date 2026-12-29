@@ -108,6 +108,12 @@ pub fn platform_receipt(prompt: &str) -> Result<Option<Value>> {
         }
         return Ok(Some(answer));
     }
+    if prompt.ends_with("fixture-unseen-tail") {
+        return Ok(Some(json!({
+            "unseen": c!("chat", "history", "--unseen", "--limit", "2"),
+            "again": c!("chat", "history", "--unseen", "--limit", "2"),
+        })));
+    }
     if prompt.ends_with("fixture-platform-system") {
         return Ok(Some(json!({
             "context":c!("context"),"projects":c!("project","list"),"requirements":c!("requirement","list"),"specs":c!("spec","list"),

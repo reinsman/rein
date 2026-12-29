@@ -10,6 +10,7 @@ export interface WorkflowSettings {
   review_agents: string[]
   automatic: boolean
   max_repair_rounds?: number
+  max_discussion_members?: number
 }
 export interface PlanCriterion {
   id: string
@@ -211,6 +212,7 @@ export const planningConfirmations: Record<string, string> = {
   build: '确认任务，开始构建',
 }
 export type GroupPart =
+  | { type: 'all' }
   | { type: 'text'; text: string }
   | { type: 'mention'; agent_id: string; label?: string }
   | { type: 'reference'; kind: 'task' | 'spec'; id: string; label: string }

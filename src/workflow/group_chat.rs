@@ -1,4 +1,6 @@
 use super::*;
+#[path = "group_address.rs"]
+mod group_address;
 use crate::{agents::memory, local::terminal};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -8,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum GroupPart {
+    All,
     Text {
         text: String,
     },
@@ -300,6 +303,7 @@ impl Workflow {
         let mut recipients = Vec::new();
         for part in &body.parts {
             match part {
+                GroupPart::All => content.push_str("@所有人"),
                 GroupPart::Text { text } => content.push_str(text),
                 GroupPart::Mention { agent_id, label } => {
                     ensure!(
@@ -369,8 +373,12 @@ impl Workflow {
             );
             return Ok(json!({"message_id":request}));
         }
+        let agents = self.local.agents.list()?;
+        let validate = |agent: &String| -> Result<()> {
+            agents.iter().find(|a| &a.name == agent).context("agent not found")?.validate()
+        };
         for agent in &recipients {
-            self.local.agents.get(agent)?.validate()?;
+            validate(agent)?;
         }
         for part in &body.parts {
             if let GroupPart::Reference {
@@ -389,6 +397,45 @@ impl Workflow {
                 ensure!(visible, "引用对象不属于当前需求或已失效");
             }
         }
+        let auto =
+            sender.is_none() && body.routing == Some(GroupRouting::Auto) && body.target.is_none();
+        let manual = matches!(body.target, Some(GroupTarget::Discussion));
+        let all = body.parts.contains(&GroupPart::All);
+        ensure!(!all || auto || manual, "@所有人只支持群聊消息或讨论");
+        let mut rule = None;
+        let mut discussion = manual;
+        let available = agents.iter().filter(|a| a.enabled).map(|a| a.name.clone()).collect::<Vec<_>>();
+        if auto || manual {
+            let names = agents.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+            let plain = body.parts.iter().filter_map(|p| match p {
+                GroupPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            }).collect::<String>();
+            let text = plain.trim();
+            let broadcast = all || text.starts_with("@所有人");
+            let mut topic = text.trim_start_matches("@所有人");
+            let unquoted = body.reply_to_message_id.is_none()
+                && !body.parts.iter().any(|part| matches!(part, GroupPart::Reference { .. }));
+            if unquoted && recipients.is_empty() && !broadcast {
+                let (named, rest) = group_address::named_members(text, &names);
+                if !named.is_empty() {
+                    recipients = named;
+                    topic = rest;
+                    rule = Some("named");
+                }
+            }
+            let collective = ["大家", "所有人", "全员", "各位"].iter().any(|word|
+                text.trim_start_matches(['请','让']).trim_start().starts_with(word));
+            if unquoted && (broadcast || recipients.len() >= 2 || (recipients.is_empty() && collective))
+                && group_address::asks_for_discussion(topic) {
+                discussion = true;
+            }
+            if broadcast || (discussion && recipients.is_empty() && collective) {
+                ensure!(!available.is_empty(), "没有可用成员");
+                recipients.clone_from(&available);
+                rule = Some("all");
+            }
+        }
         if let Some(reply) = &body.reply_to_message_id {
             let quoted = sqlx::query("SELECT m.agent_id, m.kind, d.target_task_id FROM group_messages m LEFT JOIN group_dispatches d ON d.request_id=m.id WHERE m.requirement_id=? AND m.id=?")
                 .bind(id).bind(reply).fetch_optional(&mut *tx).await?.context("引用消息不属于当前需求或已失效")?;
@@ -401,14 +448,16 @@ impl Workflow {
                 recipients.push(agent);
             }
         }
-        let explicit_discussion = matches!(body.target, Some(GroupTarget::Discussion));
-        let discussion_members = if explicit_discussion {
+        let discussion_members = if discussion {
             ensure!(
-                recipients.len() >= 2 && recipients.len() <= 3,
-                "请选择 2～3 位讨论成员"
+                recipients.len() >= 2,
+                "讨论至少需要 2 位可用成员"
             );
+            let limit = guard.settings.max_discussion_members as usize;
+            ensure!(limit == 0 || recipients.len() <= limit, "讨论最多允许 {limit} 人，请选择成员或调整讨论人数上限");
             for agent in &recipients {
-                ensure!(self.local.agents.get(agent)?.enabled, "讨论成员不可用");
+                ensure!(available.contains(agent), "讨论成员 {agent} 不可用");
+                validate(agent)?;
             }
             recipients.clone()
         } else {
@@ -447,26 +496,16 @@ impl Workflow {
             Self::write_diff(&mut tx, Some(&guard), &state).await?;
             next = Some(state);
         }
-        let auto =
-            sender.is_none() && body.routing == Some(GroupRouting::Auto) && body.target.is_none();
-        let classify = auto
+        let classify = auto && rule.is_none() && !discussion
             && body.reply_to_message_id.is_none()
             && next.is_none()
             && crate::decision::enabled(&self.local.directory)
             && body.config.as_ref().is_none_or(|config| config.is_empty());
         let mut task_target: Option<(String, String)> = None;
         let mut coordinator = false;
-        if next.is_some() {
+        if next.is_some() || discussion {
             recipients.clear();
         } else if auto {
-            let available = self
-                .local
-                .agents
-                .list()?
-                .into_iter()
-                .filter(|agent| agent.enabled)
-                .map(|agent| agent.name)
-                .collect::<Vec<_>>();
             match basic_group_route(recipients, guard.settings.main_agent.as_deref(), &available) {
                 Ok(route) => (recipients, coordinator) = route,
                 Err(_) if classify => {
@@ -519,7 +558,7 @@ impl Workflow {
             }
         }
         for agent in &recipients {
-            self.local.agents.get(agent)?.validate()?;
+            validate(agent)?;
         }
         ensure!(
             body.config.is_none() || (sender.is_none() && recipients.len() == 1) || next.is_some(),
@@ -541,7 +580,7 @@ impl Workflow {
             sqlx::query("INSERT INTO group_dispatches(request_id,message_id,agent_id,prompt,config,target_task_id,target_session_id,coordinator) VALUES(?,?,?,?,?,?,?,?)")
                 .bind(Uuid::new_v4().to_string()).bind(&request).bind(agent).bind(&content).bind(&configuration).bind(task_target.as_ref().map(|t| &t.0)).bind(task_target.as_ref().map(|t| &t.1)).bind(coordinator).execute(&mut *tx).await?;
         }
-        if explicit_discussion {
+        if discussion {
             ensure!(
                 self.start_group_discussion_tx(
                     &mut tx,
@@ -560,6 +599,16 @@ impl Workflow {
                 AND (? IS NULL OR id=? OR EXISTS(SELECT 1 FROM group_discussion_turns t WHERE t.discussion_id=group_discussions.id AND t.dispatch_id=?))")
                 .bind(&request).bind(id).bind(&body.reply_to_message_id).bind(&body.reply_to_message_id).bind(&body.reply_to_message_id).execute(&mut *tx).await?;
             sqlx::query("UPDATE group_discussions SET state='paused',version=version+1 WHERE requirement_id=? AND state='active' AND id IN (SELECT discussion_id FROM group_discussion_inputs WHERE message_id=?)").bind(id).bind(&request).execute(&mut *tx).await?;
+        }
+        if discussion || rule.is_some() {
+            let action = json!({
+                "kind": if discussion { "discussion" } else { "address" },
+                "rule": rule.unwrap_or("mention"),
+                "manual": manual,
+            });
+            sqlx::query("INSERT INTO group_message_routes(message_id,status,action,updated_at) VALUES(?,'dispatched',?,?)")
+                .bind(&request).bind(action.to_string()).bind(now_ms() as i64)
+                .execute(&mut *tx).await?;
         }
         if classify {
             sqlx::query(
@@ -889,6 +938,28 @@ impl Workflow {
                      VALUES(?,?,?,?,?,?,?,?,?)")
             .bind(request).bind(id).bind(kind).bind(agent).bind(peer).bind(text).bind(run).bind(now_ms() as i64)
             .bind(kind == "assistant").execute(&mut *tx).await?;
+        if kind == "assistant"
+            && let Some(run_id) = run
+        {
+            sqlx::query(
+                "UPDATE local_sessions
+                 SET group_read_sequence=MAX(
+                     group_read_sequence,
+                     COALESCE(
+                         (SELECT sequence FROM group_messages WHERE requirement_id=? AND id=?),
+                         (SELECT m.sequence FROM group_dispatches d JOIN group_messages m ON m.id=d.message_id WHERE d.request_id=?),
+                         0
+                     )
+                 )
+                 WHERE id=(SELECT session_id FROM local_runs WHERE id=?)",
+            )
+            .bind(id)
+            .bind(request)
+            .bind(request)
+            .bind(run_id)
+            .execute(&mut *tx)
+            .await?;
+        }
         sqlx::query("UPDATE group_dispatches SET done=1,prompt='' WHERE request_id=?")
             .bind(request)
             .execute(&mut *tx)
