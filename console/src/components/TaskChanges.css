@@ -1,0 +1,268 @@
+.task-changes {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  font-size: 12px;
+  color: #303947;
+  container: changes / inline-size;
+}
+:is(.task-changes, .history-diff-bar) button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  font: inherit;
+  min-height: 28px;
+  padding: 4px 6px;
+}
+:is(.task-changes, .history-diff-bar) button:hover,
+.changes-body summary:hover {
+  background: #edf1f6;
+}
+:is(.task-changes, .history-diff-bar) button[aria-pressed='true'],
+:is(.task-changes, .history-diff-bar) button[aria-current='true'] {
+  color: var(--primary);
+  background: #e8f1ff;
+}
+:is(.task-changes, .history-diff-bar) button[aria-expanded='true'] svg:first-child,
+.changes-body details[open] > summary svg:first-child {
+  transform: rotate(90deg);
+}
+.task-changes svg {
+  flex: none;
+}
+.changes-empty,
+.task-changes [role='alert'] {
+  padding: 14px 18px;
+  color: var(--secondary);
+}
+.task-changes [role='alert'],
+.changes-partial,
+.changes-raw p {
+  color: #895807;
+}
+.changes-bar,
+.changes-list header,
+.changes-count,
+.changes-mode,
+.changes-body summary,
+.changes-body label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.changes-bar {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.changes-total,
+.changes-count {
+  font:
+    11px 'JetBrains Mono',
+    monospace;
+  white-space: nowrap;
+}
+.changes-mode {
+  margin-left: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  gap: 0;
+  padding: 2px;
+}
+.changes-mode button {
+  min-height: 22px;
+  padding: 1px 9px;
+}
+.changes-body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  position: relative;
+}
+.changes-body nav {
+  width: clamp(180px, 24%, 264px);
+  padding: 12px 10px;
+  overflow: auto;
+  border-right: 1px solid var(--border);
+  background: #fbfcfe;
+}
+.changes-body summary {
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 4px 2px;
+  border-radius: 5px;
+}
+.changes-body summary::-webkit-details-marker {
+  display: none;
+}
+.changes-body details > details,
+.changes-body details > button {
+  margin-left: 12px;
+}
+.changes-body nav button {
+  display: flex;
+  width: 100%;
+  justify-content: flex-start;
+  white-space: nowrap;
+}
+.changes-body details > button {
+  max-width: calc(100% - 12px);
+}
+.changes-body nav button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.changes-body label {
+  background: white;
+  color: var(--secondary);
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin-bottom: 10px;
+}
+.changes-body label:focus-within {
+  border-color: var(--primary);
+}
+.changes-body input {
+  border: 0;
+  outline: none;
+  min-width: 0;
+  width: 100%;
+  font: inherit;
+}
+.changes-list {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+  scroll-padding-top: 8px;
+}
+.changes-list article,
+.hub-file-change {
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: clip;
+}
+.changes-list header {
+  position: sticky;
+  top: -12px;
+  z-index: 2;
+  padding: 5px 8px;
+  background: #f6f8fb;
+  border-bottom: 1px solid var(--border);
+}
+.changes-list header button:first-child {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+.changes-list header small {
+  color: #57687f;
+}
+.changes-list article > p,
+.changes-raw {
+  padding: 12px;
+}
+.changes-raw pre {
+  overflow: auto;
+  max-height: 420px;
+  font:
+    12px/20px 'JetBrains Mono',
+    monospace;
+}
+:is(.changes-list, .hub-file-change) diffs-container {
+  display: block;
+  --diffs-font-family: 'JetBrains Mono', monospace;
+  --diffs-font-size: 12px;
+  --diffs-line-height: 20px;
+}
+@container changes (width < 720px) {
+  .changes-body nav {
+    display: none;
+  }
+  .changes-body nav.is-open {
+    display: block;
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: min(80%, 260px);
+    z-index: 3;
+    box-shadow: 4px 0 10px #20263212;
+  }
+  .changes-bar {
+    gap: 3px;
+    padding: 6px;
+  }
+  .changes-list {
+    padding: 6px;
+  }
+  .changes-list header {
+    top: -6px;
+    padding: 3px;
+  }
+}
+
+.history-diff-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.history-diff-bar h3 {
+  margin: 0;
+}
+.hub-file-change {
+  margin-bottom: 6px;
+  background: white;
+  min-width: 0;
+}
+.hub-file-change > summary {
+  background: #f6f8fb;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #303947;
+  cursor: pointer;
+}
+.hub-file-change > summary:hover {
+  background: #edf1f6;
+}
+.hub-file-change > summary svg {
+  flex: none;
+}
+.hub-file-change[open] > summary {
+  border-bottom: 1px solid var(--border);
+}
+.hub-file-change[open] > summary svg:first-child {
+  transform: rotate(90deg);
+}
+.hub-file-change .hub-change-label {
+  padding: 4px 12px;
+  color: #596273;
+  font-size: 11px;
+}
+.hub-file-change diffs-container,
+.hub-file-change .history-raw {
+  max-width: 100%;
+  max-height: 420px;
+  overflow: auto;
+}
+.hub-file-change .history-raw {
+  font:
+    12px/20px 'JetBrains Mono',
+    monospace;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}

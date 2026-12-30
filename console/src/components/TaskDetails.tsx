@@ -1,7 +1,7 @@
 import { ComposerConfig } from './ComposerConfig'
 import type { ConfigOverrides } from '../services/acpConfig'
 import { workflowService } from '../services/workflow'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Alert,
   Button,
@@ -32,6 +32,8 @@ import { TaskContent } from './TaskContent'
 import { HandoffLinks } from './HandoffLinks'
 import { TaskRun } from './TaskRun'
 import { NodeStatus } from './NodeStatus'
+
+const TaskChanges = lazy(() => import('./TaskChanges'))
 
 interface Props {
   data: AppData
@@ -509,7 +511,7 @@ export function TaskDetails({
                 <Tab
                   icon={<Icon name="artifacts" size={14} />}
                   iconPosition="start"
-                  label="产物"
+                  label="变更"
                   id="detail-tab-2"
                   aria-controls="detail-panel-2"
                 />
@@ -526,7 +528,7 @@ export function TaskDetails({
             </Tabs>
           </div>
           <div
-            className={`detail-body sdd-detail-body${tab === 1 && task.queue ? ' task-session-body' : ''}`}
+            className={`detail-body sdd-detail-body${(tab === 1 || tab === 2) && task.queue ? ' task-session-body' : ''}`}
             role="tabpanel"
             id={`detail-panel-${tab}`}
             aria-labelledby={`detail-tab-${tab}`}
@@ -557,12 +559,15 @@ export function TaskDetails({
                   inline
                 />
               </div>
+            ) : task.queue && tab === 2 ? (
+              <Suspense fallback={<p>正在加载变更…</p>}>
+                <TaskChanges key={task.queue.id} task={task.queue} />
+              </Suspense>
             ) : task.queue ? (
               <TaskRun
                 key={task.queue.run_id ?? task.queue.last_run_id ?? task.queue.id}
                 task={task.queue}
                 agents={data.agents}
-                artifacts={tab === 2}
                 directory={project?.preferred_directory ?? project?.directories[0]}
               />
             ) : (

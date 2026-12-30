@@ -15,7 +15,6 @@ import {
 import type { Agent } from '../types'
 import { type QueueTask } from '../services/workflow'
 import { RunMessages } from './AgentChat'
-import { RunChanges } from './RunChanges'
 import { AgentAvatar, ChatSendButton } from './shared'
 import { preferencesService } from '../services/preferences'
 import { chatEnter, steerShortcut, useChatDraft } from './chatDraft'
@@ -28,12 +27,10 @@ import { SessionUsageBadge } from './UsageIndicator'
 export function TaskRun({
   task,
   agents,
-  artifacts,
   directory,
 }: {
   task: QueueTask
   agents: Agent[]
-  artifacts: boolean
   directory?: string
 }) {
   const {
@@ -160,7 +157,7 @@ export function TaskRun({
   }, [sending])
   useLayoutEffect(() => {
     if (followBottom.current && log.current) log.current.scrollTop = log.current.scrollHeight
-  }, [records, artifacts])
+  }, [records])
   const followup = !!current && current.run.id !== id
   const ended = !!current && terminalRun(current.run)
   const active = !!current && !ended
@@ -263,28 +260,9 @@ export function TaskRun({
   )
   const older = hasOlder && (
     <Button size="small" disabled={loadingOlder} onClick={() => void loadOlder.current()}>
-      加载更早的{artifacts ? '产物' : '消息'}
+      加载更早的消息
     </Button>
   )
-  if (artifacts) {
-    return (
-      <div className="task-artifacts">
-        {historyError}
-        {older}
-        <RunChanges
-          records={records}
-          directory={directory}
-          empty={
-            error
-              ? undefined
-              : id && !current
-                ? '正在读取产物…'
-                : '暂无文件产物。Agent 报告的文件变更会显示在这里。'
-          }
-        />
-      </div>
-    )
-  }
   return (
     <section className="task-session" aria-label="任务 Agent 会话">
       <header className="task-session-header">

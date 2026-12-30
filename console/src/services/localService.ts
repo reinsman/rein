@@ -208,6 +208,7 @@ export type AgentRun = {
 }
 export type FileChange = { path: string; kind: string; format: string; destination?: string | null; text: string; lines: { text: string; old?: number; next?: number; kind?: "add" | "delete" | "hunk" }[] }
 export type AgentEvent = {
+  turnStarted?: boolean
   attempt: { runId: string; attemptId: string }
   sequence: string
   state?: { state: string }
@@ -347,6 +348,9 @@ export function toUpdate(record: LocalRecord): RunUpdate {
       sequence: String(sequence),
     }
     switch (item.type) {
+      case 'turn_started':
+        event.turnStarted = true
+        break
       case 'text':
         event.text = {
           itemId: String(item.item_id),

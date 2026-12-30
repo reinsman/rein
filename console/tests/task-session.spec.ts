@@ -176,7 +176,9 @@ for (const provider of ['pi', 'codex']) {
     // Backend Inbox queue survives full page reload!
     await expect(detail.getByText('已排队，本轮执行结束后发送')).toBeVisible()
     await expect(input).toHaveValue('')
-    await expect(detail.getByText('先补齐空目录的测试，再修改回退逻辑。', { exact: true })).toBeVisible()
+    await expect(
+      detail.getByText('先补齐空目录的测试，再修改回退逻辑。', { exact: true }),
+    ).toBeVisible()
     // Withdraw restores message to input draft
     await detail.getByRole('button', { name: '撤回', exact: true }).click()
     await expect(input).toHaveValue('先补齐空目录的测试，再修改回退逻辑。')
@@ -267,7 +269,9 @@ for (const terminal of ['completed', 'failed']) {
       run_id: null,
     })
     const original = (await (await request.get(`/api/runs/${before.last_run_id}`)).json()).run
-    const sessionState = await (await request.get(`/api/sessions/${original.session_id}/state`)).json()
+    const sessionState = await (
+      await request.get(`/api/sessions/${original.session_id}/state`)
+    ).json()
     expect(sessionState.auto_dispatch_paused).toBe(false)
     await expect(detail.getByText(/自动投递已暂停/)).toHaveCount(0)
     const changed = { ...project, preferred_directory: agentDirectory }
@@ -327,40 +331,98 @@ for (const terminal of ['completed', 'failed']) {
       await expect(stopReply).toHaveCount(0)
       await expect(input).toBeEnabled()
       expect(await taskState()).toEqual(before)
+      const endpoint = `/api/tasks/${task.id}/changes`
+      const snapshot = await (await request.get(endpoint)).json()
+      expect(snapshot.changes).toEqual([])
+      expect(await (await request.get(endpoint + '?revision=' + snapshot.revision)).json()).toEqual(
+        { revision: snapshot.revision },
+      )
+      const path = `${original.working_directory}/src/config.ts`
+      const versions = ['const n = 1', 'const n = 2', 'const n = 3\nconst extra = true']
+      const changes = versions.slice(1).map((newText, i) => ({
+        path,
+        directory: original.working_directory,
+        oldText: versions[i],
+        newText,
+        kind: 'modify',
+        format: 'unified',
+        text: `@@ -1 +1 @@\n-${versions[i]}\n+${newText}`,
+      }))
+      await page.route('**' + endpoint, (route) => route.fulfill({ json: { changes } }))
       await page.route('**/api/agents/pi/history?**', async (route) => {
         const response = await route.fetch()
         const data = await response.json()
-        const record = data.runs.find(
-          (item: { run: { run_id: string } }) => item.run.run_id === original.run_id,
-        )
-        if (record) {
-          record.events.push({
-            sequence: record.run.last_sequence + 1,
-            event: {
-              type: 'tool',
-              call_id: 'artifact',
-              file_changes: [{
-                path: `${original.working_directory}/src/config.ts`, kind:'modify', format:'unified',
-                lines: [
-                  { text:'-old', kind:'delete', old:4 },
-                  { text:'+new', kind:'add', next:4 },
-                  { text:'+extra', kind:'add', next:5 },
-                ],
-              }],
-              name: 'edit',
-              input: { path: `${original.working_directory}/src/config.ts` },
-              output: {
-                details: {
-                  diff: '-4 old\n+4 new',
-                  patch:
-                    '--- a/src/config.ts\n+++ b/src/config.ts\n@@ -4 +4,2 @@\n-old\n+new\n+extra',
+        for (const [i, id] of [original.run_id, run.run_id].entries()) {
+          const record = data.runs.find(
+            (item: { run: { run_id: string } }) => item.run.run_id === id,
+          )
+          if (!record) continue
+          if (i === 0)
+            record.events.push(
+              {
+                sequence: record.run.last_sequence + 1,
+                event: {
+                  type: 'tool',
+                  call_id: 'same-id',
+                  name: 'edit',
+                  complete: true,
+                  file_changes: [
+                    {
+                      ...changes[0],
+                      path: 'temporary.ts',
+                      lines: [{ text: '+temporary', kind: 'add', next: 1 }],
+                    },
+                  ],
                 },
               },
+              { sequence: record.run.last_sequence + 2, event: { type: 'turn_started' } },
+            )
+          record.events.push({
+            sequence: record.run.last_sequence + 3,
+            event: {
+              type: 'tool',
+              call_id: 'same-id',
+              name: 'edit',
               complete: true,
+              file_changes: [
+                {
+                  ...changes[i],
+                  lines: [
+                    { text: '-' + versions[i], kind: 'delete', old: 1 },
+                    ...versions[i + 1]
+                      .split('\n')
+                      .map((line, index) => ({ text: '+' + line, kind: 'add', next: index + 1 })),
+                  ],
+                },
+              ],
             },
           })
         }
         await route.fulfill({ response, json: data })
+      })
+      await page.reload()
+      const earlier = detail
+        .locator('.task-run-history .hub-file-change')
+        .filter({ hasText: 'temporary.ts' })
+      await earlier.locator('summary').click()
+      await expect(earlier.locator('diffs-container pre')).toContainText('temporary')
+      const historical = detail
+        .locator('.task-run-history .hub-file-change')
+        .filter({ hasText: 'config.ts' })
+      await expect(historical).toHaveCount(2)
+      for (const row of [historical.first(), historical.last()])
+        await row.locator('summary').click()
+      const firstDiff = historical.first().locator('diffs-container pre')
+      const after = historical.last().locator('diffs-container pre')
+      await expect(firstDiff).toContainText('const n = 2')
+      await expect(firstDiff).not.toContainText('const n = 3')
+      await expect(after).toContainText('const n = 2')
+      await expect(after).not.toContainText('const n = 1')
+      await expect(after).toContainText('const n = 3')
+      await historical.last().scrollIntoViewIfNeeded()
+      await detail.screenshot({
+        path: 'test-results/task-historical-diff.png',
+        animations: 'disabled',
       })
       await detail.getByRole('tab', { name: 'Handoff', exact: true }).click()
       const handoff = detail.getByRole('tabpanel', { name: 'Handoff' })
@@ -369,20 +431,35 @@ for (const terminal of ['completed', 'failed']) {
       await expect(handoffToggle).toHaveAttribute('aria-expanded', 'false')
       await handoffToggle.press('Enter')
       await expect(handoffToggle).toHaveAttribute('aria-expanded', 'true')
-      await expect(handoff.locator('.sdd-markdown')).toContainText(/CLI Handoff|本次按照任务范围完成实现检查/)
+      await expect(handoff.locator('.sdd-markdown')).toContainText(
+        /CLI Handoff|本次按照任务范围完成实现检查/,
+      )
       await expect(page.getByRole('dialog', { name: /Task Handoff/ })).toHaveCount(0)
       await handoffToggle.press('Space')
       await expect(handoffToggle).toHaveAttribute('aria-expanded', 'false')
       await expect(handoff.locator('.sdd-markdown')).toHaveCount(0)
-      await detail.getByRole('tab', { name: '产物', exact: true }).click()
-      const panel = detail.getByRole('tabpanel', { name: '产物' })
+      await detail.getByRole('tab', { name: '变更', exact: true }).click()
+      const panel = detail.getByRole('tabpanel', { name: '变更' })
       await expect(panel.getByText('src/config.ts', { exact: true })).toBeVisible()
-      await expect(panel.locator('svg.lucide-file-code')).toBeVisible()
-      await expect(panel.locator('.hub-count-add')).toHaveText('+2')
-      await expect(panel.locator('.hub-count-delete')).toHaveText('-1')
+      await expect(panel.locator('header svg.lucide-file-code')).toBeVisible()
+      await expect(panel.locator('header .hub-count-add')).toHaveText('+2')
+      await expect(panel.locator('header .hub-count-delete')).toHaveText('−1')
+      const code = panel.locator('diffs-container pre').first()
+      await expect(code).toContainText('const n = 1')
+      await expect(code).toContainText('const n = 3')
+      await expect(code).not.toContainText('const n = 2')
+      await panel.getByRole('button', { name: '并排' }).click()
+      await expect(panel.getByRole('button', { name: '并排' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      await panel.getByRole('button', { name: '全部折叠' }).click()
+      await expect(code).toHaveCount(0)
+      await panel.getByRole('button', { name: '全部展开' }).click()
+      await expect(code).toBeVisible()
       await expect(input).toHaveCount(0)
       await page.reload()
-      await expect(detail.getByRole('tab', { name: '产物', exact: true })).toHaveAttribute(
+      await expect(detail.getByRole('tab', { name: '变更', exact: true })).toHaveAttribute(
         'aria-selected',
         'true',
       )
@@ -391,7 +468,7 @@ for (const terminal of ['completed', 'failed']) {
         await page.setViewportSize({ width, height: 900 })
         await page.waitForTimeout(250)
         for (const [tab, glyph] of [
-          ['产物', 'files'],
+          ['变更', 'files'],
           ['Handoff', 'hand-helping'],
         ]) {
           const tabButton = detail.getByRole('tab', { name: tab, exact: true })
@@ -407,7 +484,7 @@ for (const terminal of ['completed', 'failed']) {
             )
             .toBe(true)
           await page.screenshot({
-            path: `test-results/task-outputs-${tab === '产物' ? 'artifacts' : 'handoff'}-${width}.png`,
+            path: `test-results/task-outputs-${tab === '变更' ? 'artifacts' : 'handoff'}-${width}.png`,
             animations: 'disabled',
             fullPage: true,
           })
@@ -422,7 +499,9 @@ for (const terminal of ['completed', 'failed']) {
       await previewLink.click()
       const preview = page.getByRole('dialog', { name: `Task Handoff · ${title}` })
       await expect(preview.locator('svg.lucide-hand-helping')).toBeVisible()
-      await expect(preview.locator('.sdd-markdown')).toContainText(/CLI Handoff|本次按照任务范围完成实现检查/)
+      await expect(preview.locator('.sdd-markdown')).toContainText(
+        /CLI Handoff|本次按照任务范围完成实现检查/,
+      )
     }
   })
 }

@@ -118,6 +118,11 @@ pub fn error_message(message: &str) -> &str {
 
 /// Merge partial tool updates and repair legacy shell snapshots before serialization.
 pub fn normalize_tool(event: &mut Value, previous: &Value) {
+    merge_tool(event, previous);
+    event["file_changes"] = json!(file_changes(event));
+}
+
+pub(crate) fn merge_tool(event: &mut Value, previous: &Value) {
     for field in ["name", "input", "output"] {
         let missing = event[field].is_null() || (field == "name" && event[field] == "");
         let prev_present = !(previous[field].is_null() || field == "name" && previous[field] == "");
@@ -136,7 +141,35 @@ pub fn normalize_tool(event: &mut Value, previous: &Value) {
     if event["name"].is_null() {
         event["name"] = json!("");
     }
-    event["file_changes"] = json!(file_changes(event));
+}
+
+// Task diffs retain full ACP versions for composition; chat stores only the per-call diff.
+pub(crate) fn task_file_changes(tool: &Value) -> Vec<Value> {
+    if tool["complete"] != true || tool["is_error"] == true {
+        return Vec::new();
+    }
+    let mut changes = Vec::new();
+    if let Some(items) = tool["output"].as_array() {
+        for item in items {
+            if item["type"] != "diff" || !item["path"].is_string() || !item["newText"].is_string() {
+                continue;
+            }
+            if item["oldText"] != item["newText"] {
+                changes.push(json!({
+                    "path": item["path"], "oldText": item["oldText"], "newText": item["newText"],
+                    "kind": if item["oldText"].is_null() { "add" } else { "modify" },
+                    "format": "acp", "text": ""
+                }));
+            }
+        }
+    }
+    if changes.is_empty() {
+        changes = file_changes(tool);
+        for change in &mut changes {
+            change.as_object_mut().unwrap().remove("lines");
+        }
+    }
+    changes
 }
 
 pub fn file_changes(tool: &Value) -> Vec<Value> {
@@ -173,7 +206,7 @@ pub fn file_changes(tool: &Value) -> Vec<Value> {
                 ))
             })
             .collect(),
-        Some("edit") => {
+        Some("edit") if !output.is_array() => {
             let Some(path) = input["path"].as_str() else {
                 return vec![];
             };
@@ -431,6 +464,24 @@ fn diff_lines(text: &str, format: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn task_versions_survive_partial_updates_without_changing_historical_diffs() {
+        let input = json!({"name":"edit","input":{"path":"a.ts"},"output":[
+            {"type":"diff","path":"a.ts","oldText":"one","newText":"two"},
+            {"type":"diff","path":"a.ts","oldText":"two","newText":"three"}
+        ]});
+        assert!(task_file_changes(&input).is_empty());
+        let mut done = json!({"complete":true});
+        normalize_tool(&mut done, &input);
+        let versions = task_file_changes(&done);
+        assert_eq!(versions.len(), 2);
+        assert_eq!(versions[0]["oldText"], "one");
+        assert_eq!(versions[1]["newText"], "three");
+        assert_eq!(done["file_changes"][0]["lines"][2]["text"], "+two");
+        done["is_error"] = json!(true);
+        assert!(task_file_changes(&done).is_empty());
+    }
+
     #[test]
     fn partial_tool_events_preserve_input_and_normalize_complete_results() {
         let first = json!({"name":"edit","input":{"path":"a.rs"},"complete":false});

@@ -786,6 +786,77 @@ impl LocalRuntime {
         crate::acp::usage::session_usage(&self.store.pool, id).await
     }
 
+    // Replay only tool events, across retries and follow-ups, independently of chat pagination.
+    pub(crate) async fn task_changes(
+        &self,
+        task: &crate::workflow::QueueTask,
+        previous_revision: Option<&str>,
+    ) -> Result<Value> {
+        let mut tx = self.store.pool.begin().await?;
+        let runs: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT r.id, r.version
+             FROM local_sessions s JOIN local_runs r ON r.session_id=s.id
+             WHERE (s.task_id=?1 OR (s.task_id IS NULL AND s.id IN
+                (SELECT session_id FROM local_runs WHERE id IN (?2,?3)
+                 UNION SELECT session_id FROM acp_turn_usage WHERE task_id=?1
+                 UNION SELECT session_id FROM acp_inbox_messages WHERE task_id=?1
+                 UNION SELECT r.session_id FROM acp_task_reports a JOIN local_runs r ON r.id=a.run_id WHERE a.task_id=?1)))
+             ORDER BY r.rowid",
+        )
+        .bind(&task.id)
+        .bind(task.run_id.as_deref())
+        .bind(task.last_run_id.as_deref())
+        .fetch_all(&mut *tx)
+        .await?;
+        let revision = format!("{:x}", Sha256::digest(serde_json::to_vec(&runs)?));
+        if previous_revision == Some(&revision) {
+            tx.commit().await?;
+            return Ok(json!({"revision": revision}));
+        }
+        let ids: Vec<_> = runs.iter().map(|(id, _)| id).collect();
+        let rows = sqlx::query(
+            "SELECT e.payload, json_extract(r.snapshot,'$.working_directory') AS directory
+             FROM local_runs r JOIN local_events e ON e.run_id=r.id
+             WHERE r.id IN (SELECT value FROM json_each(?))
+             AND json_extract(e.payload,'$.event.type') IN ('tool','turn_started')
+             ORDER BY r.rowid, e.sequence",
+        )
+        .bind(serde_json::to_string(&ids)?)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let mut changes = Vec::new();
+        let mut calls = HashMap::new();
+        let mut turn = 0;
+        for (order, row) in rows.into_iter().enumerate() {
+            let mut item: LocalEvent = serde_json::from_str(row.get("payload"))?;
+            if item.event["type"] == "turn_started" {
+                turn += 1;
+                continue;
+            }
+            let Some(id) = item.event["call_id"].as_str() else {
+                continue;
+            };
+            let (index, _, previous) = calls
+                .entry((item.run_id, turn, id.to_owned()))
+                .or_insert((order, row.get::<Option<String>, _>("directory"), Value::Null));
+            crate::acp::presentation::merge_tool(&mut item.event, previous);
+            if item.event["complete"] == true {
+                *index = order;
+            }
+            *previous = item.event;
+        }
+        let mut completed: Vec<_> = calls.into_values().collect();
+        completed.sort_by_key(|(order, ..)| *order);
+        for (_, directory, event) in completed {
+            for mut file in crate::acp::presentation::task_file_changes(&event) {
+                file["directory"] = json!(directory);
+                changes.push(file);
+            }
+        }
+        Ok(json!({"revision": revision, "changes": changes}))
+    }
+
     pub async fn task_usage(&self, task_id: &str) -> Result<Value> {
         crate::acp::usage::task_usage(&self.store.pool, task_id).await
     }
@@ -3374,7 +3445,7 @@ impl LocalRuntime {
         let mut previous_events = Vec::new();
         if events_after > 0 && !tool_ids.is_empty() {
             let previous: Vec<String> = sqlx::query_scalar(
-                "SELECT payload FROM local_events WHERE run_id=? AND sequence<=? AND json_extract(payload,'$.event.type')='tool' AND json_extract(payload,'$.event.call_id') IN (SELECT value FROM json_each(?)) ORDER BY sequence",
+                "SELECT payload FROM local_events WHERE run_id=? AND sequence<=? AND (json_extract(payload,'$.event.type')='turn_started' OR (json_extract(payload,'$.event.type')='tool' AND json_extract(payload,'$.event.call_id') IN (SELECT value FROM json_each(?)))) ORDER BY sequence",
             )
             .bind(id)
             .bind(events_after as i64)
@@ -3396,6 +3467,9 @@ impl LocalRuntime {
         let mut tools: HashMap<String, Value> = HashMap::new();
         let mut normalized = Vec::new();
         for mut event in previous_events.into_iter().chain(events) {
+            if event.event["type"] == "turn_started" {
+                tools.clear();
+            }
             if event.event["type"] == "tool" && let Some(id) = event.event["call_id"].as_str().map(str::to_owned) {
                     let previous = tools.entry(id).or_insert(json!({}));
                     crate::acp::presentation::normalize_tool(&mut event.event, previous);

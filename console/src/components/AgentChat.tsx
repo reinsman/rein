@@ -1584,7 +1584,6 @@ export function RunMessages({
   anchorId?: string
 }) {
   const modelSummary = runModelSummary(record.run)
-  const changeRecords = useMemo(() => [record], [record])
   const [now, setNow] = useState(Date.now)
   const [infoAnchor, setInfoAnchor] = useState<HTMLElement | null>(null)
   const [copyStatus, setCopyStatus] = useState('')
@@ -1602,7 +1601,9 @@ export function RunMessages({
   const errors: string[] = []
   const legacySegments = new Map<string, string[]>()
   let activeLegacyText: string | undefined
+  let turn = 0
   for (const event of record.events) {
+    if (event.turnStarted) turn++
     if (event.text) {
       const item = event.text
       const baseKey = `${item.reasoning ? 'reasoning' : 'text'}:${item.itemId}`
@@ -1650,7 +1651,7 @@ export function RunMessages({
     }
     if (event.tool) {
       activeLegacyText = undefined
-      const key = `tool:${event.tool.callId}`
+      const key = `tool:${turn}:${event.tool.callId}`
       const previous = items.get(key)
       const tool = previous?.kind === 'tool' ? previous.tool : undefined
       items.set(key, {
@@ -1977,7 +1978,7 @@ export function RunMessages({
             <span className="hub-duration">{durationLabel}</span>
           )}
           {answer && <div className="hub-final-answer">{renderedItems.slice(answerStart)}</div>}
-          <RunChanges records={changeRecords} directory={directory} />
+          <RunChanges record={record} directory={directory} />
           {!items.size && !errors.length && !waiting && (
             <span className="hub-placeholder">
               {terminalRun(record.run) ? runStatus(record.run) : '等待 Agent 输出…'}

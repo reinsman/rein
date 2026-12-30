@@ -197,37 +197,27 @@ test('completed runs expose file diffs outside the collapsed process, including 
     .filter({ has: page.locator('.hub-file-path', { hasText: path }) })
   await expect(file.locator('.hub-file-path')).toHaveText(path)
   await expect(file.locator('.hub-count-add')).toHaveText('+5')
-  await expect(file.locator('.hub-count-delete')).toHaveText('-3')
+  await expect(file.locator('.hub-count-delete')).toHaveText('−3')
   await file.locator('summary').click()
   await expect(file.locator('pre')).toHaveCount(2)
-  const removed = file.locator('.hub-diff-delete').first()
-  await expect(removed.locator('.hub-line-text')).toHaveText('-old')
-  await expect(removed.locator('.hub-line-number')).toHaveText(['10', ''])
-  const added = file.locator('.hub-diff-add').last()
-  await expect(added.locator('.hub-line-text')).toHaveText('+next')
-  await expect(added.locator('.hub-line-number')).toHaveText(['', '8'])
-  await expect(file.locator('.hub-diff-hunk').last()).toHaveText('@@ -41 +52 @@')
-  await expect(
-    file
-      .locator('pre')
-      .first()
-      .getByText('+change2', { exact: true })
-      .locator('..')
-      .locator('.hub-line-number'),
-  ).toHaveText(['', '52'])
-  await expect(
-    file
-      .locator('pre')
-      .last()
-      .getByText('same', { exact: true })
-      .locator('..')
-      .locator('.hub-line-number'),
-  ).toHaveText(['8', '9'])
+  const diffs = file.locator('diffs-container')
+  await expect(diffs).toHaveCount(2)
+  await expect(file.locator('.hub-change-label')).toHaveText(['第 1 次 · 修改','第 2 次 · 修改'])
+  await expect(diffs.first().locator('[data-line="10"][data-line-type="change-deletion"]')).toContainText('old')
+  await expect(diffs.first().locator('[data-line="52"]')).toContainText('change2')
+  await expect(diffs.last().locator('[data-line="8"][data-line-type="change-addition"]')).toContainText('next')
+  await expect(diffs.last().locator('[data-line]').filter({hasText:'same'})).toHaveAttribute('data-alt-line','8')
+  await changes.getByRole('button',{name:'并排'}).click()
+  await expect(changes.getByRole('button',{name:'并排'})).toHaveAttribute('aria-pressed','true')
+  await expect(diffs.first().locator('code[data-deletions]')).toContainText('old')
+  await changes.getByRole('button',{name:'自动换行'}).click()
+  await expect(changes.getByRole('button',{name:'自动换行'})).toHaveAttribute('aria-pressed','true')
+  await changes.getByRole('button',{name:'统一'}).click()
   const write = changes.locator('details').filter({ hasText: 'notes.md' })
   await write.locator('summary').click()
   await expect(write).toContainText('写入内容（未记录原内容）')
   await expect(write.locator('pre')).toContainText('<script>alert("plain text")</script>')
-  await expect(write.locator('.hub-diff-add, script')).toHaveCount(0)
+  await expect(write.locator('diffs-container, script')).toHaveCount(0)
   for (const [name, label] of [
     ['added.JSON', '新增'],
     ['removed.png', '删除'],
@@ -239,15 +229,15 @@ test('completed runs expose file diffs outside the collapsed process, including 
     await entry.locator('summary').click()
     await expect(entry.locator('.hub-change-label').first()).toHaveText(label)
     if (label === '新增') {
-      await expect(entry.locator('.hub-diff-add .hub-line-text')).toHaveText([
-        '+hello',
-        '+--- data',
+      await expect(entry.locator('[data-line][data-line-type="change-addition"]')).toHaveText([
+        'hello',
+        '--- data',
       ])
       await expect(entry.locator('.hub-count-add')).toHaveText('+2')
-      await expect(entry.locator('.hub-count-delete')).toHaveText('-0')
+      await expect(entry.locator('.hub-count-delete')).toHaveText('−0')
     }
     if (label === '删除')
-      await expect(entry.locator('.hub-diff-delete .hub-line-text')).toHaveText('-goodbye')
+      await expect(entry.locator('[data-line][data-line-type="change-deletion"]')).toHaveText('goodbye')
   }
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 })

@@ -324,6 +324,7 @@ pub fn router(
             get(workflow_file).post(save_workflow_file),
         )
         .route("/api/tasks", get(tasks).post(create_task))
+        .route("/api/tasks/{id}/changes", get(task_changes))
         .route("/api/tasks/{id}/usage", get(task_usage))
         .route(
             "/api/requirements/{id}/chat",
@@ -1672,6 +1673,21 @@ async fn refresh_agent_quota(State(s): State<WebState>, Path(name): Path<String>
 }
 async fn session_usage(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
     Ok(Json(s.local.session_usage(&id).await?))
+}
+#[derive(Deserialize)]
+struct ChangeQuery {
+    revision: Option<String>,
+}
+
+async fn task_changes(
+    State(s): State<WebState>,
+    Path(id): Path<String>,
+    Query(query): Query<ChangeQuery>,
+) -> ApiResult {
+    let task = crate::agent_access::visible_task(&s.workflow, None, &id).await?;
+    Ok(Json(
+        s.local.task_changes(&task, query.revision.as_deref()).await?,
+    ))
 }
 async fn task_usage(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
     Ok(Json(s.local.task_usage(&id).await?))
