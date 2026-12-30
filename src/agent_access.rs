@@ -827,6 +827,9 @@ mod tests {
             result: None,
             handoffs: vec![],
             directory: String::new(),
+            started_at: None,
+            completed_at: None,
+            duration_ms: None,
             delegation: None,
         }
     }

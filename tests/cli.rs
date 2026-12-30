@@ -1,3 +1,5 @@
+mod support;
+
 use serde_json::{Value, json};
 use std::{
     io::Write,
@@ -33,9 +35,6 @@ impl Harness {
                 .unwrap();
             connection.close().await.unwrap();
         });
-    }
-    fn workflow_agent(&self, provider: &str, name: &str) {
-        self.add_acp(provider, name);
     }
     fn workflow(&self) -> Value {
         let mut view = self.api("GET", "/api/specs", Value::Null);
@@ -264,7 +263,7 @@ impl Harness {
             "--directory",
             directory.to_str().unwrap(),
             "--command",
-            env!("CARGO_BIN_EXE_fake-acp-agent"),
+            support::fake_agent(),
             "--env-passthrough",
             "REIN_FAKE_TRACE",
             "--env-passthrough",
@@ -396,8 +395,8 @@ fn planned_spec(h: &Harness) -> (String, std::path::PathBuf) {
 fn group_conversation_targets_keep_coordinator_agent_and_task_sessions_distinct() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("fixture", "coordinator");
-    h.workflow_agent("fixture", "worker");
+    h.add_acp("fixture", "coordinator");
+    h.add_acp("fixture", "worker");
     h.api(
         "POST",
         "/api/agents/roles",
@@ -526,7 +525,7 @@ fn acp_workspace_defaults_and_project_preferred_directory() {
             "add",
             name,
             "--command",
-            env!("CARGO_BIN_EXE_fake-acp-agent"),
+            support::fake_agent(),
             "--env-passthrough",
             "REIN_FAKE_TRACE",
         ]);
@@ -609,7 +608,7 @@ fn project_without_directories_uses_shared_managed_workspace_and_cleans_up_on_de
             "add",
             name,
             "--command",
-            env!("CARGO_BIN_EXE_fake-acp-agent"),
+            support::fake_agent(),
         ]);
         h.ok(&["agent", "up", name]);
     }
@@ -804,7 +803,7 @@ fn project_and_agent_instructions_are_frozen_for_acp_session_rebuild() {
     for provider in ["pi", "codex"] {
         let h = Harness::new();
         h.ok(&["daemon", "start"]);
-        h.workflow_agent(provider, provider);
+        h.add_acp(provider, provider);
         let mut agent: Value =
             serde_json::from_str(&h.ok(&["agent", "inspect", provider])).unwrap();
         agent["personalization"] = json!("Agent preference A.");
@@ -890,8 +889,7 @@ fn project_and_agent_instructions_are_frozen_for_acp_session_rebuild() {
         let last = trace
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|entry| entry["method"] == "session/prompt")
-            .next_back()
+            .rfind(|entry| entry["method"] == "session/prompt")
             .unwrap();
         assert!(
             last["details"]["prompt"]
@@ -915,8 +913,8 @@ fn a_task_waits_when_its_extra_directory_overlaps_an_active_workspace() {
     let nested = shared.join("nested");
     std::fs::create_dir_all(&nested).unwrap();
     std::fs::create_dir(&main).unwrap();
-    h.workflow_agent("pi", "holder");
-    h.workflow_agent("codex", "coder");
+    h.add_acp("pi", "holder");
+    h.add_acp("codex", "coder");
     let mut holder: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "holder"])).unwrap();
     holder["directory"] = json!(nested);
     h.api("PUT", "/api/agents/holder", holder);
@@ -1011,7 +1009,7 @@ fn agent_type_defaults_apply_only_to_new_rein_sessions() {
         &launcher,
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$REIND_HOME/launches\"\nexec \"{}\"\n",
-            env!("CARGO_BIN_EXE_fake-acp-agent")
+            support::fake_agent()
         ),
     )
     .unwrap();
@@ -1147,7 +1145,7 @@ fn bundled_skills_refuse_symlinked_directories_and_preserve_incomplete_files() {
 fn single_agent_can_plan_code_and_review_sequentially() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("pi", "solo");
+    h.add_acp("pi", "solo");
     let settings = json!({"main_agent":"solo","coding_agents":["solo"],"review_agents":["solo"],"automatic":true});
     h.api("POST", "/api/agents/roles", settings.clone());
     let (id, _) = planned_spec(&h);
@@ -1176,7 +1174,7 @@ fn single_agent_can_plan_code_and_review_sequentially() {
 fn spec_state_from_agent_controls_phases_without_matching_confirmation_words() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("pi", "planner");
+    h.add_acp("pi", "planner");
     h.api("POST", "/api/agents/roles", json!({"main_agent":"planner","coding_agents":["planner"],"review_agents":["planner"],"automatic":false}));
     let project = Uuid::new_v4();
     h.api(
@@ -1404,7 +1402,7 @@ fn markdown_tasks_submit_idempotently_and_sync_without_agent_runs() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
     for (provider, name) in [("pi", "planner"), ("codex", "coder"), ("pi", "reviewer")] {
-        h.workflow_agent(provider, name);
+        h.add_acp(provider, name);
     }
     let coder_path = h.0.path().join("agents/coder.json");
     let mut coder_cfg: Value =
@@ -1561,7 +1559,7 @@ fn markdown_tasks_submit_idempotently_and_sync_without_agent_runs() {
 fn spec_recovers_from_codex_writer_conflict_before_sending_the_prompt() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("codex", "planner");
+    h.add_acp("codex", "planner");
     let config_path = h.0.path().join("agents/planner.json");
     let mut config: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
     config["env"]["REIN_FAKE_ACP_VERSION"] = json!("2");
@@ -1603,7 +1601,7 @@ fn spec_recovers_from_codex_writer_conflict_before_sending_the_prompt() {
 fn spec_chat_revisions_rewind_and_require_a_choice_for_existing_next_documents() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("pi", "planner");
+    h.add_acp("pi", "planner");
     h.api(
         "POST",
         "/api/agents/roles",
@@ -1668,8 +1666,8 @@ fn spec_chat_revisions_rewind_and_require_a_choice_for_existing_next_documents()
 fn spec_edits_preserve_execution_standards_and_document_confirmation_versions() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("pi", "coder");
-    h.workflow_agent("codex", "reviewer");
+    h.add_acp("pi", "coder");
+    h.add_acp("codex", "reviewer");
     let settings = json!({"main_agent":"coder","coding_agents":["coder"],"review_agents":["reviewer"],"automatic":false});
     h.api("POST", "/api/agents/roles", settings.clone());
     let (id, directory) = planned_spec(&h);
@@ -1824,7 +1822,7 @@ fn spec_edits_preserve_execution_standards_and_document_confirmation_versions() 
 fn applying_a_spec_revision_preserves_runs_and_reconciles_pending_tasks() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("codex", "coder");
+    h.add_acp("codex", "coder");
     let coder_path = h.0.path().join("agents/coder.json");
     let mut coder_cfg: Value =
         serde_json::from_slice(&std::fs::read(&coder_path).unwrap()).unwrap();
@@ -2049,8 +2047,8 @@ fn applying_a_spec_revision_preserves_runs_and_reconciles_pending_tasks() {
 fn workflow_roles_sequence_handoffs_and_responsible_task_repair() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("pi", "coder");
-    h.workflow_agent("codex", "reviewer");
+    h.add_acp("pi", "coder");
+    h.add_acp("codex", "reviewer");
     let (id, directory) = planned_spec(&h);
     let settings = json!({"main_agent":"coder","coding_agents":["coder"],"review_agents":["reviewer"],"automatic":false});
     h.api("POST", "/api/agents/roles", settings.clone());
@@ -2230,8 +2228,8 @@ fn workflow_roles_sequence_handoffs_and_responsible_task_repair() {
 fn workflow_unlinked_acceptance_failure_creates_one_repair_task() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("pi", "coder");
-    h.workflow_agent("codex", "reviewer");
+    h.add_acp("pi", "coder");
+    h.add_acp("codex", "reviewer");
     let (id, directory) = planned_spec(&h);
     let tasks_path = directory.join("tasks.md");
     let tasks = std::fs::read_to_string(&tasks_path)
@@ -2274,7 +2272,7 @@ fn workflow_unlinked_acceptance_failure_creates_one_repair_task() {
 fn workflow_artifact_conflicts_and_requirement_chat_creation_are_safe() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("pi", "coder");
+    h.add_acp("pi", "coder");
     let (id, directory) = planned_spec(&h);
     assert_eq!(
         h.http(
@@ -2376,7 +2374,7 @@ fn workflow_artifact_conflicts_and_requirement_chat_creation_are_safe() {
 fn workflow_missing_handoff_manual_retry_pause_and_restart_do_not_skip_work() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("pi", "coder");
+    h.add_acp("pi", "coder");
     let (id, directory) = planned_spec(&h);
     std::fs::write(directory.join("missing-handoff-once"), "").unwrap();
     h.api(
@@ -2423,7 +2421,7 @@ fn workflow_missing_handoff_manual_retry_pause_and_restart_do_not_skip_work() {
 fn workflow_dispatch_artifact_error_returns_to_pending_instead_of_leaving_a_false_running_claim() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("pi", "coder");
+    h.add_acp("pi", "coder");
     let (id, directory) = planned_spec(&h);
     h.api(
         "POST",
@@ -2457,7 +2455,7 @@ fn workflow_dispatch_artifact_error_returns_to_pending_instead_of_leaving_a_fals
 fn workflow_stop_finds_execution_even_when_persisting_the_run_link_failed() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("pi", "coder");
+    h.add_acp("pi", "coder");
     let (id, directory) = planned_spec(&h);
     std::fs::write(directory.join("hold-running"), "").unwrap();
     h.api(
@@ -2540,7 +2538,7 @@ fn local_cli_lifecycle_files_and_console_are_real() {
         "POST",
         "/api/agents",
         json!({
-            "name":"api-agent", "provider":"pi", "command":env!("CARGO_BIN_EXE_fake-acp-agent"), "directory":h.0.path(), "enabled":true
+            "name":"api-agent", "provider":"pi", "command":support::fake_agent(), "directory":h.0.path(), "enabled":true
         }),
     );
     assert_eq!(
@@ -2577,7 +2575,7 @@ fn local_cli_lifecycle_files_and_console_are_real() {
             "add",
             "helper",
             "--command",
-            env!("CARGO_BIN_EXE_fake-acp-agent")
+            support::fake_agent()
         ])
         .status
         .success()
@@ -2610,7 +2608,7 @@ fn local_cli_lifecycle_files_and_console_are_real() {
         "--provider",
         "codex",
         "--command",
-        env!("CARGO_BIN_EXE_fake-acp-agent"),
+        support::fake_agent(),
     ]);
     for flag in ["--a2a", "-a2a", "--token-env"] {
         assert!(
@@ -2625,7 +2623,7 @@ fn local_cli_lifecycle_files_and_console_are_real() {
             "add",
             "../unsafe",
             "--command",
-            env!("CARGO_BIN_EXE_fake-acp-agent")
+            support::fake_agent()
         ])
         .status
         .success()
@@ -2869,6 +2867,22 @@ fn cancellation_shutdown_and_protocol_errors_clean_up_children() {
     h.processes_stopped();
     h.ok(&["daemon", "start"]);
     assert_eq!(h.get(&active)["run"]["state"], "cancelled");
+}
+
+#[test]
+fn turn_timeout_terminates_the_agent_and_its_descendant() {
+    let h = Harness::new();
+    h.ok(&["daemon", "start"]);
+    h.add_acp("fixture", "coder");
+    let mut config: Value = serde_json::from_str(&h.ok(&["agent", "inspect", "coder"])).unwrap();
+    config["timeouts"]["turn_seconds"] = json!(1);
+    config["timeouts"]["cancel_grace_seconds"] = json!(1);
+    h.api("PUT", "/api/agents/coder", config);
+    let run = h.start("coder", "child", None);
+    let record = h.wait(&run, &["failed", "completed", "cancelled"]);
+    assert!(h.0.path().join("tool.pid").is_file(), "{record}");
+    assert_eq!(record["run"]["state"], "failed", "{record}");
+    h.processes_stopped();
 }
 
 #[test]
@@ -3533,7 +3547,7 @@ fn platform_commands_follow_the_turn_and_restrict_worker_access() {
     for provider in ["pi", "codex"] {
         let h = Harness::new();
         h.ok(&["daemon", "start"]);
-        h.workflow_agent(provider, "coordinator");
+        h.add_acp(provider, "coordinator");
         h.add_acp(provider, "target");
         h.ok(&["agent", "down", "target"]);
         let work = tempfile::tempdir().unwrap();
@@ -4014,7 +4028,7 @@ fn cli_project_requirement_spec_and_todo_share_console_state() {
         "TASK_PAUSED"
     );
     assert!(!h.run(&["todo", "retry", id]).status.success());
-    h.workflow_agent("codex", "planner");
+    h.add_acp("codex", "planner");
     cli(&[
         "agent",
         "role",
@@ -4096,7 +4110,7 @@ fn platform_cli_document_revisions_and_plan_submission() {
 fn platform_cli_chat_runs_and_diagnostics() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("codex", "coder");
+    h.add_acp("codex", "coder");
     let cli = |args: &[&str]| -> Value { serde_json::from_str(&h.ok(args)).unwrap() };
     assert_eq!(
         cli(&["agent", "update", "coder", "--effort", "high", "--json"])["effort"],
@@ -4176,7 +4190,7 @@ fn platform_cli_chat_runs_and_diagnostics() {
 fn platform_cli_bound_reports_and_verification() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("codex", "coder");
+    h.add_acp("codex", "coder");
     let (id, dir) = planned_spec(&h);
     h.ok(&["spec", "reopen", &id]);
     for file in ["requirements.md", "tasks.md"] {
@@ -4465,7 +4479,7 @@ fn cli_output_pages_group_history_across_new_messages() {
 fn cli_output_counts_sessions_runs_skills_and_agents() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("codex", "author");
+    h.add_acp("codex", "author");
     let cli = |args: &[&str]| -> Value { serde_json::from_str(&h.ok(args)).unwrap() };
     let first = h.start("author", "first session", None);
     h.wait(&first, &["completed"]);
@@ -4550,7 +4564,7 @@ fn cli_output_counts_sessions_runs_skills_and_agents() {
 fn cli_memory_pages_omit_bodies_and_count_beyond_default_limit() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("codex", "writer");
+    h.add_acp("codex", "writer");
     let dir = h.0.path().join("agents");
     let base = "viking://user/default/peers/writer";
     let cfg = dir.join("writer.json");
@@ -4706,7 +4720,7 @@ fn http_credentials_are_run_scoped_and_never_downgrade() {
 fn followup_commands_use_resource_apis_and_wait_contract() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("codex", "planner");
+    h.add_acp("codex", "planner");
     h.api(
         "POST",
         "/api/agents/roles",
@@ -4851,8 +4865,8 @@ fn cli_json_lifecycle_and_parse_errors_are_structured() {
 fn agent_coordination_defers_spec_and_delivers_delegation_result() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("pi", "planner");
-    h.workflow_agent("codex", "worker");
+    h.add_acp("pi", "planner");
+    h.add_acp("codex", "worker");
     h.ok(&[
         "agent",
         "role",
@@ -4992,7 +5006,7 @@ fn agent_coordination_defers_spec_and_delivers_delegation_result() {
 fn delegation_blockers_and_cancellation_are_persistent() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("pi", "planner");
+    h.add_acp("pi", "planner");
     h.ok(&[
         "agent",
         "role",
@@ -5091,7 +5105,7 @@ fn agent_add_accepts_repeatable_environment_assignments() {
         "add",
         "with-env",
         "--command",
-        env!("CARGO_BIN_EXE_fake-acp-agent"),
+        support::fake_agent(),
         "--env",
         "REIN_FAKE_SENTINEL=old-value",
         "--env",
@@ -5167,7 +5181,7 @@ fn acp_agent_registration_runs_streams_and_persists_configuration() {
         "/api/agents",
         json!({
             "name": "arbitrary", "provider": "custom-provider",
-            "command": env!("CARGO_BIN_EXE_fake-acp-agent"),
+            "command": support::fake_agent(),
             "directory": h.0.path(),
             "model": "small",
             "env": {"REIN_FAKE_SENTINEL": "private-test-value"}
@@ -5212,7 +5226,7 @@ fn acp_probe_stages_distinguish_launch_initialize_and_session_failures() {
     let no_exec = h.0.path().join("not executable");
     std::fs::write(&no_exec, "fixture").unwrap();
     let missing = h.0.path().join("missing command");
-    let executable = std::path::Path::new(env!("CARGO_BIN_EXE_fake-acp-agent"));
+    let executable = std::path::Path::new(support::fake_agent());
     for (name, command, env, stage, reason) in [
         (
             "missing",
@@ -5303,7 +5317,7 @@ fn acp_probe_generic_command_and_first_reply_have_distinct_stages() {
 test "$1" = "two words" || exit 2
 exec "{}"
 "#,
-            env!("CARGO_BIN_EXE_fake-acp-agent")
+            support::fake_agent()
         ),
     )
     .unwrap();
@@ -5354,7 +5368,7 @@ fn acp_probe_superseded_result_cannot_restore_stale_capabilities() {
     let cwd = h.0.path().join("second-workspace");
     std::fs::create_dir(&cwd).unwrap();
     let mut cfg = json!({
-        "name":"slow", "command":env!("CARGO_BIN_EXE_fake-acp-agent"),
+        "name":"slow", "command":support::fake_agent(),
         "env":{"REIN_FAKE_PROBE_BARRIER":gate}
     });
     h.api("POST", "/api/agents", cfg.clone());
@@ -5393,7 +5407,7 @@ fn acp_probe_cache_expires_after_binary_upgrade_or_catalog_age() {
     h.ok(&["daemon", "start"]);
     let old = h.0.path().join("old-agent");
     let new = h.0.path().join("new-agent");
-    let executable = env!("CARGO_BIN_EXE_fake-acp-agent");
+    let executable = support::fake_agent();
     for path in [&old, &new] {
         std::fs::write(path, format!("#!/bin/sh\nexec '{executable}' \"$@\"\n")).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -5607,6 +5621,11 @@ fn acp_reuses_scoped_process_without_reusing_execution_token() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(
+        records.iter().filter(|r| r["method"] == "session/new").count(),
+        1,
+        "{trace}"
+    );
+    assert_eq!(
         records
             .iter()
             .filter(|record| record["method"] == "initialize")
@@ -5692,7 +5711,7 @@ fn acp_permission_downgrade_restarts_worker_and_clears_inherited_flags() {
 printf '%s:%s\n' "$$" "$*" >> "$REIND_HOME/launches"
 exec "{}"
 "#,
-            env!("CARGO_BIN_EXE_fake-acp-agent")
+            support::fake_agent()
         ),
     )
     .unwrap();
@@ -5985,8 +6004,7 @@ fn acp_restores_by_load_or_rebuild_without_replaying_business_events() {
             .collect();
         let second_prompt = records
             .iter()
-            .filter(|entry| entry["method"] == "session/prompt")
-            .next_back()
+            .rfind(|entry| entry["method"] == "session/prompt")
             .unwrap()["details"]["prompt"]
             .to_string();
         if expected == "rebuild" {
@@ -6053,8 +6071,7 @@ fn acp_soft_fork_copies_anchor_context_and_effective_configuration() {
         .collect();
     let prompt = records
         .iter()
-        .filter(|entry| entry["method"] == "session/prompt")
-        .next_back()
+        .rfind(|entry| entry["method"] == "session/prompt")
         .unwrap()["details"]["prompt"]
         .to_string();
     assert!(prompt.contains("anchor message unique"), "{prompt}");
@@ -6186,24 +6203,24 @@ fn acp_review_role_decoupled_covers_no_mode_writable_explicit_readonly_and_appro
     .unwrap();
 
     // 1. Agent with NO mode configOption
-    h.workflow_agent("pi", "no-mode-reviewer");
+    h.add_acp("pi", "no-mode-reviewer");
     let mut cfg: Value =
         serde_json::from_str(&h.ok(&["agent", "inspect", "no-mode-reviewer"])).unwrap();
     cfg["env"]["REIN_FAKE_NO_MODE"] = json!("1");
     h.api("PUT", "/api/agents/no-mode-reviewer", cfg);
 
     // 2. Agent with non-read-only mode (workspace-write)
-    h.workflow_agent("codex", "writable-reviewer");
+    h.add_acp("codex", "writable-reviewer");
 
     // 3. Agent with explicit Permissions::ReadOnly
-    h.workflow_agent("codex", "readonly-reviewer");
+    h.add_acp("codex", "readonly-reviewer");
     let path = h.0.path().join("agents/readonly-reviewer.json");
     let mut ro_cfg: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     ro_cfg["permissions"] = json!("read_only");
     std::fs::write(&path, ro_cfg.to_string()).unwrap();
 
     // 4. Agent with AskForApproval (workspace_write) for approval rejection
-    h.workflow_agent("codex", "approval-reviewer");
+    h.add_acp("codex", "approval-reviewer");
     let approval_path = h.0.path().join("agents/approval-reviewer.json");
     let mut approval_cfg: Value =
         serde_json::from_slice(&std::fs::read(&approval_path).unwrap()).unwrap();
@@ -6485,7 +6502,7 @@ fn acp_review_business_auth_rejects_coding_submit_cross_task_and_expired_token()
     std::fs::create_dir_all(&workspace).unwrap();
     let token_capture = h.0.path().join("captured-review.token");
 
-    h.workflow_agent("codex", "full-reviewer");
+    h.add_acp("codex", "full-reviewer");
     let project = Uuid::new_v4();
     h.api(
         "POST",
@@ -6627,7 +6644,7 @@ fn acp_directory_lock_matrix_for_writable_review_spec_readonly_cross_project_and
     std::fs::create_dir_all(&shared_dir).unwrap();
 
     for name in ["planner", "w-rev-1", "w-rev-2", "ro-rev-1", "ro-rev-2"] {
-        h.workflow_agent("codex", name);
+        h.add_acp("codex", name);
     }
     for ro in ["ro-rev-1", "ro-rev-2"] {
         let path = h.0.path().join(format!("agents/{ro}.json"));
@@ -7183,7 +7200,7 @@ fn acp_no_auto_git_or_workspace_scan_and_non_git_checkpoint_handoff_spec_revisio
     std::fs::create_dir_all(&non_git_dir).unwrap();
     std::fs::write(non_git_dir.join("notes.txt"), "user work").unwrap();
 
-    h.workflow_agent("codex", "coder");
+    h.add_acp("codex", "coder");
     let path = h.0.path().join("agents/coder.json");
     let mut cfg: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     cfg["directory"] = json!(non_git_dir);
@@ -7333,7 +7350,7 @@ fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_neve
     std::fs::create_dir_all(&dir_v1).unwrap();
 
     // Register two generic ACP agents: one v2 and one v1 (zero Provider branching)
-    h.workflow_agent("codex", "agent-v2");
+    h.add_acp("codex", "agent-v2");
     let p2 = h.0.path().join("agents/agent-v2.json");
     let mut c2: Value = serde_json::from_slice(&std::fs::read(&p2).unwrap()).unwrap();
     c2["directory"] = json!(dir_v2);
@@ -7341,7 +7358,7 @@ fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_neve
     c2["timeouts"]["idle_ttl_seconds"] = json!(30);
     std::fs::write(&p2, c2.to_string()).unwrap();
 
-    h.workflow_agent("codex", "agent-v1");
+    h.add_acp("codex", "agent-v1");
     let p1 = h.0.path().join("agents/agent-v1.json");
     let mut c1: Value = serde_json::from_slice(&std::fs::read(&p1).unwrap()).unwrap();
     c1["directory"] = json!(dir_v1);
@@ -7546,7 +7563,7 @@ fn acp_v2_and_v1_run_concurrently_persist_session_state_autonomous_turn_and_neve
 fn acp_inbox_empty_failure_stop_and_legacy_restart_allow_next_delivery() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("pi", "empty-queue");
+    h.add_acp("pi", "empty-queue");
     let failed = h.start("empty-queue", "fail", None);
     h.wait(&failed, &["failed"]);
     let sid = failed["session_id"].as_str().unwrap();
@@ -7590,7 +7607,7 @@ fn acp_inbox_empty_failure_stop_and_legacy_restart_allow_next_delivery() {
 fn acp_inbox_spec_queue_keeps_planning_context_and_pauses_on_revision_change() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("fixture", "planner");
+    h.add_acp("fixture", "planner");
     h.api(
         "POST",
         "/api/agents/roles",
@@ -7703,8 +7720,8 @@ fn acp_inbox_spec_target_changes_pause_without_delivering() {
     for change in ["phase", "agent", "session", "delete"] {
         let h = Harness::new();
         h.ok(&["daemon", "start"]);
-        h.workflow_agent("fixture", "planner");
-        h.workflow_agent("fixture", "other");
+        h.add_acp("fixture", "planner");
+        h.add_acp("fixture", "other");
         let roles = |main: &str| {
             h.api(
                 "POST",
@@ -8101,7 +8118,7 @@ fn acp_inbox_stop_while_steer_ack_is_pending_preserves_queue_and_prevents_replay
 fn acp_inbox_dispatch_recovers_and_slow_steer_does_not_lock_workflow() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("codex", "recover-v2");
+    h.add_acp("codex", "recover-v2");
     let path = h.0.path().join("agents/recover-v2.json");
     let trace = h.0.path().join("recover-v2.trace");
     let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -8223,7 +8240,7 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
     let trace_v1 = h.0.path().join("inbox-v1.trace");
     let trace_v2 = h.0.path().join("inbox-v2.trace");
 
-    h.workflow_agent("codex", "v1-inbox");
+    h.add_acp("codex", "v1-inbox");
     let p1 = h.0.path().join("agents/v1-inbox.json");
     let mut c1: Value = serde_json::from_slice(&std::fs::read(&p1).unwrap()).unwrap();
     c1["directory"] = json!(dir_v1);
@@ -8231,7 +8248,7 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
     c1["timeouts"]["idle_ttl_seconds"] = json!(30);
     std::fs::write(&p1, c1.to_string()).unwrap();
 
-    h.workflow_agent("codex", "v2-inbox");
+    h.add_acp("codex", "v2-inbox");
     let p2 = h.0.path().join("agents/v2-inbox.json");
     let mut c2: Value = serde_json::from_slice(&std::fs::read(&p2).unwrap()).unwrap();
     c2["directory"] = json!(dir_v2);
@@ -8791,7 +8808,7 @@ fn acp_inbox_queue_steer_notify_stop_resume_edit_withdraw_restart_and_a2a_auth()
 fn acp_final_receipt_preserves_queue_when_handoff_materialization_temporarily_fails() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("fixture", "worker");
+    h.add_acp("fixture", "worker");
     let work = h.0.path().join("worker");
     h.api(
         "POST",
@@ -8866,7 +8883,7 @@ fn acp_taskrun_inbox_settlement_matrix_receipt_queue_notify_stop_and_no_cross_at
     let work = h.0.path().join("task-settle");
     std::fs::create_dir_all(&work).unwrap();
 
-    h.workflow_agent("codex", "worker");
+    h.add_acp("codex", "worker");
     let p = h.0.path().join("agents/worker.json");
     let mut cfg: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
     cfg["directory"] = json!(work);
@@ -9200,7 +9217,7 @@ fn acp_config_removes_legacy_modes_rejects_unsupported_and_silent_swap_and_pause
     let make_agent = |name: &str, extra_env: Value| {
         let dir = h.0.path().join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        h.workflow_agent("codex", name);
+        h.add_acp("codex", name);
         let p = h.0.path().join(format!("agents/{name}.json"));
         let mut cfg: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
         cfg["directory"] = json!(dir);
@@ -9352,7 +9369,7 @@ fn acp_quota_context_turn_usage_cost_dedup_fork_exhausted_and_cli() {
     let make_agent = |name: &str, extra_env: Value| {
         let dir = h.0.path().join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        h.workflow_agent("codex", name);
+        h.add_acp("codex", name);
         let p = h.0.path().join(format!("agents/{name}.json"));
         let mut cfg: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
         cfg["directory"] = json!(dir);
@@ -9730,8 +9747,8 @@ fn system_one_fixture() -> SystemOneFixture {
 
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("fixture", "coordinator");
-    h.workflow_agent("fixture", "worker");
+    h.add_acp("fixture", "coordinator");
+    h.add_acp("fixture", "worker");
     h.api(
         "POST",
         "/api/agents/roles",
@@ -9760,9 +9777,9 @@ fn system_one_fixture() -> SystemOneFixture {
 fn group_addresses_broadcast_and_discussion_have_durable_receipts() {
     let f = system_one_fixture();
     let h = &f.h;
-    h.workflow_agent("fixture", "Annie");
-    h.workflow_agent("fixture", "Peter");
-    h.workflow_agent("fixture", "offline");
+    h.add_acp("fixture", "Annie");
+    h.add_acp("fixture", "Peter");
+    h.add_acp("fixture", "offline");
     h.api("POST", "/api/agents/offline/availability", json!({"enabled":false}));
     f.configure(true, false);
     let send = |text: &str| json!({
@@ -9889,8 +9906,8 @@ fn system_one_plan_intent_never_hijacks_explicit_non_main_mention() {
 fn group_unseen_uses_recent_tail_for_fresh_session_and_advances_after_reply() {
     let h = Harness::new();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("fixture", "coordinator");
-    h.workflow_agent("fixture", "worker");
+    h.add_acp("fixture", "coordinator");
+    h.add_acp("fixture", "worker");
     h.api(
         "POST",
         "/api/agents/roles",
@@ -10381,9 +10398,9 @@ fn system_one_live_synthetic_group_smoke() {
     std::fs::write(&settings, serde_json::to_vec(&config).unwrap()).unwrap();
     std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
     h.ok(&["daemon", "start"]);
-    h.workflow_agent("fixture", "Chris");
-    h.workflow_agent("fixture", "Peter");
-    h.workflow_agent("fixture", "Alice");
+    h.add_acp("fixture", "Chris");
+    h.add_acp("fixture", "Peter");
+    h.add_acp("fixture", "Alice");
     h.api("POST","/api/agents/roles",json!({"main_agent":"Chris","coding_agents":["Peter"],"review_agents":["Alice"],"automatic":false}));
     let project = Uuid::new_v4();
     h.api("POST","/api/projects",json!({"project":{"id":project,"name":"Synthetic System One test","directories":[h.0.path().join("Peter")]}}));

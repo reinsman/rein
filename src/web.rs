@@ -435,11 +435,59 @@ async fn get_spec(State(s): State<WebState>, Path(id): Path<String>) -> ApiResul
     let spec = crate::agent_access::visible_spec(&s.workflow, None, &id).await?;
     Ok(Json(json!({"spec":web_spec(&s,&spec)})))
 }
+async fn enrich_task_timings(
+    pool: &sqlx::SqlitePool,
+    tasks: &mut [crate::workflow::QueueTask],
+) {
+    let run_ids: Vec<String> = tasks
+        .iter()
+        .filter_map(|task| task.run_id.as_ref().or(task.last_run_id.as_ref()))
+        .cloned()
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect();
+    if run_ids.is_empty() {
+        return;
+    }
+    let placeholders = vec!["?"; run_ids.len()].join(",");
+    let sql = format!(
+        "SELECT id,
+                CAST(unixepoch(created_at, 'subsec') * 1000 AS INTEGER) AS started_ms,
+                CAST(json_extract(snapshot, '$.finished_at') AS INTEGER) AS finished_ms
+         FROM local_runs
+         WHERE id IN ({placeholders})"
+    );
+    let mut query = sqlx::query_as::<_, (String, Option<i64>, Option<i64>)>(&sql);
+    for id in &run_ids {
+        query = query.bind(id);
+    }
+    let Ok(rows) = query.fetch_all(pool).await else {
+        return;
+    };
+    let timings: HashMap<String, (Option<i64>, Option<i64>)> = rows
+        .into_iter()
+        .map(|(id, started, finished)| (id, (started, finished)))
+        .collect();
+    for task in tasks {
+        let Some(run_id) = task.run_id.as_ref().or(task.last_run_id.as_ref()) else {
+            continue;
+        };
+        if let Some((started, finished)) = timings.get(run_id) {
+            task.started_at = *started;
+            task.completed_at = *finished;
+            task.duration_ms = match (*started, *finished) {
+                (Some(start), Some(end)) => Some((end - start).max(0)),
+                _ => None,
+            };
+        }
+    }
+}
+
 async fn tasks(State(s): State<WebState>, Query(query): Query<ResourceQuery>) -> ApiResult {
     if let Some(id) = &query.requirement_id {
         s.workflow.requirement(id)?;
     }
-    let (tasks, messages, conversations) = s
+    let (mut tasks, messages, conversations) = s
         .workflow
         .read(|state| {
             let matches = |req: &str, agent: &str| {
@@ -476,14 +524,15 @@ async fn tasks(State(s): State<WebState>, Query(query): Query<ResourceQuery>) ->
             (tasks, messages, conversations)
         })
         .await;
+    enrich_task_timings(&s.local.store.pool, &mut tasks).await;
     Ok(Json(
         json!({"tasks":tasks,"messages":messages,"conversations":conversations}),
     ))
 }
 async fn get_task(State(s): State<WebState>, Path(id): Path<String>) -> ApiResult {
-    Ok(Json(
-        json!({"task":crate::agent_access::visible_task(&s.workflow,None,&id).await?}),
-    ))
+    let mut task = crate::agent_access::visible_task(&s.workflow, None, &id).await?;
+    enrich_task_timings(&s.local.store.pool, std::slice::from_mut(&mut task)).await;
+    Ok(Json(json!({"task": task})))
 }
 async fn roles(State(s): State<WebState>) -> ApiResult {
     Ok(Json(

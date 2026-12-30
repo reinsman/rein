@@ -61,3 +61,98 @@ test('Todo settles after resizing across stacked layout breakpoints', async ({ p
   }
   expect(errors).toEqual([])
 })
+
+test('Task card supports hover-only actions, copy-ID on type icon, inline expand, and blur-preserving group search', async ({
+  page,
+  request,
+}) => {
+  const project = {
+    id: randomUUID(),
+    name: '卡片交互验证',
+    description: '',
+    directories: [],
+    preferred_directory: null,
+    requirements: [{ id: randomUUID(), title: '紧凑卡片需求', description: '' }],
+  }
+  expect((await createProject(request, project)).ok()).toBeTruthy()
+  const titles = [
+    '制作 Agent Inbox HTML Demo',
+    '@Peter 创建个测试任务来测试@制作 Agent Inbox HTML Demo',
+    '交付 A · 极简清单',
+  ]
+  for (const title of titles) {
+    expect(
+      (
+        await request.post('/api/tasks', {
+          data: {
+            requirement_id: project.requirements[0].id,
+            title,
+            role: 'coding',
+          },
+        })
+      ).ok(),
+    ).toBeTruthy()
+  }
+
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/')
+  await page.getByRole('button', { name: `展开项目 ${project.name}`, exact: true }).click()
+  await page.getByRole('button', { name: project.requirements[0].title, exact: true }).click()
+
+  const cards = page.locator('.task-group-todo .task-card')
+  await expect(cards).toHaveCount(3)
+
+  const firstCard = cards.nth(0)
+  const secondCard = cards.nth(1)
+
+  // Strictly one expand icon per card, hidden at rest on Row 2 and shown on hover.
+  await expect(firstCard.locator('.task-card-expand-btn')).toHaveCount(1)
+  await expect(firstCard.locator('.task-card-actions')).toHaveCSS('opacity', '0')
+  await firstCard.hover()
+  await expect(firstCard.locator('.task-card-actions')).toHaveCSS('opacity', '1')
+
+  // Clicking Row 1 type icon copies the task ID without opening task detail.
+  await firstCard.locator('.task-card-type-btn').click()
+  await expect(page.getByText(/已复制任务编号 T-|任务编号：T-/)).toBeVisible()
+
+  // Inline expand pushes the next card downward in place.
+  const beforeSecondBox = await secondCard.boundingBox()
+  await firstCard.locator('.task-card-expand-btn').click()
+  await expect(firstCard.locator('.task-card-drawer')).toBeVisible()
+  await expect(firstCard.locator('.task-card-drawer')).toContainText('运行时间')
+  await expect(firstCard.locator('.task-card-drawer')).toContainText('直接任务')
+  const afterSecondBox = await secondCard.boundingBox()
+  expect(afterSecondBox!.y).toBeGreaterThan(beforeSecondBox!.y + 40)
+
+  // Group header search expands on click, filters on Enter, collapses on blur while keeping value.
+  const todoGroup = page.locator('.task-group-todo')
+  const searchBtn = todoGroup.getByRole('button', { name: '搜索待开始任务', exact: true })
+  const searchWrap = todoGroup.locator('.group-search-inline')
+  const searchInput = todoGroup.getByRole('textbox', { name: '搜索待开始任务名称', exact: true })
+
+  await expect(searchWrap).not.toHaveClass(/is-open/)
+  await searchBtn.click()
+  await expect(searchWrap).toHaveClass(/is-open/)
+  await expect(searchInput).toBeFocused()
+
+  await searchInput.fill('极简清单')
+  await searchInput.press('Enter')
+  await expect(cards).toHaveCount(1)
+  await expect(cards.first()).toContainText('交付 A · 极简清单')
+
+  // Blur collapses the input while preserving both typed text and active filter.
+  await page.locator('.task-panel .panel-header h2').click()
+  await expect(searchWrap).not.toHaveClass(/is-open/)
+  await expect(cards).toHaveCount(1)
+  await expect(todoGroup.locator('.group-search-chip')).toContainText('极简清单')
+
+  // Re-opening search keeps the value intact in the input.
+  await searchBtn.click()
+  await expect(searchWrap).toHaveClass(/is-open/)
+  await expect(searchInput).toHaveValue('极简清单')
+
+  // Escape clears and restores all tasks.
+  await searchInput.press('Escape')
+  await expect(searchWrap).not.toHaveClass(/is-open/)
+  await expect(cards).toHaveCount(3)
+})

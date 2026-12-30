@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { unlinkSync, writeFileSync } from 'node:fs'
 
 test('two windows recover approval after disconnect and a failed subscription', async ({
@@ -12,7 +13,7 @@ test('two windows recover approval after disconnect and a failed subscription', 
   const { agents } = await (await request.get('/api/agents')).json()
   const agent = agents.find((a: { name: string }) => a.name === 'codex')
   const home = dirname(agent.directory)
-  const cli = join(dirname(agent.command), 'rein')
+  const cli = fileURLToPath(new URL('../../target/debug/rein', import.meta.url))
   const context = await browser.newContext({ baseURL: 'http://127.0.0.1:18920' })
   const second = await context.newPage()
   let failed = 0

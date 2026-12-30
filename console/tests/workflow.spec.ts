@@ -310,9 +310,12 @@ test('Spec build and verification use the shared queue and real handoff artifact
   await expect(laterTask).toContainText('待开始')
   await page.getByRole('button', { name: requirement.title, exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Todo', exact: true })).toBeVisible()
-  await expect(page.locator('.task-card').filter({ hasText: '实现首选目录回退' })).toContainText(
-    'Coding',
-  )
+  await expect(
+    page
+      .locator('.task-card')
+      .filter({ hasText: '实现首选目录回退' })
+      .locator('.task-card-type-btn'),
+  ).toHaveAttribute('aria-label', /Coding/)
   await expect(page.locator('.task-card')).toHaveCount(2)
   await page.screenshot({
     path: 'test-results/spec-todo-desktop.png',
@@ -565,9 +568,10 @@ test('Spec conversations stay isolated and requirement chat creates direct tasks
   await page.getByRole('button', { name: '发送消息按钮', exact: true }).click()
   const ownAuthor = page.locator('.message.own').filter({ hasText: '添加任务：补充配置文档' })
   await expect(ownAuthor.locator('.message-author')).toHaveCSS('flex-direction', 'row-reverse')
-  await expect(page.locator('.task-card').filter({ hasText: '补充配置文档' })).toContainText(
-    '直接任务',
-  )
+  const directCard = page.locator('.task-card').filter({ hasText: '补充配置文档' })
+  await expect(directCard).toBeVisible()
+  await directCard.locator('.task-card-expand-btn').click()
+  await expect(directCard).toContainText('直接任务')
   const state = await (await request.get('/api/tasks')).json()
   expect(
     state.tasks.find((task: { title: string }) => task.title === '补充配置文档').spec_id,

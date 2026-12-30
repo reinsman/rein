@@ -1,6 +1,4 @@
-#[path = "../fixture_workflow.rs"]
-mod fixture_workflow;
-#[path = "../v2_agent.rs"]
+mod workflow;
 mod v2_agent;
 use agent_client_protocol::v1::schema::*;
 use std::sync::{
@@ -382,7 +380,7 @@ async fn main() -> Result<()> {
                             _ => None,
                         }).unwrap_or(prompt)
                     } else {prompt};
-                    let (task_directory,ready)=fixture_workflow::prepare(&prompt,cancelled.clone()).await.map_err(|error|agent_client_protocol::Error::internal_error().data(serde_json::json!({"message":error.to_string()})))?;
+                    let (task_directory,ready)=workflow::prepare(&prompt,cancelled.clone()).await.map_err(|error|agent_client_protocol::Error::internal_error().data(serde_json::json!({"message":error.to_string()})))?;
                     if !ready {cancelled.store(false,Ordering::SeqCst);return responder.respond(PromptResponse::new(StopReason::Cancelled));}
                     let task_approval=task_directory.as_ref().is_some_and(|directory|directory.join("require-approval").exists());
                     if prompt == "fixture-crash" {std::process::exit(23);}
@@ -893,7 +891,7 @@ async fn main() -> Result<()> {
                     {
                         let task_prompt = prompt.clone();
                         tokio::task::spawn_blocking(move || {
-                            fixture_workflow::submit_task(&task_prompt, &directory)
+                            workflow::submit_task(&task_prompt, &directory)
                         })
                         .await
                         .map_err(agent_client_protocol::Error::into_internal_error)?
@@ -903,7 +901,7 @@ async fn main() -> Result<()> {
                         })?;
                     }
                     let receipt_prompt=prompt.clone();
-                    let receipt=tokio::task::spawn_blocking(move||fixture_workflow::platform_receipt(&receipt_prompt)).await.map_err(agent_client_protocol::Error::into_internal_error)?.map_err(|error|agent_client_protocol::Error::internal_error().data(serde_json::json!({"message":error.to_string()})))?;
+                    let receipt=tokio::task::spawn_blocking(move||workflow::platform_receipt(&receipt_prompt)).await.map_err(agent_client_protocol::Error::into_internal_error)?.map_err(|error|agent_client_protocol::Error::internal_error().data(serde_json::json!({"message":error.to_string()})))?;
                     let chunks = if let Some(receipt) = receipt {
                         vec![match receipt {
                             serde_json::Value::String(text) => text,

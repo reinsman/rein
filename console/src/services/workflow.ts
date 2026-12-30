@@ -87,6 +87,9 @@ export interface QueueTask {
   } | null
   handoffs: Handoff[]
   directory: string
+  started_at?: number | null
+  completed_at?: number | null
+  duration_ms?: number | null
 }
 export type SpecNode = Pick<
   Spec,

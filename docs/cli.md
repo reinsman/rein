@@ -151,11 +151,35 @@ rein spec complete "$SPEC_ID"
 - 构建后，先用 `rein spec plan diff "$SPEC_ID" --json` 审阅草稿，确认后用 `rein spec plan apply "$SPEC_ID" --token "$TOKEN"` 提交 `changes.token`。可加 `--stop-running` 请求停止受影响的运行。草稿变更后必须重新预览。未应用的草稿不改变当前验收依据。
 - CLI 的 approve、build、complete、reopen 和 plan apply 仅限本机用户。Spec Agent 可更新当前文档。主 Agent 和群协调者可在授权范围内暂停、恢复、提交计划项和发起验收。
 
-## Agent 配置、会话配置与记忆
+## Agent 接入与权限
+
+使用已安装的 ACP stdio 命令。通用适配器可省略 `--provider`，需要多个启动参数时重复传入 `--arg`。注册只保存配置，上线后按需启动进程。探测用于确认协议与能力，实际回复还取决于适配器的认证和模型配置。
 
 ```sh
-rein agent add NAME --command codex-acp --provider codex [--directory DIR] [--env KEY=VALUE] [--env-passthrough KEY]
-rein agent probe NAME
+rein agent add NAME --command /path/to/agent --directory "$PWD"
+rein agent ls --json
+rein agent inspect NAME --json
+rein agent up NAME
+rein agent probe NAME --json
+rein agent permission get NAME --json
+rein agent down NAME   # 空闲时下线，保留配置和历史
+rein agent rm NAME     # 删除空闲 Agent 的配置，保留历史
+```
+
+`execution_plan` 显示有效审批策略、来源、原生模式、绕过参数和阻塞原因。工具审批与 Rein 业务授权分开检查。目录锁用于协调并发，文件访问能力取决于 Agent 和操作系统。
+
+| 策略 | ACP 请求处理 |
+| --- | --- |
+| `workspace_write`（默认） | 交由用户选择审批选项 |
+| `approve_for_me` | 自动批准符合条件的工作区只读或搜索请求，其余交给用户 |
+| `full_access` | 自动选择一次性允许，仍受业务角色限制 |
+| `read_only` | 默认拒绝，允许受限的 Review 报告命令 |
+
+## Agent 配置、会话配置与记忆
+
+OpenViking 的服务配置和数据范围见[记忆说明](memory.md)。
+
+```sh
 rein agent capabilities NAME
 rein agent models NAME
 rein agent update NAME --model MODEL --thought-level high --mode MODE
@@ -183,7 +207,7 @@ rein memory update --agent NAME --path preferences/review.md --revision "$REV" -
 rein memory delete --agent NAME --path preferences/review.md
 ```
 
-配置变更要求目标 Agent 空闲（会话配置可在运行中提交，下一轮生效）。`probe` / `capabilities` / `models` 通过 ACP v2/v1 实际协商并缓存于 SQLite。Rein 仅管理内置工作流技能（`rein-platform` / `rein-spec`），不支持启停第三方 Agent 技能。Agent 只能操作本人已启用的记忆，路径相对其记忆目录。写入仅支持普通 Markdown 文件，`save` 防止覆盖已有内容，`update` 使用 `read` 返回的版本。删除仅限本机用户。
+配置变更要求目标 Agent 空闲（会话配置可在运行中提交，下一轮生效）。`probe` / `capabilities` / `models` 通过 ACP v2/v1 协商或读取 SQLite 中的能力快照。Rein 仅管理内置工作流技能（`rein-platform` / `rein-spec`），不支持启停第三方 Agent 技能。Agent 只能操作本人已启用的记忆，路径相对其记忆目录。写入仅支持普通 Markdown 文件，`save` 防止覆盖已有内容，`update` 使用 `read` 返回的版本。删除仅限本机用户。
 
 更新 Agent 可执行文件或外部适配器后，Rein 会根据启动配置、可执行文件身份及缓存时间识别过期能力。能力快照超过五分钟标记为 `stale`。打开新对话或没有存活 ACP 进程的旧会话时，Console 会重新探测过期目录。可点击模型菜单标题旁常驻的「刷新模型」图标更新候选列表，或运行 `rein agent probe NAME` 后重新打开会话。存活进程仍使用本会话实际协商的配置。刷新不会自动改选模型，也不会改写历史执行记录。
 
@@ -217,7 +241,7 @@ rein agent up pi
 rein agent up antigravity
 ```
 
-`--env` 的值以明文保存到本机 Agent JSON 配置。认证凭证可使用 `--env-passthrough` 或 Agent 配置中的 `secret_refs`，详见 [Agent 配置](agents.md)。
+`--env` 的值以明文保存到本机 Agent JSON 配置。认证凭证可使用 `--env-passthrough` 或 Agent 配置中的 `secret_refs`。
 
 ## 会话、运行与诊断
 
@@ -265,14 +289,6 @@ rein todo review submit --outcome passed --summary TEXT --evidence TEXT --handof
 ## 运行环境
 
 CLI 从 `REIND_HOME/daemon-http.json` 发现本机 HTTP 地址。Rein 启动的 Agent 使用当前轮次的 Bearer 令牌。缺失、格式错误或已失效的 Agent 凭证会被拒绝。继续会话会签发新令牌。无凭证的本机请求使用用户身份。项目工作区和本机资源的进程级访问由操作系统和原生 Agent 权限控制。
-
-
-Agent 注册、上线和本机配置示例见 [Agent 配置](agents.md)。
-
-
-## 迁移到本机 HTTP
-
-升级时先用旧版停止旧服务，保留同一个 `REIND_HOME`，再用新版本启动。新版使用 `daemon-http.json` 记录实际回环地址，原有项目、会话和运行记录继续使用。双 Socket 迁移到 HTTP 时应一起更新 CLI 和 reind。新版启动后用 `rein daemon status` 验证地址，用 `rein context --json` 查看当前身份。对于直接 HTTP 调用，标准资源表示支持已映射的 Agent 查询与写入。其余操作通过 CLI 兼容表示提交，未经映射的带令牌请求会被拒绝。
 
 ## 权限、审计与工作跟进
 

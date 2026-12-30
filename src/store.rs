@@ -22,33 +22,19 @@ impl LocalStore {
             .max_connections(4)
             .connect_with(options)
             .await?;
-        sqlx::raw_sql(include_str!("../migrations/0004_local.sql"))
-            .execute(&pool)
-            .await?;
-        sqlx::raw_sql(include_str!("../migrations/0005_acp.sql"))
-            .execute(&pool)
-            .await?;
-        sqlx::raw_sql(include_str!("../migrations/0007_v2_inbox.sql"))
-            .execute(&pool)
-            .await?;
-        sqlx::raw_sql(include_str!("../migrations/0008_quota_usage.sql"))
-            .execute(&pool)
-            .await?;
-        sqlx::raw_sql(include_str!("../migrations/0009_group_decision.sql"))
-            .execute(&pool)
-            .await?;
-        sqlx::raw_sql(include_str!("../migrations/0010_inbox_intents.sql"))
-            .execute(&pool)
-            .await?;
-        sqlx::raw_sql(include_str!("../migrations/0011_agent_diagnostics.sql"))
-            .execute(&pool)
-            .await?;
-        sqlx::raw_sql(include_str!("../migrations/0012_inbox_discards.sql"))
-            .execute(&pool)
-            .await?;
-        sqlx::raw_sql(include_str!("../migrations/0013_chat_requests.sql"))
-            .execute(&pool)
-            .await?;
+        for migration in [
+            include_str!("../migrations/0004_local.sql"),
+            include_str!("../migrations/0005_acp.sql"),
+            include_str!("../migrations/0007_v2_inbox.sql"),
+            include_str!("../migrations/0008_quota_usage.sql"),
+            include_str!("../migrations/0009_group_decision.sql"),
+            include_str!("../migrations/0010_inbox_intents.sql"),
+            include_str!("../migrations/0011_agent_diagnostics.sql"),
+            include_str!("../migrations/0012_inbox_discards.sql"),
+            include_str!("../migrations/0013_chat_requests.sql"),
+        ] {
+            sqlx::raw_sql(migration).execute(&pool).await?;
+        }
         for (table, column, definition) in [
             ("acp_inbox_messages", "revision", "INTEGER NOT NULL DEFAULT 1"),
             ("group_messages", "target", "TEXT"),
@@ -68,6 +54,8 @@ impl LocalStore {
                 "INTEGER NOT NULL DEFAULT 0",
             ),
             ("local_sessions", "task_id", "TEXT"),
+            ("local_sessions", "instructions", "TEXT"),
+            ("local_sessions", "chat_context", "TEXT"),
             (
                 "local_sessions",
                 "group_read_sequence",
@@ -101,26 +89,6 @@ impl LocalStore {
         ).fetch_one(&pool).await?;
         if !has_group_config {
             sqlx::raw_sql(include_str!("../migrations/0006_group_config.sql"))
-                .execute(&pool)
-                .await?;
-        }
-        let has_instructions: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('local_sessions') WHERE name='instructions')",
-        )
-        .fetch_one(&pool)
-        .await?;
-        if !has_instructions {
-            sqlx::query("ALTER TABLE local_sessions ADD COLUMN instructions TEXT")
-                .execute(&pool)
-                .await?;
-        }
-        let has_chat_context: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('local_sessions') WHERE name='chat_context')",
-        )
-        .fetch_one(&pool)
-        .await?;
-        if !has_chat_context {
-            sqlx::query("ALTER TABLE local_sessions ADD COLUMN chat_context TEXT")
                 .execute(&pool)
                 .await?;
         }

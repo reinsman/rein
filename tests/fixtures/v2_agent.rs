@@ -451,7 +451,7 @@ pub async fn run_v2() -> Result<()> {
                     ))?;
 
                     let (task_directory, ready) =
-                        crate::fixture_workflow::prepare(&prompt, cancelled.clone())
+                        crate::workflow::prepare(&prompt, cancelled.clone())
                             .await
                             .map_err(|error| {
                                 agent_client_protocol::Error::internal_error()
@@ -833,7 +833,7 @@ pub async fn run_v2() -> Result<()> {
                         if let Some(directory) = task_directory {
                             let task_prompt = prompt.clone();
                             tokio::task::spawn_blocking(move || {
-                                crate::fixture_workflow::submit_task(&task_prompt, &directory)
+                                crate::workflow::submit_task(&task_prompt, &directory)
                             })
                             .await
                             .map_err(agent_client_protocol::Error::into_internal_error)?
@@ -844,7 +844,7 @@ pub async fn run_v2() -> Result<()> {
                         }
                         let receipt_prompt = prompt.clone();
                         let receipt = tokio::task::spawn_blocking(move || {
-                            crate::fixture_workflow::platform_receipt(&receipt_prompt)
+                            crate::workflow::platform_receipt(&receipt_prompt)
                         })
                         .await
                         .map_err(agent_client_protocol::Error::into_internal_error)?

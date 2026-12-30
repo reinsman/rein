@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
 """Production ACP Inbox regression for real v1 and v2 transports."""
-from local_cli import installed
-import os
-import shutil
 import time
 import uuid
 
-from phase87_ab import (
-    BIN_DIR, CODEX_BIN, CODEX_MODEL, NODE24_BIN, PI_BIN, PI_MODEL,
-    PROXY_VARS, ROOT, WORK_DIR, api, extract_text, log, start_daemon,
+from acceptance_runtime import (
+    agent_spec, api, extract_text, log, start_daemon,
     stop_daemon, wait_run,
 )
 
@@ -56,16 +52,8 @@ def wait_message(session, message_id, state):
     raise TimeoutError(f"message {message_id} did not reach {state}")
 
 
-def register(name, provider, command, model, extra_env, reasoning=None):
-    directory = os.path.join(WORK_DIR, name)
-    os.makedirs(directory)
-    agent = {
-        "name": name, "provider": provider, "command": command, "directory": directory,
-        "env": {"PATH": f"{BIN_DIR}:{NODE24_BIN}:/usr/bin:/bin:/usr/local/bin"},
-        "env_passthrough": [*extra_env, *PROXY_VARS], "model": model,
-    }
-    if reasoning:
-        agent["reasoning_effort"] = reasoning
+def register(agent):
+    name = agent["name"]
     checked("POST", "/api/agents", agent)
     checked("POST", f"/api/agents/{name}/availability", {"enabled": True})
     checked("POST", f"/api/agents/{name}/probe", {})
@@ -88,17 +76,16 @@ def stop_and_resume(run, version, marker):
 
 
 def main():
-    codex, pi = installed(CODEX_BIN), installed(PI_BIN)
+    codex, pi = agent_spec("codex"), agent_spec("pi")
     if not (codex or pi):
-        shutil.rmtree(ROOT, ignore_errors=True)
         return
     try:
         start_daemon()
         marker = uuid.uuid4().hex
         slow_prompt = 'Use a shell tool to run exactly python3 -c "import time; time.sleep(6)". After it ends, reply BASE_OK and follow any new message received during the work.'
         if codex:
-            register("codex-real", "codex", codex, CODEX_MODEL, [], "low")
-            run = start("codex-real", slow_prompt)
+            register(codex)
+            run = start(codex["name"], slow_prompt)
             wait_active(run, 2)
             sid = run["session_id"]
             queued = send(sid, "queue", f"Reply only QUEUE_{marker}")
@@ -117,13 +104,13 @@ def main():
             assert queued_run["run"]["state"] == "completed" and f"QUEUE_{marker}" in extract_text(queued_run)
             log("v2", sid, "base", run["run_id"], "steer", steered["id"], steered["protocol_message_id"], "queue", queued["id"], deliveries[0]["run_id"], "accepted and delivered")
 
-            another = start("codex-real", slow_prompt, sid)
+            another = start(codex["name"], slow_prompt, sid)
             wait_active(another, 2)
             stop_and_resume(another, 2, marker)
 
         if pi:
-            register("pi-real", "pi", pi, PI_MODEL, ["YICLOUD_API_KEY"])
-            run = start("pi-real", slow_prompt)
+            register(pi)
+            run = start(pi["name"], slow_prompt)
             wait_active(run, 1)
             sid = run["session_id"]
             status, rejection = api("POST", f"/api/sessions/{sid}/inbox", {"delivery_mode": "steer", "body": "unsupported"})
@@ -139,7 +126,6 @@ def main():
         raise SystemExit(1) from None
     finally:
         stop_daemon()
-        shutil.rmtree(ROOT, ignore_errors=True)
 
 
 if __name__ == "__main__":

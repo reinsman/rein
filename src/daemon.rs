@@ -34,8 +34,8 @@ pub fn run() -> Result<()> {
 }
 
 async fn serve(dir: PathBuf, lock: std::fs::File) -> Result<()> {
-    let store = crate::store::LocalStore::open(crate::runtime_dir()?.join("reind.sqlite")).await?;
-    let local = crate::local::LocalRuntime::new(crate::runtime_dir()?, store).await?;
+    let store = crate::store::LocalStore::open(dir.join("reind.sqlite")).await?;
+    let local = crate::local::LocalRuntime::new(dir.clone(), store).await?;
     let workflow = crate::workflow::Workflow::new(local.clone()).await?;
     let http = tokio::net::TcpListener::bind(crate::web::listen_address()?).await?;
     let address = http.local_addr()?;

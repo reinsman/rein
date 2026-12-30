@@ -1,101 +1,25 @@
 #!/usr/bin/env python3
-"""Phase 8.7 Step C: Real Dual-Agent Workflow Loop with Non-ReadOnly Review Agent.
+"""Real dual-agent Spec workflow with review and repair.
 - Coding Agent: installed codex-acp
 - Review Agent: installed pi-acp
 - Full loop: Coding (attempt 1) -> Review (round 1 fail with evidence) -> Repair (attempt 2) -> Re-Review (round 2 pass) -> User confirmation (rein spec complete)
 """
-from local_cli import installed, once_option
+from local_cli import once_option
 import json
 import os
-import socket
-import tempfile
-import traceback
 from pathlib import Path
-import shutil
 import subprocess
+import sys
 import time
-import urllib.error
-import urllib.request
+import traceback
 import uuid
 
-REPO = Path(__file__).resolve().parents[2]
-BIN_DIR = os.environ.get("REIN_BIN_DIR", str(REPO / "target/debug"))
-REIN = f"{BIN_DIR}/rein"
-CODEX_BIN = os.environ.get("CODEX_ACP_BIN", "codex-acp")
-PI_BIN = os.environ.get("PI_ACP_BIN", "pi-acp")
-NODE24_BIN = os.environ.get("ACP_NODE_BIN_DIR", os.path.dirname(shutil.which("node") or ""))
-CODEX_MODEL = os.environ.get("CODEX_MODEL_B", "gpt-6-luna")
-PI_MODEL = os.environ.get("PI_MODEL_A", "yicloud/glm-latest")
-ROOT = tempfile.mkdtemp(prefix="rein-phase87-c-")
-HOME_DIR = f"{ROOT}/home"
-WORK_DIR = f"{ROOT}/work"
+from acceptance_runtime import (
+    HOME_DIR, agent_spec, WORK_DIR, api, log, start_daemon, stop_daemon,
+    effective_map, run_cli,
+)
+
 APP_DIR = f"{WORK_DIR}/demo-app"
-with socket.socket() as listener:
-    listener.bind(("127.0.0.1", 0))
-    PORT = listener.getsockname()[1]
-BASE = f"http://127.0.0.1:{PORT}"
-
-PROXY_VARS = [
-    k for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy")
-    if os.environ.get(k)
-]
-
-BASE_ENV = os.environ.copy()
-for key in ("REIN_RUN_ACCESS", "REIN_RUN_ACCESS_FILE", "REIN_ACCESS_TOKEN"):
-    BASE_ENV.pop(key, None)
-BASE_ENV["REIND_HOME"] = HOME_DIR
-BASE_ENV["REIND_HTTP_ADDR"] = f"127.0.0.1:{PORT}"
-BASE_ENV["PATH"] = f"{BIN_DIR}:{NODE24_BIN}:{BASE_ENV.get('PATH', '')}"
-
-
-def log(*args):
-    message = " ".join(map(str, args))
-    for key, value in os.environ.items():
-        if value and any(word in key.upper() for word in ("KEY", "TOKEN", "SECRET", "PASSWORD", "PROXY")):
-            message = message.replace(value, "[redacted]")
-    print(message.replace(ROOT, "<isolated>").replace(str(Path.home()), "~"), flush=True)
-
-
-def api(method: str, path: str, body=None, timeout=180):
-    data = json.dumps(body).encode() if body is not None else None
-    headers = {"Content-Type": "application/json"} if data is not None else {}
-    req = urllib.request.Request(f"{BASE}{path}", data=data, headers=headers, method=method)
-    try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as resp:
-            raw = resp.read().decode()
-            return resp.status, (json.loads(raw) if raw else {})
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode()
-        try:
-            parsed = json.loads(raw)
-        except Exception:
-            parsed = {"raw": raw}
-        return e.code, parsed
-
-
-def run_cli(*args, timeout=180):
-    p = subprocess.run([REIN, *args], env=BASE_ENV, capture_output=True, text=True, timeout=timeout)
-    return p.returncode, p.stdout.strip(), p.stderr.strip()
-
-
-def start_daemon():
-    rc, out, err = run_cli("daemon", "start")
-    if rc != 0:
-        raise RuntimeError(f"daemon start failed: rc={rc} out={out} err={err}")
-    for _ in range(50):
-        try:
-            code, _ = api("GET", "/api/agents", timeout=3)
-            if code == 200:
-                return
-        except Exception:
-            pass
-        time.sleep(0.2)
-    raise RuntimeError("daemon did not become healthy")
-
-
-def stop_daemon():
-    run_cli("daemon", "stop")
-    time.sleep(0.5)
 
 
 def get_workflow():
@@ -197,53 +121,19 @@ def wait_run(run_id, timeout=120):
     raise TimeoutError(f"run {run_id} did not finish")
 
 
-def effective_map(run_data: dict) -> dict:
-    out = {}
-    for opt in run_data.get("run", {}).get("effective_config", []) or []:
-        key = opt.get("category") or opt.get("id")
-        out[key] = opt.get("currentValue")
-    return out
-
-
 def main():
-    codex, pi = installed(CODEX_BIN), installed(PI_BIN)
+    codex, pi = agent_spec("codex"), agent_spec("pi")
     if not codex or not pi:
-        shutil.rmtree(ROOT, ignore_errors=True)
         log("SKIP dual-agent workflow: requires both installed adapters")
         return
     os.makedirs(APP_DIR, exist_ok=True)
-    os.makedirs(f"{WORK_DIR}/codex-dir", exist_ok=True)
-    os.makedirs(f"{WORK_DIR}/pi-dir", exist_ok=True)
     os.makedirs(f"{WORK_DIR}/agent-tmp", exist_ok=True)
 
     try:
         start_daemon()
-        log("=== STEP 8.7-C: Real Dual-Agent Workflow (codex-real Coding + pi-real Non-ReadOnly Review) ===")
-        agent_path = f"{BIN_DIR}:{NODE24_BIN}:/usr/bin:/bin:/usr/local/bin"
-        agents = [
-            {
-                "name": "codex-real",
-                "provider": "codex",
-                "directory": f"{WORK_DIR}/codex-dir",
-                "command": codex,
-                "args": [],
-                "env": {"PATH": agent_path, "TMPDIR": f"{WORK_DIR}/agent-tmp"},
-                "env_passthrough": PROXY_VARS,
-                "model": CODEX_MODEL,
-                "reasoning_effort": "low",
-            },
-            {
-                "name": "pi-real",
-                "provider": "pi",
-                "directory": f"{WORK_DIR}/pi-dir",
-                "command": pi,
-                "args": [],
-                "env": {"PATH": agent_path, "TMPDIR": f"{WORK_DIR}/agent-tmp"},
-                "env_passthrough": ["YICLOUD_API_KEY", *PROXY_VARS],
-                "model": PI_MODEL,
-            },
-        ]
-        for a in agents:
+        log("=== Spec workflow with Coding and Review agents ===")
+        for a in (codex, pi):
+            a["env"]["TMPDIR"] = f"{WORK_DIR}/agent-tmp"
             code, res = api("POST", "/api/agents", a)
             assert code in (200, 201), f"add {a['name']} failed: {code} {res}"
             code, res = api("POST", f"/api/agents/{a['name']}/availability", {"enabled": True})
@@ -254,14 +144,11 @@ def main():
             diagnostic = pr.get("diagnostic") or {}
             log(f"Negotiated {a['name']}: protocol={diagnostic.get('protocol')} stage={diagnostic.get('stage')}")
             log(f"Probed {a['name']}: options={[(o.get('id'), o.get('category'), o.get('currentValue')) for o in opts]}")
-            if a["name"] == "pi-real":
-                assert not any(o.get("category") == "mode" for o in opts), "pi-real unexpectedly has mode"
 
-        # Configure roles: codex-real=Coding, pi-real=Review (no read-only mode!), automatic=true
         roles = {
-            "main_agent": "codex-real",
-            "coding_agents": ["codex-real"],
-            "review_agents": ["pi-real"],
+            "main_agent": codex["name"],
+            "coding_agents": [codex["name"]],
+            "review_agents": [pi["name"]],
             "automatic": True,
         }
         code, res = api("POST", "/api/agents/roles", roles)
@@ -274,7 +161,7 @@ def main():
             "project": {
                 "id": proj_id,
                 "name": "Calc Demo",
-                "description": "Phase 8.7 real dual-agent workflow verification",
+                "description": "Spec workflow verification",
                 "directories": [APP_DIR],
                 "preferred_directory": APP_DIR,
             },
@@ -347,7 +234,7 @@ def main():
             rev = json.loads(out)["revision"]
             rc, out, err = run_cli("spec", action, spec_id, "--revision", rev, "--json")
             assert rc == 0, f"spec {action} {doc_name} failed: {err}"
-        log("Spec transitioned to building; waiting for Attempt 1 Coding (codex-real) to complete...")
+        log("Spec transitioned to building; waiting for Attempt 1 Coding to complete...")
 
         spec, tasks, _ = wait_workflow(
             spec_id,
@@ -363,25 +250,25 @@ def main():
         log("calc.py after Attempt 1:\n" + calc_v1.strip())
         log("test_calc.py after Attempt 1:\n" + test_py.strip())
 
-        assert coding_task["attempt"] == 1 and coding_task["agent_id"] == "codex-real"
+        assert coding_task["attempt"] == 1 and coding_task["agent_id"] == codex["name"]
         assert coding_task["result"]["outcome"] == "passed"
         assert coding_task["handoffs"]
         first_run = coding_task["last_run_id"]
         first_data = wait_run(first_run)
         assert first_data["run"]["state"] == "completed", first_data["run"]["state"]
-        assert effective_map(first_data)["model"] == CODEX_MODEL, effective_map(first_data)
-        p = subprocess.run(["python3", "test_calc.py"], cwd=APP_DIR, capture_output=True, text=True)
+        if "model" in codex:
+            assert effective_map(first_data).get("model") == codex["model"], effective_map(first_data)
+        p = subprocess.run([sys.executable, "test_calc.py"], cwd=APP_DIR, capture_output=True, text=True)
         assert p.returncode != 0 and "CALC_OK" not in p.stdout
         log("First-draft failure:", p.returncode, p.stderr.strip(), "attempt_id", first_data["run"]["attempt_id"], "effective", effective_map(first_data))
 
-        # Trigger verification -> Review (Round 1, pi-real, NO read-only mode) -> fail -> Repair (Attempt 2, codex-real) -> Re-Review (Round 2, pi-real) -> ready_complete!
         # Disable automatic pickup before creating review tasks. Only the first review is
         # started manually, so no repair can run between the failed receipt and restart.
         code, _ = api("POST", "/api/agents/roles", {**roles, "automatic": False})
         assert code == 200, "could not pause automatic pickup"
         rc, out, err = run_cli("spec", "verify", spec_id, "--json")
         assert rc == 0, f"spec verify failed: {err}"
-        log("Submitted spec for verification (Review Round 1 by pi-real -> Repair -> Re-Review Round 2)...")
+        log("Submitted spec for verification (Review Round 1 -> Repair -> Re-Review Round 2)...")
 
         _, pending_reviews, _ = wait_workflow(
             spec_id, lambda s, ts, _: any(t["role"] == "review" for t in ts), "review-created"
@@ -426,7 +313,7 @@ def main():
         # Verify calc.py was fixed and python3 test_calc.py passes!
         calc_v2 = open(os.path.join(APP_DIR, "calc.py")).read()
         log("calc.py after Repair:\n" + calc_v2.strip())
-        p = subprocess.run(["python3", "test_calc.py"], cwd=APP_DIR, capture_output=True, text=True)
+        p = subprocess.run([sys.executable, "test_calc.py"], cwd=APP_DIR, capture_output=True, text=True)
         log(f"python3 test_calc.py rc={p.returncode} out={p.stdout.strip()!r} err={p.stderr.strip()!r}")
         assert p.returncode == 0 and "CALC_OK" in p.stdout
 
@@ -442,10 +329,10 @@ def main():
         final_reviews = [t for t in reviews if t["round"] == 2]
         assert len(final_reviews) == 2 and {t["criterion_id"] for t in final_reviews} == criteria
         assert all(t["result"]["outcome"] == "passed" and "CALC_OK" in t["result"]["evidence"] for t in final_reviews)
-        assert all(t["agent_id"] == "pi-real" for t in reviews)
+        assert all(t["agent_id"] == pi["name"] for t in reviews)
         repaired = [t for t in valid_tasks if t["role"] == "coding"]
         assert len(repaired) == 1 and repaired[0]["id"] == coding_id and repaired[0]["attempt"] == 2
-        assert repaired[0]["result"]["outcome"] == "passed" and repaired[0]["agent_id"] == "codex-real"
+        assert repaired[0]["result"]["outcome"] == "passed" and repaired[0]["agent_id"] == codex["name"]
 
         # Inspect all tasks, runs, handoffs, effective_config, and task usage
         for t in tasks:
@@ -467,7 +354,9 @@ def main():
                 assert rc == 0, f"handoff CLI failed: {err}"
                 assert json.loads(out)["content"] == content, f"handoff content mismatch {hpath}"
             assert run_id and rdata["run"]["state"] == "completed"
-            assert eff["model"] == (PI_MODEL if t["role"] == "review" else CODEX_MODEL)
+            expected = (pi if t["role"] == "review" else codex).get("model")
+            if expected:
+                assert eff.get("model") == expected, eff
             assert t["result"]["evidence"].strip(), f"missing receipt evidence {tid}"
             log("RECEIPT", tid, "round", t["round"], "criterion", t["criterion_id"], "superseded", t["superseded"], "attempt_id", rdata["run"]["attempt_id"], "result", t["result"])
             log(
@@ -485,7 +374,7 @@ def main():
         log(f"User confirmation complete! final spec phase={final_spec.get('phase')} round={final_spec.get('round')}")
         assert final_spec.get("phase") == "complete"
 
-        log("\n=== STEP 8.7-C REAL DUAL-AGENT LOOP PASSED ===")
+        log("\n=== SPEC WORKFLOW PASSED ===")
     except Exception as exc:
         log("FAILED", type(exc).__name__, str(exc), traceback.format_exc())
         for path in Path(HOME_DIR).glob("specs/**/*handoff*.md"):
@@ -493,7 +382,6 @@ def main():
         raise SystemExit(1) from None
     finally:
         stop_daemon()
-        shutil.rmtree(ROOT, ignore_errors=True)
 
 
 if __name__ == "__main__":

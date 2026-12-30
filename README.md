@@ -1,46 +1,37 @@
 # Rein
 
-Rein 是本机的 Agent 工作台。通过浏览器 Console 管理项目、需求、Spec 和 Todo，用支持 ACP 的本机 Agent 执行任务。
-
-- 需求、设计和任务计划以 Markdown 保存。开始构建后仍可编辑，并预览和应用计划变更。
-- 在项目需求群里协调 Agent，跟踪开发、验收和返修。
-- CLI 支持查询和操作 Rein，Agent 的能力由本轮角色和项目范围决定。
+Rein 是本机多 Agent 工作台。用浏览器 Console 或 `rein` 命令行管理项目和需求，在需求群里分派工作，或把 Spec 拆成可验收的 Todo。后台服务 `reind` 负责调度本机 ACP Agent、保存历史并跟踪交付结果。
 
 ![在 Spec 工作区预览并确认任务计划变更](docs/images/spec-plan-preview.png)
 
 ## 快速开始
 
-需要 Rust 1.89+、Node.js 22.12+ 和 npm。使用前准备好 ACP 启动命令和对应凭据。下例假设已安装并配置好 `codex-acp`。使用 npx、Pi 或其他命令时，参见 [Agent 接入](docs/agents.md)。
+在 macOS 或 Linux 上准备 Rust 1.89+、Node.js 22.12+ 和 npm。在仓库根目录运行以下命令。
 
 ```sh
 ./build.sh
 ./run.sh
 ```
 
-通用 ACP 命令可省略 `--provider`。注册时先核对本机可执行文件、工作目录、参数与继承配置。默认请求审批，进程的文件隔离未经验证。以下命令使用已安装的 ACP 入口，路径替换为实际命令。
+打开命令输出的 Console 地址，默认是 `http://127.0.0.1:8920`。服务使用 `~/.reind-acp` 保存本机状态。若要更换目录，请在启动服务和运行 CLI 前设置同一个 `REIND_HOME`。
 
-```sh
-rein agent add local-agent --command /path/to/agent --directory /path/to/workspace
-rein agent permission get local-agent --json
-rein agent up local-agent
-rein agent probe local-agent --json
-```
-
-探测验证协议和建会话，完成后由用户发出首条消息。通过 Console 的 Agent 设置或再次查看能力记录确认首次回复。失败时按诊断提示检查路径、参数、协议或外部登录状态。
-
-打开输出的 Console 地址，默认是 `http://127.0.0.1:8920`。注册并上线一个 Agent 后，可在 Console 建项目和需求，进入对话或创建 Spec。
+以下示例使用已安装并完成认证的 `codex-acp`。请在可信的工作目录中运行，Agent 可以按自身权限访问本机文件。
 
 ```sh
 ./rein.sh agent add coder --provider codex --command codex-acp --directory "$PWD"
 ./rein.sh agent up coder
+./rein.sh agent probe coder --json
 ./rein.sh agent role set --main-agent coder --coding-agent coder --review-agent coder
-./rein.sh project list --json
 ```
 
-也可在 Console 的「Agent 角色」为 Spec 选择主 Agent、Coding Agent 和 Review Agent。
+探测成功后，在 Console 发一条私聊消息验证实际回复。创建项目和需求后，可在需求群里点名成员，也可以创建 Spec，依次确认需求、设计和任务计划。示例由同一个 Agent 依次承担三个角色。用 `./rein.sh daemon status` 查看服务地址，用 `./stop.sh` 停止服务。
 
 ## 文档
 
-[当前路线图与验收条件](docs/roadmap.md)
-
-[架构和模块](docs/architecture.md) · [Spec 与 Todo](docs/spec-workflow.md) · [产品与界面设计](docs/README.md) · [CLI](docs/cli.md) · [开发与验证](docs/development.md)
+- [当前架构](docs/architecture.md) · 进程、消息、执行调度与数据存储
+- [CLI 命令](docs/cli.md) · Agent 接入、权限、资源操作与诊断
+- [群聊路由](docs/group-routing.md) · 点名、广播、讨论与确认
+- [记忆](docs/memory.md) · OpenViking 配置、记录与检索
+- [Spec 工作流](docs/spec-workflow.md) · 规划、构建、验收与返修
+- [开发说明](docs/development.md) · 构建、调试与真实 Agent 验收
+- [测试说明](tests/README.md) · Rust 集成测试、模拟 Agent 与 Console 端到端测试

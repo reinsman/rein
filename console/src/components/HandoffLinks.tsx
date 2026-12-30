@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { Alert, Button, Dialog, DialogContent, DialogTitle } from '@mui/material'
+import { Alert, Button, Dialog, DialogContent, DialogTitle, Tooltip } from '@mui/material'
 import { ChevronDown, FileCode } from 'lucide-react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -245,6 +245,7 @@ export function HandoffLinks({
   file,
   report,
   inline = false,
+  compact = false,
 }: {
   task: QueueTask
   workflow?: WorkflowState
@@ -252,6 +253,7 @@ export function HandoffLinks({
   file?: string
   report?: string
   inline?: boolean
+  compact?: boolean
 }) {
   const [opened, setOpened] = useState<TaskHandoff>()
   const [content, setContent] = useState<string>()
@@ -293,53 +295,71 @@ export function HandoffLinks({
       )}
     </>
   )
+  const handoffLabel = (handoff: TaskHandoff) =>
+    `${
+      handoff.kind === 'review' ? 'Review' : handoff.kind === 'repair' ? '返修' : 'Coding'
+    } Handoff · ${handoff.agent_id || '系统'}`
+
   return (
     <>
-      <ul className="handoff-links" aria-label="任务交接文件">
-        {handoffs.map((handoff, index) => (
-          <li key={handoff.file}>
-            <button
-              type="button"
-              aria-haspopup={inline ? undefined : 'dialog'}
-              aria-expanded={inline ? opened?.file === handoff.file : undefined}
-              aria-controls={inline ? `${readerId}-${index}` : undefined}
-              onClick={(event) => {
-                event.stopPropagation()
-                if (inline && opened?.file === handoff.file) close()
-                else void open(handoff)
-              }}
-            >
-              <Icon name="handoff" size={14} />
-              {file ? (
-                <span>Handoff</span>
-              ) : (
-                <span>
-                  {handoff.kind === 'review'
-                    ? 'Review'
-                    : handoff.kind === 'repair'
-                      ? '返修'
-                      : 'Coding'}{' '}
-                  Handoff · {handoff.agent_id || '系统'}
-                </span>
-              )}
-              {inline && (
-                <span className="hub-activity-chevron">
-                  <Icon name="down" size={13} />
-                </span>
-              )}
-            </button>
-            {inline && (
-              <div
-                className="handoff-inline-reader"
-                id={`${readerId}-${index}`}
-                hidden={opened?.file !== handoff.file}
+      {compact ? (
+        <span className="handoff-compact-icons" aria-label="任务交接文件">
+          {handoffs.map((handoff) => {
+            const label = handoffLabel(handoff)
+            return (
+              <Tooltip key={handoff.file} title={label}>
+                <button
+                  type="button"
+                  className="task-card-icon-btn handoff-compact-btn"
+                  aria-label={label}
+                  aria-haspopup="dialog"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    void open(handoff)
+                  }}
+                >
+                  <Icon name="handoff" size={14} />
+                </button>
+              </Tooltip>
+            )
+          })}
+        </span>
+      ) : (
+        <ul className="handoff-links" aria-label="任务交接文件">
+          {handoffs.map((handoff, index) => (
+            <li key={handoff.file}>
+              <button
+                type="button"
+                aria-haspopup={inline ? undefined : 'dialog'}
+                aria-expanded={inline ? opened?.file === handoff.file : undefined}
+                aria-controls={inline ? `${readerId}-${index}` : undefined}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  if (inline && opened?.file === handoff.file) close()
+                  else void open(handoff)
+                }}
               >
-                {opened?.file === handoff.file && body}
-              </div>
-            )}
-          </li>
-        ))}
-      </ul>
+                <Icon name="handoff" size={14} />
+                {file ? <span>Handoff</span> : <span>{handoffLabel(handoff)}</span>}
+                {inline && (
+                  <span className="hub-activity-chevron">
+                    <Icon name="down" size={13} />
+                  </span>
+                )}
+              </button>
+              {inline && (
+                <div
+                  className="handoff-inline-reader"
+                  id={`${readerId}-${index}`}
+                  hidden={opened?.file !== handoff.file}
+                >
+                  {opened?.file === handoff.file && body}
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
       {!inline && (
         <Dialog open={!!opened} onClose={close} fullWidth maxWidth="md">
           <DialogTitle className="dialog-title">

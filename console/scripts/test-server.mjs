@@ -279,7 +279,7 @@ for (const provider of ['pi', 'codex']) {
       provider,
       enabled: true,
       directory: `${home}/${provider}`,
-      command: resolve(root, 'target/debug/fake-acp-agent'),
+      command: resolve(root, 'target/debug/examples/fake-acp-agent'),
       permissions: 'workspace_write',
       env_passthrough: ['REIN_FAKE_CONSOLE', 'REIN_FAKE_TRACE'],
     }),

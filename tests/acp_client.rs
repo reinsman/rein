@@ -1,3 +1,5 @@
+mod support;
+
 use agent_client_protocol::v1::schema::{
     ContentBlock, PermissionOptionKind, RequestPermissionOutcome, SelectedPermissionOutcome,
     SessionConfigOptionCategory, SessionUpdate, StopReason, TextContent,
@@ -9,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 fn launch(directory: PathBuf) -> Launch {
     Launch {
-        command: PathBuf::from(env!("CARGO_BIN_EXE_fake-acp-agent")),
+        command: PathBuf::from(support::fake_agent()),
         args: vec![],
         mcp_servers: vec![],
         cwd: directory,
@@ -87,7 +89,7 @@ async fn receives_stream_and_dynamic_configuration() {
     .await
     .unwrap();
     assert_eq!(result.stop_reason, StopReason::EndTurn);
-    let mut content = String::new();
+    let mut chunks = Vec::new();
     let mut updated = false;
     while let Some(event) = receiver.recv().await {
         match event {
@@ -100,20 +102,62 @@ async fn receives_stream_and_dynamic_configuration() {
                     .unwrap();
                 let value = serde_json::to_value(thought).unwrap();
                 assert_eq!(value["currentValue"], "low");
+                assert_eq!(value["options"].as_array().unwrap().len(), 1);
                 updated = true;
             }
             Event::Update(notification) => {
                 if let SessionUpdate::AgentMessageChunk(chunk) = notification.update
                     && let ContentBlock::Text(text) = chunk.content
                 {
-                    content.push_str(&text.text);
+                    chunks.push(text.text);
                 }
             }
             _ => {}
         }
     }
     assert!(updated);
-    assert_eq!(content, "fake response");
+    assert_eq!(chunks, ["fake ", "response"]);
+}
+
+#[tokio::test]
+async fn invalid_configuration_or_unrecoverable_session_never_sends_prompt() {
+    for case in ["invalid thought", "no restore", "missing session"] {
+        let dir = tempfile::tempdir().unwrap();
+        let trace = dir.path().join("trace.jsonl");
+        let mut agent = launch(dir.path().into());
+        agent.env.insert("REIN_FAKE_TRACE".into(), trace.as_os_str().into());
+        let mut input = request("hello");
+        let expected = match case {
+            "invalid thought" => {
+                input.config.thought_level = Some("high".into());
+                "session/new"
+            }
+            "no restore" => {
+                agent.env.insert("REIN_FAKE_NO_RESTORE".into(), "1".into());
+                input.session = Some("fake-session".into());
+                "initialize"
+            }
+            _ => {
+                input.session = Some("missing-session".into());
+                "session/load"
+            }
+        };
+        let (tx, _rx) = mpsc::channel(32);
+        assert!(client::run(agent, input, tx, CancellationToken::new()).await.is_err());
+        let trace = std::fs::read_to_string(trace).unwrap();
+        assert!(trace.contains(expected), "{case}: {trace}");
+        assert!(!trace.contains("session/prompt"), "{case}: {trace}");
+    }
+}
+
+#[tokio::test]
+async fn malformed_stdio_fails_even_when_agent_exits_successfully() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = launch(dir.path().into());
+    agent.command = "/bin/sh".into();
+    agent.args = vec!["-c".into(), "printf 'not-json\\n'".into()];
+    let (tx, _rx) = mpsc::channel(32);
+    assert!(client::run(agent, request("hello"), tx, CancellationToken::new()).await.is_err());
 }
 
 #[tokio::test]
