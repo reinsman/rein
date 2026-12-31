@@ -1,0 +1,166 @@
+@import "tailwindcss";
+body {
+  background: #f8f7f2;
+  color: #24241f;
+  font:
+    14px/1.5 "Inter Variable",
+    sans-serif;
+  letter-spacing: -0.015em;
+}
+.wrap {
+  width: min(90%, 1280px);
+  margin: auto;
+}
+button {
+  cursor: pointer;
+}
+a:hover,
+button:hover {
+  opacity: 0.76;
+}
+.pill {
+  display: inline-block;
+  background: #24241f;
+  color: white;
+  border-radius: 40px;
+  padding: 9px 18px;
+}
+.hero {
+  padding: clamp(45px, 6vw, 95px) 0 7vw;
+}
+h1,
+h2 {
+  font-weight: 470;
+  letter-spacing: -0.058em;
+  line-height: 1.06;
+  text-wrap: balance;
+}
+h1 {
+  font-size: clamp(30px, 5vw, 72px);
+}
+h2 {
+  font-size: clamp(32px, 3.5vw, 52px);
+}
+p {
+  font-size: clamp(16px, 1.38vw, 20px);
+  max-width: 49ch;
+  color: #686760;
+  margin: 20px 0 26px;
+}
+.hero .pill {
+  font-size: 16px;
+  padding: 12px 23px;
+}
+.stage {
+  margin-top: 42px;
+  padding: 5% 7%;
+  background: linear-gradient(155deg, #c1c9c7, #e3dfcf 58%, #baa992);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.shot {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 6px;
+  box-shadow:
+    0 0 0 1px #16160e1a,
+    0 14px 40px #29231216;
+  cursor: zoom-in;
+}
+.shot:hover {
+  opacity: 1;
+}
+.stage .shot {
+  box-shadow: 0 15px 48px #30271633;
+}
+.panel {
+  display: grid;
+  grid-template-columns: 31fr 62fr;
+  gap: 7%;
+  align-items: center;
+  padding: 8vw 0;
+  border-top: 1px solid #25251c22;
+}
+.reverse {
+  grid-template-columns: 62fr 31fr;
+}
+.reverse > div:first-child {
+  order: 2;
+}
+small {
+  display: block;
+  margin-bottom: 24px;
+  font: 12px monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+}
+.more {
+  color: #ad4119;
+}
+.dark {
+  background: #23241f;
+  color: #faf9f3;
+}
+.dark p {
+  color: #cccac2;
+}
+.dark .more {
+  color: #ffa67f;
+}
+[aria-pressed] {
+  padding: 8px 0;
+  color: #686760;
+  border-bottom: 2px solid transparent;
+}
+[aria-pressed="true"] {
+  color: #222;
+  border-color: #db5925;
+}
+dialog {
+  margin: auto;
+  max-width: 96vw;
+  background: none;
+  cursor: zoom-out;
+}
+dialog img {
+  max-height: 94vh;
+  object-fit: contain;
+}
+dialog::backdrop {
+  background: #161610d9;
+}
+@media (max-width: 760px) {
+  .panel {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 32px;
+    padding: 64px 0;
+  }
+  .reverse > div:first-child {
+    order: 0;
+  }
+  .stage {
+    padding: 4%;
+  }
+  .panel .shot {
+    aspect-ratio: 1.2;
+  }
+  .panel .shot img {
+    height: 100%;
+    object-fit: cover;
+  }
+  dialog {
+    width: 96vw;
+  }
+  dialog img {
+    max-width: none;
+    width: 1000px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
