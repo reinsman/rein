@@ -183,15 +183,55 @@ dialog::backdrop {
   content: "";
   position: absolute;
   inset: 0;
-  backdrop-filter: blur(5px);
-  mask-image:
-    linear-gradient(90deg, black, transparent 8%, transparent 92%, black),
-    linear-gradient(black, transparent 9%, transparent 91%, black);
+  backdrop-filter: blur(4px);
+  mask-image: linear-gradient(to right, transparent 89%, black);
   pointer-events: none;
 }
-.shot[data-shot="side-chat"] {
-  --x: 96%;
-  --zoom: 1.65;
+.reverse .shot:after {
+  mask-image: linear-gradient(to left, transparent 89%, black);
+}
+@media (max-width: 760px) {
+  .panel .shot:after {
+    mask-image: linear-gradient(to bottom, transparent 90%, black);
+  }
+}
+.panel .shot[data-shot="side-chat"] {
+  aspect-ratio: 1110/1314;
+  max-width: 570px;
+  margin: auto;
+}
+.panel .shot[data-shot="graph"] {
+  aspect-ratio: 490/1030;
+  max-width: 410px;
+  margin: auto;
+}
+.panel :is([data-shot="graph"], [data-shot="side-chat"]) img {
+  position: absolute;
+  top: 0;
+  height: auto;
+  max-width: none;
+  transform: none;
+  width: 172.8%;
+  left: -26.8%;
+}
+.panel [data-shot="graph"] img {
+  width: 391.43%;
+  left: -291.43%;
+  top: -38%;
+}
+.download {
+  display: inline-block;
+  margin-left: 18px;
+  font-size: 16px;
+}
+:lang(zh) :is(h1, h2) {
+  line-height: 1.23;
+  letter-spacing: -0.035em;
+  font-weight: 550;
+}
+:lang(zh) p {
+  line-height: 1.8;
+  max-width: 31em;
 }
 .shot[data-shot="spec-workflow"] {
   --zoom: 2.35;

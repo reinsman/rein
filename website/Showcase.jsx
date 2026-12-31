@@ -19,11 +19,24 @@ const examples = {
     "run list --state failed --limit 5 --json",
   ],
 };
-export function Terminal() {
+export function Terminal({ cn }) {
   const [tab, setTab] = useState("Agents");
   const [notice, setNotice] = useState("Copy");
   const [hint, ...commands] = examples[tab];
-  const lines = commands.map((c) => "./rein.sh " + c);
+  const labels = {
+    Agents: "智能体",
+    Tasks: "任务",
+    Diagnostics: "诊断",
+    Copy: "复制",
+    Copied: "已复制",
+    "Select text to copy": "请选中文字复制",
+  };
+  const hints = {
+    Agents: "查看已启用的智能体，再按提供方统计数量。",
+    Tasks: "按状态统计任务，再列出五项编码任务。",
+    Diagnostics: "检查后台服务状态，查看最近五次失败的运行。",
+  };
+  const lines = commands.map((c) => "rein " + c);
   async function copy() {
     try {
       await navigator.clipboard.writeText(lines.join("\n"));
@@ -37,14 +50,14 @@ export function Terminal() {
       <div className="flex flex-wrap gap-x-5">
         {Object.keys(examples).map((key) => (
           <button
-            key={key}
+            key={cn ? labels[key] : key}
             aria-pressed={key === tab}
             onClick={() => {
               setTab(key);
               setNotice("Copy");
             }}
           >
-            {key}
+            {cn ? labels[key] : key}
           </button>
         ))}
       </div>
@@ -52,11 +65,11 @@ export function Terminal() {
         <div className="flex justify-between border-b border-white/15 pb-4">
           <span>rein / CLI</span>
           <button onClick={copy} aria-live="polite">
-            {notice}
+            {cn ? labels[notice] : notice}
           </button>
         </div>
         <div aria-live="polite">
-          <p>{hint}</p>
+          <p>{cn ? hints[tab] : hint}</p>
           {lines.map((line) => (
             <code key={line}>{line}</code>
           ))}
@@ -71,7 +84,7 @@ const track = new DOMParser()
   .parseFromString(logo, "image/svg+xml")
   .querySelector("path")
   .getAttribute("d");
-export function Direction() {
+export function Direction({ cn }) {
   const ref = useRef(null);
   const visible = useInView(ref, { once: true, amount: 0.5 });
   const reduced = useReducedMotion();
@@ -79,10 +92,10 @@ export function Direction() {
   return (
     <section ref={ref} className="wrap panel">
       <div>
-        <h2>Intelligence needs direction.</h2>
+        <h2>{cn ? "智能，也需要方向。" : "Intelligence needs direction."}</h2>
         {!reduced && (
           <button className="more mt-6" onClick={() => replay(run + 1)}>
-            Replay motion ↻
+            {cn ? "重播动画" : "Replay motion"} ↻
           </button>
         )}
       </div>
@@ -91,7 +104,11 @@ export function Direction() {
           key={run}
           viewBox="0 0 512 512"
           role="img"
-          aria-label="An agent follows the Rein stroke and settles inside the R"
+          aria-label={
+            cn
+              ? "小球沿曲线弹跳，最终停在 R 的中心"
+              : "An agent follows the Rein stroke and settles inside the R"
+          }
         >
           <rect width="512" height="512" rx="112" fill="#231429" />
           <path
@@ -102,34 +119,70 @@ export function Direction() {
             strokeWidth="38"
           />
           <motion.path
+            style={{ transformOrigin: "50% 100%" }}
             d={track}
             stroke="#FFA484"
             fill="none"
             strokeWidth="38"
             initial={{ pathLength: reduced ? 1 : 0 }}
-            animate={{ pathLength: visible || reduced ? 1 : 0 }}
-            transition={{ duration: reduced ? 0 : 2.6, ease: "easeInOut" }}
+            animate={{
+              pathLength: visible || reduced ? 1 : 0,
+              scaleY: visible && !reduced ? [1, 0.94, 1.035, 0.985, 1] : 1,
+            }}
+            transition={{
+              delay: reduced ? 0 : 1,
+              scaleY: { delay: 3.72, duration: 0.56 },
+              duration: reduced ? 0 : 1.99,
+              ease: "easeInOut",
+            }}
           />
           {reduced ? (
             <circle cx="256" cy="217" r="40" fill="#fff2eb" />
           ) : (
-            <motion.circle
-              r="40"
-              fill="#fff2eb"
-              style={{
-                offsetPath: 'path("' + track + '")',
-                offsetRotate: "0deg",
-              }}
-              initial={{ offsetDistance: "0%", x: 0, y: 0 }}
-              animate={
-                visible ? { offsetDistance: "100%", x: -127, y: -186 } : {}
-              }
+            <motion.g
+              initial={{ y: 0 }}
+              animate={visible ? { y: [0, -114, 0, -56, 0] } : {}}
               transition={{
-                offsetDistance: { duration: 2.6, ease: "easeInOut" },
-                x: { delay: 2.6, duration: 0.85, ease: "easeOut" },
-                y: { delay: 2.6, duration: 0.85, ease: "easeInOut" },
+                duration: 1,
+                ease: ["easeOut", "easeIn", "easeOut", "easeIn"],
               }}
-            />
+            >
+              <motion.g
+                initial={{ x: 0, y: 0 }}
+                animate={
+                  visible
+                    ? {
+                        x: [0, 0, 36, 0, -157, -120, -127],
+                        y: [0, 0, -156, 0, -165, -200, -186],
+                      }
+                    : {}
+                }
+                transition={{
+                  duration: 4.6,
+                  times: [0, 0.65, 0.74, 0.81, 0.9, 0.96, 1],
+                  ease: [
+                    "linear",
+                    "easeOut",
+                    "easeIn",
+                    "easeOut",
+                    "easeInOut",
+                    "easeInOut",
+                  ],
+                }}
+              >
+                <motion.circle
+                  r="40"
+                  fill="#fff2eb"
+                  style={{
+                    offsetPath: 'path("' + track + '")',
+                    offsetRotate: "0deg",
+                  }}
+                  initial={{ offsetDistance: "0%" }}
+                  animate={visible ? { offsetDistance: "100%" } : {}}
+                  transition={{ delay: 1, duration: 1.99, ease: "easeInOut" }}
+                />
+              </motion.g>
+            </motion.g>
           )}
         </svg>
       </div>
