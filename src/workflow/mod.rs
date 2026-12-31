@@ -1275,7 +1275,9 @@ impl Workflow {
         bounded(&title, 240)?;
         ensure!(description.len() <= 12000, "description too long");
         let mut guard = self.state.lock().await;
-        let mut tx = self.local.store.pool.begin().await?;
+        // Reserve the writer before reading a receipt so a concurrent commit
+        // cannot invalidate the snapshot when this request inserts its task.
+        let mut tx = self.local.store.pool.begin_with("BEGIN IMMEDIATE").await?;
         let payload = if preferred.is_some() {
             serde_json::to_string(&(&requirement_id, &title, &description, role, &preferred))?
         } else {

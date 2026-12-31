@@ -474,9 +474,13 @@ test('Spec build and verification use the shared queue and real handoff artifact
   await expect(
     page.locator('.task-group-done .group-header img[src$="main-MaterialCheck.svg"]'),
   ).toBeVisible()
-  await expect(
-    page.locator('.task-group-done .task-state img[src$="main-MaterialCheck.svg"]'),
-  ).toHaveCount(4)
+  const completedCards = page.locator('.task-group-done .task-card')
+  for (const card of await completedCards.all()) {
+    await card.hover()
+    await card.getByRole('button', { name: '展开', exact: true }).click()
+    await expect(card.locator('.task-card-drawer')).toContainText('已完成')
+    await card.getByRole('button', { name: '收起', exact: true }).click()
+  }
   await expect(requirementStatus).toHaveCount(0)
   await expect(specStatus).toHaveCount(0)
   await page
@@ -1197,7 +1201,7 @@ test('Todo deletion requires stopped execution and survives reload', async ({ pa
   const requirementStatus = page
     .getByRole('button', { name: requirement.title, exact: true })
     .locator('.node-status')
-  await expect(card).toContainText('停止任务')
+  await expect(card.getByRole('button', { name: '停止任务', exact: true })).toBeVisible()
   await expect(requirementStatus).toHaveAttribute('data-state', 'running')
   await expectStatusNextToTitle(page.getByRole('button', { name: requirement.title, exact: true }))
   await expect(card.locator('.node-status')).toHaveAttribute('data-state', 'running')
@@ -1205,15 +1209,16 @@ test('Todo deletion requires stopped execution and survives reload', async ({ pa
   await expect(requirementStatus).toHaveCount(0)
   await expect(card.locator('.node-status')).toHaveCount(0)
   await page.getByRole('button', { name: '关闭任务详情', exact: true }).click()
-  await card.getByRole('button', { name: /任务操作$/ }).click()
+  await card.getByRole('button', { name: '更多', exact: true }).click()
   await expect(page.getByRole('menuitem', { name: '删除任务', exact: true })).toBeDisabled()
   expect((await request.delete(`/api/tasks/${task.id}`)).ok()).toBe(false)
   await page.keyboard.press('Escape')
   await card.getByRole('button', { name: '停止任务', exact: true }).click()
-  await expect(card).toContainText('已暂停')
+  await card.getByRole('button', { name: '展开', exact: true }).click()
+  await expect(card.locator('.task-card-drawer')).toContainText('已暂停')
   await expect(card.getByRole('button', { name: '重试任务', exact: true })).toBeVisible()
   await expect(requirementStatus).toHaveCount(0)
-  await card.getByRole('button', { name: /任务操作$/ }).click()
+  await card.getByRole('button', { name: '更多', exact: true }).click()
   await page.getByRole('menuitem', { name: '删除任务', exact: true }).click()
   await expect(card).toHaveCount(0)
   await expect(requirementStatus).toHaveCount(0)

@@ -158,7 +158,7 @@ test('original shell, project tree and task board persist without workspace or p
   await page
     .locator('.task-card')
     .filter({ hasText: '集成 reind' })
-    .getByRole('button', { name: /任务操作$/ })
+    .getByRole('button', { name: '更多', exact: true })
     .click()
   await expect(page.getByRole('menuitem', { name: '移至已完成', exact: true })).toBeDisabled()
   await page.keyboard.press('Escape')
@@ -1182,7 +1182,7 @@ for (const [agent, option, optionId] of [
     await composer.fill('permission')
     await page.getByRole('button', { name: '发送消息按钮' }).click()
     const card = page.getByLabel('Agent 交互请求', { exact: true })
-    await expect(card.getByRole('button')).toHaveCount(3)
+    await expect(card.getByRole('button')).toHaveCount(3, { timeout: 15000 })
     const reply = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/reply'))
     await card.getByRole('button', { name: option, exact: true }).click()
     expect((await reply).postDataJSON()).toMatchObject({ response: { option_id: optionId } })

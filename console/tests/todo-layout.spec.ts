@@ -27,7 +27,7 @@ test('Todo settles after resizing across stacked layout breakpoints', async ({ p
       ).ok(),
     ).toBeTruthy()
   await page.goto('/')
-  await page.getByRole('button', { name: `展开项目 ${project.name}`, exact: true }).click()
+  await page.getByRole('textbox', { name: '搜索项目和需求', exact: true }).fill(project.name)
   await page.getByRole('button', { name: project.requirements[0].title, exact: true }).click()
   await expect(page.locator('.task-card')).toHaveCount(6)
   for (const width of [1600, 1400, 1200, 1199, 1100, 1000, 900, 899, 600, 390, 1600]) {
@@ -96,7 +96,7 @@ test('Task card supports hover-only actions, copy-ID on type icon, inline expand
 
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/')
-  await page.getByRole('button', { name: `展开项目 ${project.name}`, exact: true }).click()
+  await page.getByRole('textbox', { name: '搜索项目和需求', exact: true }).fill(project.name)
   await page.getByRole('button', { name: project.requirements[0].title, exact: true }).click()
 
   const cards = page.locator('.task-group-todo .task-card')
@@ -112,8 +112,11 @@ test('Task card supports hover-only actions, copy-ID on type icon, inline expand
   await expect(firstCard.locator('.task-card-actions')).toHaveCSS('opacity', '1')
 
   // Clicking Row 1 type icon copies the task ID without opening task detail.
-  await firstCard.locator('.task-card-type-btn').click()
-  await expect(page.getByText(/已复制任务编号 T-|任务编号：T-/)).toBeVisible()
+  const copy = firstCard.locator('.task-card-type-btn')
+  const id = (await copy.getAttribute('aria-label'))!.split(' ').at(-1)!
+  await copy.click()
+  await expect(page.getByRole('alert')).toContainText(id)
+  await expect(page.locator('.task-detail')).toHaveCount(0)
 
   // Inline expand pushes the next card downward in place.
   const beforeSecondBox = await secondCard.boundingBox()
