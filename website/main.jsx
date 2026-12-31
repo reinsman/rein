@@ -10,7 +10,7 @@ import "./style.css";
 const repo = "https://github.com/reinsman/rein";
 
 const shots = import.meta.glob(
-  "../docs/images/{todo-list,side-chat,spec-tasks,spec-workflow,task-session,task-artifact,agent-memory,agent-role}.png",
+  "../docs/images/{todo-list,side-chat,spec-workflow,task-session,agent-memory,agent-role}.png",
   { eager: true, import: "default" },
 );
 const zh = {
@@ -18,9 +18,7 @@ const zh = {
   "Side chat": "侧边对话",
   "Task session": "任务会话",
   Workflow: "工作流",
-  Planning: "规划",
-  Tasks: "任务",
-  Changes: "代码变更",
+  "New Spec": "新建 Spec",
   Memory: "记忆",
   Graph: "图谱",
   Stick: "浮动贴",
@@ -66,9 +64,7 @@ const panels = [
     "From spec to sign-off.",
     "Review the design and task plan before work starts. Follow each task through implementation, inspect the diff and request changes.",
     {
-      Planning: "spec-workflow",
-      Tasks: "spec-tasks",
-      Changes: "task-artifact",
+      "New Spec": "spec-workflow",
     },
   ],
   [

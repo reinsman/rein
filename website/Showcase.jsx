@@ -315,7 +315,7 @@ export function Direction({ cn }) {
       <div className="brandCopy">
         <h2>Don't swarm. Just Rein.</h2>
         <p>
-          {cn ? "只需驾驭一个智能体。" : "You only need to steer one agent."}
+          {cn ? "只需要一个" : "Just one."}
         </p>
       </div>
       <div>

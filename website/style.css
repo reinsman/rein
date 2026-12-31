@@ -202,23 +202,32 @@ button:not(.memory-bubble)[aria-pressed="true"] {
   line-height: 1.8;
   max-width: 31em;
 }
-.shot[data-shot="spec-workflow"] {
-  --zoom: 2.35;
-  --x: 50%;
-  --y: 50%;
+.panel .shot[data-shot="spec-workflow"] {
+  aspect-ratio: 600 / 527;
+  max-width: 600px;
+  margin: auto;
+  --window-width: 600;
 }
-.shot[data-shot="spec-tasks"],
-.shot[data-shot="task-artifact"] {
-  --x: 93%;
-  --zoom: 1.68;
+.panel .shot[data-shot="agent-role"] {
+  aspect-ratio: 1040 / 720;
+  --window-width: 1040;
 }
-.shot[data-shot^="agent"],
-.shot[data-shot="system1"] {
-  --x: 50%;
-  --y: 50%;
-  --zoom: 1.53;
+/* Both dialogs are centered in the original 1918 × 1314 console captures. */
+.panel .shot:is([data-shot="spec-workflow"], [data-shot="agent-role"]) img {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(1918 / var(--window-width) * 100%);
+  max-width: none;
+  height: auto;
+  transform: translate(-50%, -50%);
+}
+.panel .shot:is([data-shot="spec-workflow"], [data-shot="agent-role"]):after {
+  display: none;
 }
 .shot[data-shot="agent-memory"] {
+  --x: 50%;
+  --y: 50%;
   --zoom: 1.72;
 }
 .drawing svg {
