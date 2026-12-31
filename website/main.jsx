@@ -237,15 +237,12 @@ function App() {
           <a href="#start" className="pill">
             {cn ? "快速开始" : "Get started"}
           </a>
-          <a className="download" href={download || repo + "/releases"}>
+          <a className="download" href={download || repo + "/releases/tag/v0.1.0-beta.1"}>
             {cn ? "下载 Mac 版" : "Download for Mac"}
           </a>
           <div className="mt-3 text-sm text-stone-600">
             {cn ? "仅支持 Apple 芯片" : "Apple silicon only"}
-            {!download &&
-              (cn
-                ? " · 暂未发布，查看发布页"
-                : " · Pending release, see GitHub")}
+            {!download && (cn ? " · Beta 内测，未公证" : " · Beta, not notarized")}
           </div>
           <div className="stage">
             <Shot cn={cn} hero name="todo-list" label="Task overview" />

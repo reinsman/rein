@@ -6,9 +6,11 @@
     "build": "bash prepare.sh release && tauri build --bundles app",
     "preview": "bash prepare.sh && tauri build --debug --bundles app",
     "dmg": "bash package-macos.sh local",
-    "release": "bash package-macos.sh distribution"
+    "release": "bash package-macos.sh distribution",
+    "beta": "bash package-macos.sh beta"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1"
-  }
+  },
+  "version": "0.1.0-beta.1"
 }

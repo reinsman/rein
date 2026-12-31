@@ -4,8 +4,9 @@ cd "$(dirname "$0")"
 [[ $(uname -s) == Darwin ]] || { echo "macOS is required" >&2; exit 1; }
 
 case "${1:-}" in
-  local)
+  local|beta)
     suffix=-local
+    if [[ $1 == beta ]]; then suffix=; fi
     sign=(-s - --timestamp=none)
     ;;
   distribution)
@@ -15,7 +16,7 @@ case "${1:-}" in
     suffix=
     sign=(-s "$REIN_SIGNING_IDENTITY" --timestamp)
     ;;
-  *) echo 'Use npm run dmg or npm run release' >&2; exit 2 ;;
+  *) echo 'Use npm run dmg, npm run beta or npm run release' >&2; exit 2 ;;
 esac
 
 # Sign nested executables before sealing the outer application.
@@ -28,6 +29,10 @@ mkdir "$tmp/volume"
 app="$tmp/volume/Rein.app"
 ditto target/release/bundle/macos/Rein.app "$app"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+if [[ $1 == beta ]]; then
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]] || { echo "Expected a beta version" >&2; exit 1; }
+  printf '%s\n' 'Beta 内测版使用 ad hoc 签名，未经 Apple 公证。安装前请阅读 GitHub 发布说明。' > "$tmp/volume/BETA.txt"
+fi
 arch=$(uname -m)
 name="Rein-$version-macos-$arch$suffix.dmg"
 image="$tmp/$name"

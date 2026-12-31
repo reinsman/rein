@@ -37,12 +37,16 @@ cargo test --locked
 
 ```sh
 npm run dmg
-bash verify-dmg.sh target/release/bundle/dmg/Rein-0.1.0-macos-arm64-local.dmg
+bash verify-dmg.sh target/release/bundle/dmg/Rein-0.1.0-beta.1-macos-arm64-local.dmg
 ```
 
 带 `-local` 的文件使用 ad hoc 签名，仅供本机测试。验证脚本检查 SHA-256，挂载只读磁盘，复制并检查签名，用临时目录、随机端口和精简 PATH 启动客户端，检查 CLI、Console 和项目 API 后停止测试服务。此测试需要图形桌面会话。
 
-### 客户发布
+### GitHub Beta 内测
+
+仅在版本为 `X.Y.Z-beta.N` 时使用 `npm run beta`，随后运行 `bash verify-dmg.sh target/release/bundle/dmg/Rein-0.1.0-beta.1-macos-arm64.dmg`。此模式使用 ad hoc 签名，磁盘内含 BETA.txt。发布为 Pre-release，在发布说明中注明未经 Apple 公证、支持的架构和首次启动限制。
+
+### Developer ID 签名发布
 
 在构建机的钥匙串中配置带私钥的 Developer ID Application 证书，并通过 `xcrun notarytool store-credentials rein-notary` 交互式保存公证凭据。避免将密钥提交到仓库。运行以下命令时使用钥匙串中显示的完整证书名称。
 
