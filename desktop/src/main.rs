@@ -65,7 +65,19 @@ fn main() -> Result<()> {
     let origin = url.origin();
     tauri::Builder::default()
         .setup(move |app| {
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::{Manager, ipc::CapabilityBuilder};
+                app.add_capability(
+                    CapabilityBuilder::new("console-titlebar")
+                        .window("main")
+                        .local(false)
+                        .remote(url.to_string())
+                        .permission("core:window:allow-start-dragging")
+                        .permission("core:window:allow-internal-toggle-maximize"),
+                )?;
+            }
+            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title(if cfg!(debug_assertions) {
                     "Rein Dev"
                 } else {
@@ -73,7 +85,14 @@ fn main() -> Result<()> {
                 })
                 .inner_size(1320., 860.)
                 .min_inner_size(900., 600.)
-                .center()
+                .center();
+            #[cfg(target_os = "macos")]
+            let builder = builder
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .traffic_light_position(tauri::LogicalPosition::new(14., 14.))
+                .initialization_script("window.__REIN_MACOS__ = true;");
+            builder
                 .on_navigation(move |next| next.origin() == origin)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;

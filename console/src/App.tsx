@@ -36,6 +36,9 @@ import { minimumPaneWidth, statusLabels } from './constants'
 import type { QueueRole } from './services/workflow'
 import { statusColors } from './theme'
 import './App.css'
+import { DesktopTitleBar } from './components/DesktopTitleBar'
+
+const desktop = '__REIN_MACOS__' in window
 
 export default function App() {
   const [initialNavigation] = useState(preferencesService.navigation)
@@ -51,6 +54,7 @@ export default function App() {
     initialNavigation?.currentRequirementId ?? defaultScope.requirementId,
   )
   const [entityEditor, setEntityEditor] = useState<EntityEditor | null>(null)
+  const [trail, setTrail] = useState<{ past: ChatScope[]; future: ChatScope[] }>({ past: [], future: [] })
   const [sidebarVisible, setSidebarVisible] = useState(preferencesService.sidebar)
   const [mobileNav, setMobileNav] = useState(false)
   const [mobilePanel, setMobilePanel] = useState<'chat' | 'tasks'>(
@@ -193,21 +197,24 @@ export default function App() {
     expanded,
     mobilePanel,
   ])
+  const focusSearch = useCallback(() => {
+    if (compact) setMobileNav(true)
+    else setSidebarVisible(true)
+    window.setTimeout(
+      () => document.querySelector<HTMLInputElement>('input[aria-label="搜索项目和需求"]')?.focus(),
+      80,
+    )
+  }, [compact])
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault()
-        if (compact) setMobileNav(true)
-        else setSidebarVisible(true)
-        window.setTimeout(
-          () => document.querySelector<HTMLInputElement>('[aria-label="搜索项目和需求"]')?.focus(),
-          80,
-        )
+        focusSearch()
       }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [compact])
+  }, [focusSearch])
   function toggleSidebar() {
     if (compact) setMobileNav((v) => !v)
     else {
@@ -215,8 +222,17 @@ export default function App() {
       preferencesService.setSidebar(!sidebarVisible)
     }
   }
-  function changeScope(next: ChatScope) {
+  function changeScope(next: ChatScope, direction?: "back" | "forward") {
     if (dirtySpec.current && !window.confirm('Spec 文档尚未保存，放弃更改并切换？')) return
+    if (desktop && (next.id !== scope.id || next.sessionId !== scope.sessionId)) {
+      if (direction === 'back') {
+        setTrail({ past: trail.past.slice(0, -1), future: [scope, ...trail.future] })
+      } else if (direction === 'forward') {
+        setTrail({ past: [...trail.past, scope], future: trail.future.slice(1) })
+      } else {
+        setTrail({ past: [...trail.past.slice(-49), scope], future: [] })
+      }
+    }
     dirtySpec.current = undefined
     pendingNavigation.current = null
     setNavigationReady(true)
@@ -330,7 +346,7 @@ export default function App() {
   const sidebar = <Sidebar {...sidebarProps} />
   const workspace = (
     <div
-      className={`app-shell ${dragging ? 'is-resizing' : ''} ${preferences.fontSize.startsWith('14') ? 'font-standard' : ''}`}
+      className={`app-shell ${desktop ? "desktop-mac" : ""} ${dragging ? 'is-resizing' : ''} ${preferences.fontSize.startsWith('14') ? 'font-standard' : ''}`}
       style={
         {
           '--task-todo': statusColors.todo,
@@ -343,6 +359,17 @@ export default function App() {
         } as CSSProperties
       }
     >
+      {desktop && (
+        <DesktopTitleBar
+          data={data}
+          scope={scope}
+          sidebarOpen={compact ? mobileNav : sidebarVisible}
+          toggleSidebar={toggleSidebar}
+          search={focusSearch}
+          back={trail.past.length ? () => changeScope(trail.past.at(-1)!, 'back') : undefined}
+          forward={trail.future.length ? () => changeScope(trail.future[0], 'forward') : undefined}
+        />
+      )}
       {!compact && sidebarVisible ? sidebar : <SidebarRail {...sidebarProps} />}
       <Drawer
         open={compact && mobileNav}

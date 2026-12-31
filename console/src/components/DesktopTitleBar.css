@@ -1,0 +1,78 @@
+.app-shell.desktop-mac {
+  --titlebar-height: 42px;
+  --sidebar-width: 296px;
+  position: relative;
+  padding-top: var(--titlebar-height);
+  background: #f7f8fa;
+}
+.desktop-mac > .sidebar,
+.desktop-mac > .sidebar-rail {
+  border-right-color: transparent;
+  height: 100%;
+  padding-top: 6px;
+}
+.desktop-mac > .sidebar .sidebar-toggle,
+.desktop-mac > .sidebar-rail > .sidebar-toggle {
+  display: none;
+}
+.desktop-mac > .main-workspace {
+  background: white;
+  border-radius: 12px 0 0;
+  overflow: hidden;
+  box-shadow: 0 0 0 1px var(--border);
+}
+.desktop-titlebar {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  height: var(--titlebar-height);
+  padding: 0 16px 0 80px;
+  gap: 2px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.desktop-titlebar button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #424956;
+}
+.desktop-titlebar button:hover:enabled {
+  background: #e9ebef;
+}
+.desktop-titlebar button:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+.desktop-titlebar svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.75;
+}
+.desktop-location {
+  position: absolute;
+  left: calc(var(--sidebar-width) + 16px);
+  right: 24px;
+  display: flex;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  pointer-events: none;
+}
+.desktop-location span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.desktop-slash {
+  color: #969ca7;
+  flex: none;
+}
+.desktop-mac:has(> .sidebar-rail) .desktop-location {
+  left: 226px;
+}
