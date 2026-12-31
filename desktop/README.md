@@ -28,3 +28,30 @@ REIND_HOME="$HOME/.rein-dev" ../rein.sh daemon stop
 bash prepare.sh
 cargo test --locked
 ```
+
+## macOS DMG
+
+在 desktop 目录运行 `npm ci` 后，按当前 Mac 架构打包。产物位于 `target/release/bundle/dmg/`，版本号来自桌面应用的 Cargo.toml。DMG 内含应用、Applications 快捷方式和安装说明。Agent 需自行安装和认证。
+
+### 本地测试
+
+```sh
+npm run dmg
+bash verify-dmg.sh target/release/bundle/dmg/Rein-0.1.0-macos-arm64-local.dmg
+```
+
+带 `-local` 的文件使用 ad hoc 签名，仅供本机测试。验证脚本检查 SHA-256，挂载只读磁盘，复制并检查签名，用临时目录、随机端口和精简 PATH 启动客户端，检查 CLI、Console 和项目 API 后停止测试服务。此测试需要图形桌面会话。
+
+### 客户发布
+
+在构建机的钥匙串中配置带私钥的 Developer ID Application 证书，并通过 `xcrun notarytool store-credentials rein-notary` 交互式保存公证凭据。避免将密钥提交到仓库。运行以下命令时使用钥匙串中显示的完整证书名称。
+
+```sh
+security find-identity -v -p codesigning
+export REIN_SIGNING_IDENTITY='Developer ID Application: 公司名 (团队 ID)'
+export REIN_NOTARY_PROFILE=rein-notary
+npm run release
+bash verify-dmg.sh target/release/bundle/dmg/Rein-0.1.0-macos-arm64.dmg
+```
+
+发布命令会把应用和磁盘映像提交给 Apple 公证并附加公证票据。仅在命令成功、安装验证通过并在干净的目标 Mac 上测试下载启动后，发布本次生成的无 `-local` 后缀的 DMG 和同名 `.sha256`。脚本不会上传 GitHub Release，也不会自动发布官网。

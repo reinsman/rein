@@ -4,7 +4,9 @@
   "scripts": {
     "dev": "bash prepare.sh && tauri dev --no-watch",
     "build": "bash prepare.sh release && tauri build --bundles app",
-    "preview": "bash prepare.sh && tauri build --debug --bundles app"
+    "preview": "bash prepare.sh && tauri build --debug --bundles app",
+    "dmg": "bash package-macos.sh local",
+    "release": "bash package-macos.sh distribution"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1"

@@ -1,0 +1,11 @@
+Rein for macOS
+
+1. 将 Rein.app 拖入 Applications，然后推出安装磁盘。
+2. 从「应用程序」打开 Rein。首次启动会创建 ~/.rein，已有数据会继续使用。
+3. 在左侧 Agents 旁点击 +，添加已安装并完成认证的 ACP Agent。
+   如果找不到命令，请填写可执行文件的完整路径。只在可信的项目目录中运行 Agent。
+
+应用包含 rein 和 reind。第三方 Agent 及其运行环境需单独安装。
+关闭窗口后后台服务会继续运行。确认没有任务执行后，可在终端停止服务。
+
+/Applications/Rein.app/Contents/MacOS/rein daemon stop
