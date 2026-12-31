@@ -36,7 +36,9 @@ h2 {
   text-wrap: balance;
 }
 h1 {
-  font-size: clamp(30px, 5vw, 72px);
+  font-size: clamp(26px, 3.3vw, 49px);
+  max-width: 19em;
+  margin-bottom: 30px;
 }
 h2 {
   font-size: clamp(32px, 3.5vw, 52px);
@@ -66,7 +68,6 @@ p {
   box-shadow:
     0 0 0 1px #16160e1a,
     0 14px 40px #29231216;
-  cursor: zoom-in;
 }
 .shot:hover {
   opacity: 1;
@@ -108,27 +109,14 @@ small {
 .dark .more {
   color: #ffa67f;
 }
-[aria-pressed] {
+button:not(.memory-bubble)[aria-pressed] {
   padding: 8px 0;
   color: #686760;
   border-bottom: 2px solid transparent;
 }
-[aria-pressed="true"] {
+button:not(.memory-bubble)[aria-pressed="true"] {
   color: #222;
   border-color: #db5925;
-}
-dialog {
-  margin: auto;
-  max-width: 96vw;
-  background: none;
-  cursor: zoom-out;
-}
-dialog img {
-  max-height: 94vh;
-  object-fit: contain;
-}
-dialog::backdrop {
-  background: #161610d9;
 }
 @media (max-width: 760px) {
   .panel {
@@ -150,13 +138,6 @@ dialog::backdrop {
   .panel .shot img {
     height: 100%;
     object-fit: cover;
-  }
-  dialog {
-    width: 96vw;
-  }
-  dialog img {
-    max-width: none;
-    width: 1000px;
   }
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -242,164 +223,6 @@ dialog::backdrop {
 .shot[data-shot="agent-memory"] {
   --zoom: 1.72;
 }
-.settings {
-  width: 145px;
-  margin-bottom: 24px;
-}
-.dark {
-  background: #22211f;
-}
-.terminal {
-  min-width: 0;
-}
-.terminal button {
-  color: #ddd;
-}
-.terminal button[aria-pressed="true"] {
-  color: #ffa484;
-  border-color: currentColor;
-}
-.shell {
-  background: #141413;
-  padding: clamp(16px, 3vw, 42px);
-  margin-top: 20px;
-  border: 1px solid #ffffff26;
-  border-radius: 10px;
-  min-height: 305px;
-}
-.shell p {
-  font-size: 16px;
-}
-.shell code {
-  display: block;
-  overflow-wrap: anywhere;
-  margin: 18px 0;
-  color: #fff2eb;
-}
-.shell code:before {
-  content: "$ ";
-  color: #ffa484;
-}
-.settings {
-  width: auto;
-}
-.settings .shot {
-  aspect-ratio: auto;
-  background: none;
-  box-shadow: none;
-  color: #fff;
-  text-align: left;
-}
-.settings .shot:after {
-  display: none;
-}
-.memoryDemo {
-  border: 1px solid #deddd7;
-  border-radius: 9px;
-  background: white;
-  overflow: hidden;
-}
-.graphField,
-.floatField {
-  height: clamp(310px, 29vw, 430px);
-  position: relative;
-  overflow: auto;
-  background: radial-gradient(#dededb 0.75px, transparent 1px) center/17px 17px;
-}
-.map {
-  position: relative;
-  margin: auto;
-  min-width: 330px;
-}
-.map button,
-.floatField button {
-  position: absolute;
-  white-space: nowrap;
-  font-size: clamp(11px, 1vw, 15px);
-  background: white;
-  padding: 5px;
-  border-radius: 5px;
-  transform: translate(-50%, -50%);
-}
-.map .rootNode,
-.map .chosen,
-.map button:hover {
-  background: #eaf2ff;
-  color: #064caf;
-  box-shadow: 0 2px 10px #0866ff33;
-}
-.rootNode {
-  left: 50%;
-  top: 50%;
-}
-.floatField {
-  overflow: hidden;
-}
-.floatField button {
-  left: var(--lane);
-  padding: 9px 15px;
-  border-radius: 30px;
-  border: 1px solid #ddd;
-  box-shadow: 0 4px 14px #2314290c;
-  animation: drift 6.72s linear infinite var(--phase);
-}
-.floatField button:before {
-  content: "";
-  display: inline-block;
-  background: var(--tone);
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  margin-right: 8px;
-}
-@keyframes drift {
-  0% {
-    top: 100%;
-    opacity: 0;
-    transform: translateY(-50%);
-  }
-  15%,
-  85% {
-    opacity: 1;
-  }
-  50% {
-    transform: translate(12px, -50%);
-  }
-  100% {
-    top: 0;
-    opacity: 0;
-    transform: translateY(-50%);
-  }
-}
-.paused button,
-.floatField:hover button,
-.floatField:focus-within button {
-  animation-play-state: paused;
-}
-.detail {
-  padding: 16px;
-  min-height: 90px;
-  border-top: 1px solid #eee;
-  line-height: 1.7;
-}
-@media (prefers-reduced-motion: reduce) {
-  .floatField {
-    display: flex;
-    flex-wrap: wrap;
-    align-content: center;
-    gap: 14px;
-    padding: 18px;
-  }
-  .floatField button {
-    animation: none;
-    position: static;
-    transform: none;
-  }
-  .memoryDemo .floatField {
-    height: auto;
-    min-height: 310px;
-  }
-}
 .drawing svg {
   width: 100%;
   overflow: visible;
@@ -407,4 +230,31 @@ dialog::backdrop {
 .direction {
   padding: 7vw 0;
   border-top: 1px solid #25251c22;
+}
+header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: #f8f7f2f5;
+  backdrop-filter: blur(14px);
+}
+html {
+  scroll-padding-top: 72px;
+}
+.replay {
+  opacity: 0;
+  transition: opacity 0.2s;
+  padding: 12px;
+}
+.direction:hover .replay,
+.replay:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .replay {
+    opacity: 0.65;
+  }
+}
+h1:lang(zh) {
+  font-size: clamp(21px, min(6.8vw, 3.6vw + 14px), 49px);
 }

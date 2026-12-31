@@ -1,16 +1,16 @@
 import Memory from "./Memory";
 import { Terminal, Direction } from "./Showcase";
 import logo from "./rein.svg";
-import { useState, useRef, useEffect } from "react";
+import { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { motion, MotionConfig } from "motion/react";
 import "@fontsource-variable/inter";
 import "./style.css";
 
 const repo = "https://github.com/reinsman/rein";
-const docs = repo + "/blob/main/docs/";
+
 const shots = import.meta.glob(
-  "../docs/images/{todo-list,side-chat,spec-tasks,spec-workflow,task-session,task-artifact,agent-memory,agent-role,system1}.png",
+  "../docs/images/{todo-list,side-chat,spec-tasks,spec-workflow,task-session,task-artifact,agent-memory,agent-role}.png",
   { eager: true, import: "default" },
 );
 const zh = {
@@ -22,9 +22,9 @@ const zh = {
   Tasks: "任务",
   Changes: "代码变更",
   Memory: "记忆",
-  Graph: "记忆图谱",
+  Graph: "图谱",
   Stick: "浮动贴",
-  "Agent memory": "记忆设置",
+  Settings: "设置",
   Agents: "智能体",
   "Role settings": "角色设置",
   "Task overview": "任务总览",
@@ -40,10 +40,7 @@ const stories = [
     "从需求到验收。",
     "先确认设计和计划，再逐项执行。打开任务就能查看代码变更，决定验收还是返修。",
   ],
-  [
-    "让项目记住每次决定。",
-    "接入 OpenViking，保存项目决策。下次讨论时，智能体可以找回相关背景。",
-  ],
+  ["让项目记住每次决定。", "下次讨论时，智能体能找回之前的决策和相关背景。"],
   [
     "让每个智能体各司其职。",
     "谁来统筹，谁写代码，谁做评审？可以让一个本地 ACP 智能体兼任，也可以分别指派。",
@@ -59,7 +56,6 @@ const panels = [
     "One conversation. Many minds.",
     "Mention a teammate to ask for a second opinion, or bring the whole group into a discussion. Keep each conversation tied to the requirement.",
     { "Side chat": "side-chat", "Task session": "task-session" },
-    "group-routing",
   ],
   [
     "Workflow",
@@ -70,78 +66,46 @@ const panels = [
       Tasks: "spec-tasks",
       Changes: "task-artifact",
     },
-    "spec-workflow",
   ],
   [
     "Memory",
     "Pick up where you left off.",
-    "Connect OpenViking to record decisions and retrieve context for the next session.",
-    { Graph: "graph", Stick: "stick", "Agent memory": "agent-memory" },
-    "memory",
+    "Keep project decisions available across sessions.",
+    { Graph: "graph", Stick: "stick", Settings: "agent-memory" },
   ],
   [
     "Agents",
     "Give each agent a role.",
     "Choose who coordinates the work, writes code and reviews the result. Start with one local ACP agent or assign a different one to each role.",
     { "Role settings": "agent-role" },
-    "cli",
   ],
   [
     "CLI",
     "Run it on your machine.",
     "Use the browser console or the CLI to control the same local daemon. List agents, check progress or investigate failed runs.",
     { "System settings": "system1" },
-    "cli",
   ],
 ];
 function Shot({ cn, name, label, hero = false }) {
-  const dialog = useRef(null);
-  label = cn ? zh[label] : label;
-  const src = shots["../docs/images/" + name + ".png"];
   return (
-    <>
-      <button
-        className="shot"
-        data-shot={name}
-        aria-label={(cn ? "放大" : "Enlarge ") + label}
-        onClick={() => dialog.current.showModal()}
-      >
-        {name === "system1" ? (
-          cn ? (
-            "查看控制台设置 ↗"
-          ) : (
-            "View console settings ↗"
-          )
-        ) : (
-          <motion.img
-            key={name}
-            initial={hero ? false : { opacity: 0.75 }}
-            whileInView={{ opacity: 1 }}
-            viewport={{ once: true }}
-            transition={{ duration: 0.55 }}
-            width="1918"
-            height="1314"
-            loading={hero ? "eager" : "lazy"}
-            src={src}
-            alt={"Rein · " + label}
-          />
-        )}
-      </button>
-      <dialog
-        ref={dialog}
-        aria-label={label}
-        onClick={() => dialog.current.close()}
-      >
-        <button className="pill fixed right-4 top-4">
-          {cn ? "关闭" : "Close"} ×
-        </button>
-        <img loading="lazy" src={src} alt={label} />
-      </dialog>
-    </>
+    <div className="shot" data-shot={name}>
+      <motion.img
+        key={name}
+        initial={hero ? false : { opacity: 0.75 }}
+        whileInView={{ opacity: 1 }}
+        viewport={{ once: true }}
+        transition={{ duration: 0.55 }}
+        width="1918"
+        height="1314"
+        loading={hero ? "eager" : "lazy"}
+        src={shots["../docs/images/" + name + ".png"]}
+        alt={"Rein · " + (cn ? zh[label] : label)}
+      />
+    </div>
   );
 }
 function Panel({ cn, data, index }) {
-  const [topic, title, copy, views, page] = data;
+  const [topic, title, copy, views] = data;
   const labels = Object.keys(views);
   const [label, select] = useState(labels[0]);
   return (
@@ -154,17 +118,6 @@ function Panel({ cn, data, index }) {
           <small>{cn ? zh[topic] : topic}</small>
           <h2>{cn ? stories[index][0] : title}</h2>
           <p>{cn ? stories[index][1] : copy}</p>
-          {index === 4 && (
-            <div className="settings">
-              <Shot cn={cn} name="system1" label="System settings" />
-            </div>
-          )}
-          <a className="more" href={docs + page + ".md"}>
-            {cn
-              ? "查看" + zh[topic] + "文档"
-              : "Explore " + topic.toLowerCase()}{" "}
-            →
-          </a>
         </div>
         <div className="min-w-0">
           {labels.length > 1 && (
@@ -183,7 +136,7 @@ function Panel({ cn, data, index }) {
           {index === 4 ? (
             <Terminal cn={cn} />
           ) : ["Graph", "Stick"].includes(label) ? (
-            <Memory key={label} cn={cn} stick={label === "Stick"} />
+            <Memory key={label + cn} cn={cn} stick={label === "Stick"} />
           ) : (
             <Shot cn={cn} name={views[label]} label={label} />
           )}
@@ -215,41 +168,46 @@ function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <header id="top" className="wrap flex items-center justify-between h-18">
-        <Mark />
-        <nav className="hidden sm:flex gap-8">
-          <a href="#group-chat">{cn ? "产品" : "Product"}</a>
-          <a href="#workflow">{cn ? "工作流" : "Workflow"}</a>
-          <a href="#cli">CLI</a>
-          <a href={repo + "/tree/main/docs"}>{cn ? "文档" : "Docs"}</a>
-        </nav>
-        <div className="flex items-center gap-5">
-          <button onClick={() => setCN(!cn)}>{cn ? "English" : "中文"}</button>
-          <a className="hidden sm:block" href={repo}>
-            GitHub ↗
-          </a>
-          <a className="pill" href="#start">
-            {cn ? "获取 Rein" : "Get Rein"}
-          </a>
+      <header>
+        <div className="wrap flex items-center justify-between h-18">
+          <Mark />
+          <nav className="hidden sm:flex gap-8">
+            <a href="#group-chat">{cn ? "产品" : "Product"}</a>
+            <a href="#workflow">{cn ? "工作流" : "Workflow"}</a>
+            <a href="#cli">CLI</a>
+            <a href={repo + "/tree/main/docs"}>{cn ? "文档" : "Docs"}</a>
+          </nav>
+          <div className="flex items-center gap-5">
+            <button onClick={() => setCN(!cn)}>
+              {cn ? "English" : "中文"}
+            </button>
+            <a className="hidden sm:block" href={repo}>
+              GitHub
+            </a>
+            <a className="pill" href="#start">
+              {cn ? "获取 Rein" : "Get Rein"}
+            </a>
+          </div>
         </div>
       </header>
-      <main>
+      <main id="top">
         <section className="wrap hero">
           <h1>
-            {cn ? "调度智能体，" : "Rein the agents."}
-            <br />
-            {cn ? "掌控工作流。" : "Steer the workflow."}
+            {cn ? (
+              <>
+                Rein 是您的编程工作台，
+                <br />
+                让多个智能体协作开发软件。
+              </>
+            ) : (
+              "Rein is a workspace for coordinating coding agents to build software together."
+            )}
           </h1>
-          <p>
-            {cn
-              ? "在自己的电脑上，让多个编程智能体一起讨论需求、执行任务、评审代码。"
-              : "A local workspace for coding agents. Plan together, run tasks and review changes in one place."}
-          </p>
           <a href="#start" className="pill">
-            {cn ? "快速开始 ↓" : "Get started ↓"}
+            {cn ? "快速开始" : "Get started"}
           </a>
           <a className="download" href={download || repo + "/releases"}>
-            {cn ? "下载 Mac 版" : "Download for Mac"} ↗
+            {cn ? "下载 Mac 版" : "Download for Mac"}
           </a>
           <div className="mt-3 text-sm text-stone-600">
             {cn ? "仅支持 Apple 芯片" : "Apple silicon only"}
@@ -277,13 +235,13 @@ function App() {
             {"git clone " + repo + ".git\ncd rein\n./build.sh\n./run.sh"}
           </pre>
           <a className="pill" href={repo + "#readme"}>
-            {cn ? "接入第一个智能体 ↗" : "Connect your first agent ↗"}
+            {cn ? "接入第一个智能体" : "Connect your first agent"}
           </a>
         </section>
       </main>
       <footer className="wrap border-t border-black/15 py-8 flex justify-between">
         <Mark />
-        <a href={repo + "/tree/main/docs"}>{cn ? "文档" : "Documentation"} ↗</a>
+        <a href={repo + "/tree/main/docs"}>{cn ? "文档" : "Documentation"}</a>
       </footer>
     </MotionConfig>
   );

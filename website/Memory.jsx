@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
 
 // Same agent → branch → record model and palette as console/MemoryGraph.
 const groups = [
@@ -71,139 +71,73 @@ const groups = [
     ],
   ],
 ];
+import { MemoryGraph } from "../console/src/components/MemoryGraph";
+import { MemoryBubbles } from "../console/src/components/MemoryBubbles";
+import "./memory.css";
+
 export default function Memory({ cn, stick }) {
-  const [selected, set] = useState(null);
-  const [paused, pause] = useState(false);
-  const [zoom, scale] = useState(1);
-  const lang = cn ? 0 : 1;
-  const records = groups.flatMap((g) => g.slice(3));
-  const active = records[selected];
-  const group = groups[Math.floor(selected / 2)];
+  const [selection, select] = useState();
+  const [detail, setDetail] = useState("");
+  const { branches, items } = useMemo(() => {
+    const lang = cn ? 0 : 1;
+    const branches = groups.map((g, i) => ({
+      id: ["projects", "specs", "requirements", "tasks"][i],
+      label: g[1 + lang],
+      items: g
+        .slice(3)
+        .map((entry, j) => ({
+          id: String(i * 2 + j),
+          title: entry[lang],
+          summary: entry[2 + lang],
+        })),
+    }));
+    const items = branches.flatMap((branch, i) =>
+      branch.items.map((item) => ({
+        ...item,
+        cardId: item.id,
+        tone: ["green", "blue", "gold", "violet"][i],
+        category: branch.label,
+      })),
+    );
+    return { branches, items };
+  }, [cn]);
   return (
     <div className="memoryDemo">
-      <div className="flex justify-between items-center px-4 h-12 text-xs text-stone-600">
-        OpenViking · {cn ? "示例记忆" : "Sample memories"}
-        {stick ? (
-          <button
-            className="motion-reduce:hidden"
-            onClick={() => pause(!paused)}
-          >
-            {paused ? (cn ? "继续" : "Resume") : cn ? "暂停" : "Pause"}
-          </button>
-        ) : (
-          <div className="flex gap-4 items-center">
-            <button
-              aria-label={cn ? "缩小" : "Zoom out"}
-              onClick={() => scale(Math.max(0.8, zoom - 0.1))}
-            >
-              −
-            </button>
-            <button onClick={() => scale(1)}>{Math.round(zoom * 100)}%</button>
-            <button
-              aria-label={cn ? "放大" : "Zoom in"}
-              onClick={() => scale(Math.min(1.6, zoom + 0.1))}
-            >
-              ＋
-            </button>
-          </div>
-        )}
-      </div>
       {stick ? (
-        <div className={"floatField " + (paused ? "paused" : "")}>
-          {records.map((r, i) => (
-            <button
-              key={i}
-              onClick={() => {
-                set(i);
-                pause(true);
-              }}
-              style={{
-                "--lane": (i % 2) * 46 + 5 + "%",
-                "--phase": -(i * 0.84 + 0.38) + "s",
-                "--tone": groups[Math.floor(i / 2)][0],
-              }}
-            >
-              {r[lang]}
-            </button>
-          ))}
-        </div>
+        <MemoryBubbles
+          toolbar={null}
+          items={items}
+          selection={selection}
+          suspended={false}
+          onSelect={(item) => select({ cardId: item.id })}
+          onClear={() => select(undefined)}
+        />
       ) : (
-        <div className="graphField">
-          <div
-            className="map"
-            style={{ width: zoom * 100 + "%", height: zoom * 100 + "%" }}
-          >
-            <svg
-              className="absolute inset-0 w-full h-full"
-              viewBox="0 0 100 100"
-              preserveAspectRatio="none"
-              aria-hidden="true"
+        <>
+          <MemoryGraph
+            agent="Peter"
+            ready
+            branches={branches}
+            onBranch={(id) =>
+              setDetail(
+                branches
+                  .find((b) => b.id === id)
+                  ?.items.map((i) => i.title)
+                  .join(" · "),
+              )
+            }
+            onItem={(_, id) => setDetail(items[Number(id)].summary)}
+          />
+          {detail && (
+            <div
+              className="absolute bottom-3 left-3 right-32 text-xs bg-white"
+              aria-live="polite"
             >
-              {groups.map(([color], i) => {
-                const x = i % 2 ? 71 : 29,
-                  y = i < 2 ? 31 : 69;
-                return (
-                  <path
-                    key={i}
-                    d={`M50 50 L${x} ${y} l-14 ${i < 2 ? -16 : 16} M${x} ${y} l12 ${i < 2 ? -20 : 20}`}
-                    fill="none"
-                    stroke={
-                      selected !== null && Math.floor(selected / 2) === i
-                        ? color
-                        : "#cfd4dc"
-                    }
-                    strokeWidth="1.2"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                );
-              })}
-            </svg>
-            <button className="rootNode" onClick={() => set(null)}>
-              Peter
-            </button>
-            {groups.map((g, i) => (
-              <button
-                key={i}
-                style={{
-                  left: i % 2 ? "71%" : "29%",
-                  top: i < 2 ? "31%" : "69%",
-                  color: g[0],
-                }}
-                onClick={() => set(i * 2)}
-              >
-                {g[1 + lang]}
-              </button>
-            ))}
-            {records.map((r, i) => (
-              <button
-                key={i}
-                className={selected === i ? "chosen" : ""}
-                style={{
-                  left: [15, 41, 57, 83][i % 4] + "%",
-                  top: (i < 4 ? (i % 2 ? 11 : 15) : i % 2 ? 89 : 85) + "%",
-                }}
-                onClick={() => set(i)}
-              >
-                {r[lang]}
-              </button>
-            ))}
-          </div>
-        </div>
+              {detail}
+            </div>
+          )}
+        </>
       )}
-      <div className="detail" aria-live="polite">
-        {active ? (
-          <>
-            <b style={{ color: group[0] }}>
-              {group[1 + lang]} · {active[lang]}
-            </b>
-            <div>{active[2 + lang]}</div>
-          </>
-        ) : cn ? (
-          "选择一条记忆，查看智能体记住的细节。"
-        ) : (
-          "Select a memory to inspect its details."
-        )}
-      </div>
     </div>
   );
 }

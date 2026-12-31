@@ -11,6 +11,8 @@
     "@fontsource-variable/inter": "^6.0.2",
     "@tailwindcss/vite": "^4.3.5",
     "@vitejs/plugin-react": "^5.2.0",
+    "force-graph": "^1.52.1",
+    "lucide-react": "^1.97.0",
     "motion": "^12.43.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
