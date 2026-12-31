@@ -1,66 +1,13 @@
 import codex from "../console/public/providers/codex.svg?inline";
 import pi from "../console/public/providers/pi.svg?inline";
-import claude from "../console/public/providers/claude.svg?inline";
+
 import antigravity from "../console/public/providers/antigravity.svg?inline";
 import deepseek from "./marks/deepseek-color.svg?inline";
 import opencode from "./marks/opencode.svg?inline";
 import gemini from "./marks/gemini-color.svg?inline";
 import qwen from "./marks/qwen-color.svg?inline";
 
-const agents = [
-  codex,
-  antigravity,
-  pi,
-  deepseek,
-  opencode,
-  claude,
-  gemini,
-  qwen,
-];
-const periods = [1.18, 0.81, 1.34, 0.93, 1.09, 1.27, 0.74, 1.03];
-
-function gather(nodes, t, surface, halfStroke) {
-  nodes.forEach((node, i) => {
-    const lane = (i - 3.5) * 157;
-    const ring = Math.abs(i - 3.5) - 0.5;
-    const arrival = 5.42 + 0.64 * ring + (i % 2) * 0.12;
-    const merge = smooth(
-      (t - arrival + 1.5 + 0.24 * ring) / (1.5 + 0.24 * ring),
-    );
-    const color = smooth((t - arrival + 1.12) / 0.85);
-    const radius = 53 - 17 * color;
-    // Bound the whole disk against the surface, including steep shoulders.
-    const clearance = radius + halfStroke + 0.1 + 1.5 * (1 - color);
-    const period = periods[i];
-    const phase = (t / period + i * 0.381 + 0.13) % 1;
-    const jump =
-      830 *
-      period *
-      period *
-      phase *
-      (1 - phase) *
-      (1 - smooth((t - 2.7) / 2.2));
-    const drift = 57 * Math.sin(3 * t + i * 4) * (1 - smooth((t - 2) / 2));
-
-    const spread = lane * (1 - merge);
-    const x = 256 + spread + drift;
-    let y = Infinity;
-    for (let dx = -Math.floor(clearance); dx <= clearance; dx++) {
-      y = Math.min(y, surface(x + dx) - Math.sqrt(clearance ** 2 - dx ** 2));
-    }
-    node.setAttribute(
-      "transform",
-      `translate(${x} ${y - jump}) scale(${radius / 53})`,
-    );
-    const [disk, mark] = node.children;
-    disk.setAttribute(
-      "fill",
-      `rgb(${255 - 18 * color},${255 - 146 * color},${255 - 182 * color})`,
-    );
-    disk.setAttribute("stroke-opacity", 1 - color);
-    mark.setAttribute("opacity", 1 - color);
-  });
-}
+const agents = [codex, antigravity, pi, deepseek, opencode, gemini, qwen];
 import { useState, useRef, useEffect } from "react";
 import { useReducedMotion, useInView } from "motion/react";
 import logo from "./rein.svg?raw";
@@ -149,82 +96,186 @@ const track = new DOMParser()
   .getAttribute("d");
 const clamp = (x) => Math.min(1, Math.max(0, x));
 const smooth = (x) => clamp(x) ** 2 * (3 - 2 * clamp(x));
-function play(line, dot, background) {
-  const guide = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  guide.setAttribute("d", track);
-  const length = guide.getTotalLength();
-  // Trace the well from right to left so both paths wind clockwise.
-  // Unwrap each angle across ±π before blending around the stationary dot.
-
-  let lastAngle = 0;
-  const samples = Array.from({ length: 401 }, (_, i) => {
-    const u = 922 - (i * 1332) / 400;
-    const v = 40.1 + 280 * (Math.exp(-(((u - 256) / 195) ** 2)) - 1);
-    const startAngle =
-      Math.atan2(v, u - 256) + (u < 256 && v < 0 ? 2 * Math.PI : 0);
-    const end = guide.getPointAtLength((length * i) / 400);
-    const angle = Math.atan2(end.y - 217, end.x - 256);
-    lastAngle =
-      angle + 2 * Math.PI * Math.round((lastAngle - angle) / (2 * Math.PI));
-    const radius = Math.hypot(u - 256, v);
-    const endRadius = Math.hypot(end.x - 256, end.y - 217);
-    return { u, startAngle, endAngle: lastAngle, radius, endRadius };
+// Each pair is a landing time and a horizontal distance from the valley.
+// Negative and positive offsets put successive impacts on opposite slopes.
+const flights = [
+  [
+    [0, -516],
+    [1.2, -438],
+    [2.25, -533],
+    [3.45, -402],
+    [4.6, -330],
+    [5.88, 259],
+    [6.85, 125],
+    [7.74, 0],
+  ],
+  [
+    [0, -332],
+    [0.83, -253],
+    [2.05, -350],
+    [3.16, -288],
+    [4.29, 186],
+    [5.15, 111],
+    [6.04, 0],
+  ],
+  [
+    [0, -161],
+    [1.05, -110],
+    [1.9, -210],
+    [3.1, -157],
+    [4.25, -93],
+    [5.34, 0],
+  ],
+  [
+    [0, 0],
+    [0.74, 55],
+    [1.75, -48],
+    [2.54, 45],
+    [3.44, -75],
+    [4.66, 0],
+  ],
+  [
+    [0, 163],
+    [1.27, 222],
+    [2.32, 135],
+    [3.55, 280],
+    [4.83, -226],
+    [5.7, -126],
+    [6.59, 0],
+  ],
+  [
+    [0, 332],
+    [0.92, 412],
+    [2.16, 286],
+    [3.34, 370],
+    [4.5, 300],
+    [5.73, -251],
+    [6.64, -152],
+    [7.48, -89],
+    [8.35, 0],
+  ],
+  [
+    [0, 517],
+    [1.29, 560],
+    [2.35, 473],
+    [3.31, 530],
+    [4.45, 425],
+    [5.47, 310],
+    [6.24, 166],
+    [7.15, 0],
+  ],
+];
+const arrivals = flights.map((path, index) => path.at(-1)[0]).sort((a, b) => a - b);
+const finish = arrivals.at(-1) + 0.28;
+function terrain(t) {
+  const lift = smooth((t - 1.8) / 2);
+  const depth =
+    lift *
+    (185 +
+      62 * smooth((t - 4) / 3) +
+      25 * Math.sin(t * 4) * (1 - smooth((t - 5) / 2)));
+  const span = 390 - 172 * smooth((t - 2.6) / 4.9);
+  const floor = 425 - 163.8 * smooth((t - 2.3) / 5.9);
+  return {
+    lift,
+    floor,
+    surface: (x) => floor + depth * (Math.exp(-((x / span) ** 2)) - 1),
+  };
+}
+// Height of a disk tangent to the terrain, accounting for the stroke.
+function support(field, x) {
+  let y = Infinity;
+  const r = 55 + 3 * field.lift;
+  for (let dx = -Math.floor(r); dx <= r; dx++)
+    y = Math.min(y, field.surface(x + dx) - Math.sqrt(r * r - dx * dx));
+  return y;
+}
+const arcs = flights.map((path, index) =>
+  path.map(([time, x], i) => ({
+    time,
+    x,
+    y: i
+      ? support(terrain(time), x)
+      : [68, 225, 111, 287, 42, 181, 38][index],
+  })),
+);
+function gather(nodes, t, field) {
+  nodes.forEach((node, i) => {
+    const path = arcs[i];
+    const landing = path.at(-1).time;
+    const fuse = smooth((t - landing) / 0.28);
+    node.setAttribute("opacity", 1 - fuse);
+    if (fuse === 1) return;
+    const j = path.findIndex((point) => point.time > t);
+    let x = 0,
+      y = field.floor - 58 + 13.8 * fuse;
+    if (j > 0) {
+      const a = path[j - 1],
+        b = path[j],
+        duration = b.time - a.time;
+      const f = (t - a.time) / duration;
+      x = a.x + (b.x - a.x) * f;
+      const gravity = 1100;
+      y = Math.min(
+        support(field, x),
+        a.y +
+          (b.y - a.y) * f -
+          0.5 * gravity * duration * duration * f * (1 - f),
+      );
+    }
+    node.setAttribute(
+      "transform",
+      `translate(${256 + x} ${y}) scale(${1 - fuse * 0.26})`,
+    );
+    node.children[1].setAttribute("opacity", 1 - fuse);
   });
+}
+
+function play(line, dot, background) {
   const swarm = dot.previousElementSibling;
   const nodes = Array.from(swarm.children);
   const start = performance.now();
   let frame;
   function draw(now) {
     const t = (now - start) / 1000;
-    const lift = smooth((t - 2.35) / 1.8);
-    const bend = smooth((t - 3.2) / 2.65);
-    const settle = smooth((t - 6.7) / 1.55);
-    const morph = smooth((t - 8.8) / 2.6);
-    const fade = smooth((t - 11.4) / 1.15);
-    const floor = 425 - 167.9 * lift;
-    const span = 375 - 180 * settle;
-    const surface = (u) =>
-      floor +
-      bend *
-        (280 * Math.exp(-(((u - 256) / span) ** 2)) - 280 + 105 * (1 - settle));
-    const merged = t >= 7.5;
-    swarm.setAttribute("opacity", merged ? 0 : 1);
-    dot.setAttribute("opacity", merged ? 1 : 0);
-    if (!merged) gather(nodes, t, surface, 1 + 3 * lift);
-    line.setAttribute("opacity", smooth((t - 2) / 0.6));
-    line.setAttribute(
-      "d",
-      morph === 1
-        ? track
-        : samples
-            .map(({ u, startAngle, endAngle, radius, endRadius }, i) => {
-              const command = i ? "L" : "M";
-              if (!morph) return command + u + " " + surface(u);
-              // Interpolating radii keeps the full stroke outside the dot.
-              const r = radius + (endRadius - radius) * morph;
-              const angle = startAngle + (endAngle - startAngle) * morph;
-              return (
-                command +
-                (256 + r * Math.cos(angle)) +
-                " " +
-                (217 + r * Math.sin(angle))
-              );
-            })
-            .join(""),
-    );
-    line.setAttribute("stroke-width", 2 + 6 * lift + 30 * morph);
-    line.setAttribute(
-      "stroke",
-      `rgb(${50 + 205 * fade},${34 + 130 * fade},${54 + 78 * fade})`,
-    );
-    dot.setAttribute("transform", `translate(256 ${surface(256) - 40.1})`);
-    dot.firstChild.setAttribute("r", 36 + 4 * morph);
+    const field = terrain(t);
+    const fade = smooth((t - finish - 0.25) / 0.72);
+    const ink = smooth((t - finish - 0.32) / 0.66);
+    const first = smooth((t - arrivals[0]) / 0.28);
+    swarm.setAttribute("opacity", t < finish ? 1 : 0);
+    if (t < finish) {
+      gather(nodes, t, field);
+      // Trim both ends in sync with the impacts, keeping the valley centered.
+      const count = arrivals.reduce(
+        (sum, time) => sum + smooth((t - time + 0.16) / 0.44),
+        0,
+      );
+      const extent = 666 * (1 - count / arrivals.length);
+      let d = "";
+      for (let i = 0; i <= 400; i++) {
+        const x = extent * (i / 200 - 1);
+        d += (i ? "L" : "M") + (256 + x) + " " + field.surface(x);
+      }
+      line.setAttribute("d", d);
+      line.setAttribute("stroke-width", 2 + 6 * field.lift);
+      line.setAttribute("stroke", "#322236");
+      line.removeAttribute("stroke-dasharray");
+      line.setAttribute("opacity", smooth((t - 1.45) / 0.5));
+    } else {
+      line.setAttribute("d", track);
+      line.setAttribute("opacity", ink > 0 ? 1 : 0);
+      line.setAttribute("stroke", "#FFA484");
+      line.setAttribute("stroke-width", 38);
+      line.setAttribute("stroke-dasharray", ink + " 1");
+    }
+    dot.setAttribute("opacity", first);
+    dot.setAttribute("transform", `translate(256 ${field.floor - 44.2})`);
     dot.firstChild.setAttribute(
       "fill",
       `rgb(${237 + 18 * fade},${109 + 133 * fade},${73 + 162 * fade})`,
     );
     background.setAttribute("opacity", fade);
-    if (t < 12.85) frame = requestAnimationFrame(draw);
+    if (t < finish + 1.1) frame = requestAnimationFrame(draw);
   }
   draw(start);
   return () => cancelAnimationFrame(frame);
@@ -271,8 +322,8 @@ export function Direction({ cn }) {
           role="img"
           aria-label={
             cn
-              ? "多个智能体沿曲线汇聚成一个圆点，曲线收拢成 R"
-              : "Agent icons converge into one dot as the curve folds into an R"
+              ? "多个智能体沿曲线汇聚成一个圆点，曲线消失后描出 R"
+              : "Agent icons converge into one dot before the R is drawn"
           }
         >
           <rect
@@ -285,6 +336,7 @@ export function Direction({ cn }) {
           />
           <path
             ref={line}
+            pathLength="1"
             d={reduced ? track : "M-410 425H922"}
             stroke={reduced ? "#ffa484" : "#322236"}
             strokeWidth={reduced ? 38 : 2}
@@ -295,7 +347,7 @@ export function Direction({ cn }) {
             {agents.map((src) => (
               <g key={src}>
                 <circle r="53" stroke="#c6c2b9" strokeWidth="3" fill="white" />
-                <image x="-34" y="-34" width="68" height="68" href={src} />
+                <image x="-53" y="-53" width="106" height="106" href={src} />
               </g>
             ))}
           </g>
