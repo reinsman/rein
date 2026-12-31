@@ -107,10 +107,21 @@ function play(line, dot, background) {
   const guide = document.createElementNS("http://www.w3.org/2000/svg", "path");
   guide.setAttribute("d", track);
   const length = guide.getTotalLength();
-  const samples = Array.from({ length: 401 }, (_, i) => ({
-    u: -410 + (i * 1332) / 400,
-    end: guide.getPointAtLength((length * i) / 400),
-  }));
+  // Trace the well from right to left so both paths wind clockwise.
+  // Unwrap each angle across ±π before blending around the stationary dot.
+  const settled = descent(1);
+  let lastAngle = 0;
+  const samples = Array.from({ length: 401 }, (_, i) => {
+    const u = 922 - (i * 1332) / 400;
+    const v = 40.1 + settled.profile(u) - settled.profile(256);
+    const startAngle = Math.atan2(v, u - 256) + (u < 256 && v < 0 ? 2 * Math.PI : 0);
+    const end = guide.getPointAtLength((length * i) / 400);
+    const angle = Math.atan2(end.y - 217, end.x - 256);
+    lastAngle = angle + 2 * Math.PI * Math.round((lastAngle - angle) / (2 * Math.PI));
+    const radius = Math.hypot(u - 256, v);
+    const endRadius = Math.hypot(end.x - 256, end.y - 217);
+    return { u, startAngle, endAngle: lastAngle, radius, endRadius };
+  });
   const start = performance.now();
   let frame;
   function draw(now) {
@@ -123,7 +134,7 @@ function play(line, dot, background) {
     const { x, profile, slope } = descent(p);
     const contact = t < 2.2 ? -275 + 905 * (1 - (1 - t / 2.2) ** 1.5) : x;
     const normal = Math.hypot(1, slope * bend);
-    const offset = 37 + 3 * lift;
+    const offset = 37.1 + 3 * lift;
     const height = 388 - 315 * lift + 144 * (1 - (1 - p) ** 2);
     const base = height + offset / normal - profile(contact) * bend;
     const surface = (u) => base + profile(u) * bend;
@@ -132,13 +143,14 @@ function play(line, dot, background) {
       morph === 1
         ? track
         : samples
-            .map(
-              ({ u, end }, i) =>
-                (i ? "L" : "M") +
-                (u + (end.x - u) * morph) +
-                " " +
-                (surface(u) * (1 - morph) + end.y * morph),
-            )
+            .map(({ u, startAngle, endAngle, radius, endRadius }, i) => {
+              const command = i ? "L" : "M";
+              if (!morph) return command + u + " " + surface(u);
+              // Interpolating radii keeps the full stroke outside the dot.
+              const r = radius + (endRadius - radius) * morph;
+              const angle = startAngle + (endAngle - startAngle) * morph;
+              return command + (256 + r * Math.cos(angle)) + " " + (217 + r * Math.sin(angle));
+            })
             .join(""),
     );
     line.setAttribute("stroke-width", 2 + 6 * lift + 30 * morph);
@@ -234,7 +246,7 @@ export function Direction({ cn }) {
             d={reduced ? track : "M-410 425H922"}
             stroke={reduced ? "#ffa484" : "#322236"}
             strokeWidth={reduced ? 38 : 2}
-            fill="none"
+            fill="none" strokeLinejoin="round"
           />
           <g
             ref={ball}
