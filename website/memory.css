@@ -1,0 +1,200 @@
+.memory-canvas {
+  flex: 1;
+  min-height: 120px;
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background: #f8fafc;
+}
+.memory-graph {
+  background: transparent;
+}
+.memory-canvas-host {
+  position: absolute;
+  inset: 0;
+}
+.memory-canvas-host canvas {
+  display: block;
+  touch-action: none;
+}
+.memory-graph > .memory-status {
+  position: relative;
+}
+.memory-zoom {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+}
+.memory-bubble-canvas {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  min-height: 156px;
+}
+.memory-bubble-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 10px 0;
+}
+.memory-bubble-toolbar .MuiIconButton-root {
+  width: 32px;
+  height: 32px;
+}
+.memory-bubble-field,
+.memory-bubbles-static {
+  position: relative;
+  grid-area: 2 / 1;
+  overflow: hidden;
+}
+.memory-bubbles-static {
+  display: none;
+}
+.memory-bubble-field[data-reduced-motion] + .memory-bubbles-static {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 6px 8px;
+  padding: 10px 12px;
+  overflow: auto;
+}
+.memory-canvas,
+.memory-card {
+  --memory-dot: #77879c;
+  --memory-ink: #46556a;
+}
+[data-tone="blue"]:is(.memory-bubble, .memory-bubble-inspection, .memory-card) {
+  --memory-dot: #5b9fe2;
+  --memory-ink: #205b96;
+}
+[data-tone="green"]:is(
+  .memory-bubble,
+  .memory-bubble-inspection,
+  .memory-card
+) {
+  --memory-dot: #4aaa88;
+  --memory-ink: #206854;
+}
+[data-tone="violet"]:is(
+  .memory-bubble,
+  .memory-bubble-inspection,
+  .memory-card
+) {
+  --memory-dot: #a48dd7;
+  --memory-ink: #5c4b91;
+}
+[data-tone="gold"]:is(.memory-bubble, .memory-bubble-inspection, .memory-card) {
+  --memory-dot: #cc9a3e;
+  --memory-ink: #7b5413;
+}
+.memory-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--memory-dot);
+}
+.memory-bubble {
+  --memory-bubble-max: min(300px, 84%);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: max-content;
+  max-width: var(--memory-bubble-max);
+  min-height: 32px;
+  padding: 3px 10px;
+  border: 1px solid #d8e1ed;
+  border-radius: 18px;
+  background: #fff;
+  color: #202632;
+  text-align: start;
+  white-space: nowrap;
+}
+.memory-bubble-field .memory-bubble {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+.memory-bubble-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.memory-bubble[data-hovered],
+.memory-bubble[aria-pressed="true"],
+.memory-bubbles-static .memory-bubble:hover,
+.memory-bubble:focus-visible {
+  z-index: 1;
+  border-color: var(--memory-dot);
+  background: color-mix(in srgb, var(--memory-dot) 10%, white);
+}
+.memory-bubble-field .memory-bubble[data-hovered] {
+  opacity: 1 !important;
+}
+.memory-bubble-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: end;
+  block-size: 76px;
+  padding: 0 10px 10px;
+}
+.memory-bubble-inspection {
+  display: grid;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 1px solid #d8e2ee;
+  border-radius: 8px;
+  background: #fff;
+  pointer-events: none;
+}
+.memory-bubble-inspection-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.memory-bubble-inspection-meta .memory-category {
+  flex: none;
+}
+.memory-bubble-source {
+  color: #5d687a;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.memory-bubble-inspection strong {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+  line-height: 18px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.memory-category {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--memory-ink);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+}
+.memoryDemo {
+  position: relative;
+  background: white;
+  --border: #d8e1ed;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.memoryDemo .memory-canvas {
+  height: clamp(320px, 32vw, 490px);
+}
+.memory-zoom button {
+  padding: 6px;
+}
