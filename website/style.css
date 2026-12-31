@@ -164,3 +164,111 @@ dialog::backdrop {
     scroll-behavior: smooth;
   }
 }
+.panel .shot {
+  position: relative;
+  aspect-ratio: 1.54;
+  background: #eae9e5;
+  --zoom: 1.48;
+  --x: 57%;
+  --y: 15%;
+}
+.panel .shot img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scale(var(--zoom));
+  transform-origin: var(--x) var(--y);
+}
+.panel .shot:after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  backdrop-filter: blur(5px);
+  mask-image:
+    linear-gradient(90deg, black, transparent 8%, transparent 92%, black),
+    linear-gradient(black, transparent 9%, transparent 91%, black);
+  pointer-events: none;
+}
+.shot[data-shot="side-chat"] {
+  --x: 96%;
+  --zoom: 1.65;
+}
+.shot[data-shot="spec-workflow"] {
+  --zoom: 2.35;
+  --x: 50%;
+  --y: 50%;
+}
+.shot[data-shot="spec-tasks"],
+.shot[data-shot="task-artifact"] {
+  --x: 93%;
+  --zoom: 1.68;
+}
+.shot[data-shot^="agent"],
+.shot[data-shot="system1"] {
+  --x: 50%;
+  --y: 50%;
+  --zoom: 1.53;
+}
+.shot[data-shot="agent-memory"] {
+  --zoom: 1.72;
+}
+.settings {
+  width: 145px;
+  margin-bottom: 24px;
+}
+.dark {
+  background: #22211f;
+}
+.terminal {
+  min-width: 0;
+}
+.terminal button {
+  color: #ddd;
+}
+.terminal button[aria-pressed="true"] {
+  color: #ffa484;
+  border-color: currentColor;
+}
+.shell {
+  background: #141413;
+  padding: clamp(16px, 3vw, 42px);
+  margin-top: 20px;
+  border: 1px solid #ffffff26;
+  border-radius: 10px;
+  min-height: 305px;
+}
+.shell p {
+  font-size: 16px;
+}
+.shell code {
+  display: block;
+  overflow-wrap: anywhere;
+  margin: 18px 0;
+  color: #fff2eb;
+}
+.shell code:before {
+  content: "$ ";
+  color: #ffa484;
+}
+.drawing {
+  display: grid;
+  place-items: center;
+  padding: 10%;
+  background: radial-gradient(#cfcac0 0.8px, transparent 1px) center/16px 16px;
+}
+.drawing svg {
+  width: min(65%, 320px);
+}
+.settings {
+  width: auto;
+}
+.settings .shot {
+  aspect-ratio: auto;
+  background: none;
+  box-shadow: none;
+  color: #fff;
+  text-align: left;
+}
+.settings .shot:after {
+  display: none;
+}
