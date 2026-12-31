@@ -5,3 +5,8 @@
 /console/test-results/
 /console/playwright-report/
 /console/*.tsbuildinfo
+
+/desktop/target/
+/desktop/gen/
+/desktop/node_modules/
+/desktop/binaries/
