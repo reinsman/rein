@@ -15,7 +15,7 @@ const shots = import.meta.glob(
 );
 const zh = {
   "Group chat": "群聊",
-  "Side chat": "双栏对话",
+  "Side chat": "侧边对话",
   "Task session": "任务会话",
   Workflow: "工作流",
   Planning: "规划",
@@ -42,12 +42,12 @@ const stories = [
   ],
   ["让项目记住每次决定。", "下次讨论时，智能体能找回之前的决策和相关背景。"],
   [
-    "让每个智能体各司其职。",
-    "谁来统筹，谁写代码，谁做评审？可以让一个本地 ACP 智能体兼任，也可以分别指派。",
+    "一个智能体，一支队伍。",
+    "每个智能体都能承担多个角色，也能按需召集更多智能体，分头开发、测试和评审。",
   ],
   [
-    "在终端掌控进度。",
-    "命令行和浏览器控制台连接同一个本地服务。列出智能体、查看任务分布，或定位失败的运行记录。",
+    "随手一条命令。",
+    "Rein CLI 是本地快捷工具。您可以在终端查看进度，智能体也能调用同一套命令，领取任务、提交结果。",
   ],
 ];
 const panels = [
@@ -55,7 +55,11 @@ const panels = [
     "Group chat",
     "One conversation. Many minds.",
     "Mention a teammate to ask for a second opinion, or bring the whole group into a discussion. Keep each conversation tied to the requirement.",
-    { "Side chat": "side-chat", "Task session": "task-session" },
+    {
+      "Group chat": "group",
+      "Side chat": "side-chat",
+      "Task session": "task-session",
+    },
   ],
   [
     "Workflow",
@@ -75,14 +79,14 @@ const panels = [
   ],
   [
     "Agents",
-    "Give each agent a role.",
-    "Choose who coordinates the work, writes code and reviews the result. Start with one local ACP agent or assign a different one to each role.",
+    "One agent, a whole team.",
+    "Each agent can take on multiple roles and bring in other agents to code, test and review in parallel.",
     { "Role settings": "agent-role" },
   ],
   [
     "CLI",
-    "Run it on your machine.",
-    "Use the browser console or the CLI to control the same local daemon. List agents, check progress or investigate failed runs.",
+    "One CLI for you and your agents.",
+    "Use Rein CLI to check progress locally. Agents can run the same commands to pick up tasks and hand off their work.",
     { "System settings": "system1" },
   ],
 ];
@@ -98,7 +102,11 @@ function Shot({ cn, name, label, hero = false }) {
         width="1918"
         height="1314"
         loading={hero ? "eager" : "lazy"}
-        src={shots["../docs/images/" + name + ".png"]}
+        src={
+          shots[
+            "../docs/images/" + (name === "group" ? "todo-list" : name) + ".png"
+          ]
+        }
         alt={"Rein · " + (cn ? zh[label] : label)}
       />
     </div>
@@ -115,7 +123,17 @@ function Panel({ cn, data, index }) {
     >
       <div className={"wrap panel " + (index % 2 ? "reverse" : "")}>
         <div>
-          <small>{cn ? zh[topic] : topic}</small>
+          <small>
+            {topic === "Agents" ? (
+              <>
+                Rein<strong>force</strong>
+              </>
+            ) : cn ? (
+              zh[topic]
+            ) : (
+              topic
+            )}
+          </small>
           <h2>{cn ? stories[index][0] : title}</h2>
           <p>{cn ? stories[index][1] : copy}</p>
         </div>

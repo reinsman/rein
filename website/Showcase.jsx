@@ -75,16 +75,28 @@ export function Terminal({ cn }) {
       </div>
       <div className="shell">
         <div className="flex justify-between border-b border-white/15 pb-4">
-          <span>rein / CLI</span>
+          <span className="shellLights" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+          <span>rein — zsh</span>
           <button onClick={copy} aria-live="polite">
             {cn ? labels[notice] : notice}
           </button>
         </div>
         <div aria-live="polite">
-          <p>{cn ? hints[tab] : hint}</p>
+          <div className="comment"># {cn ? hints[tab] : hint}</div>
           {lines.map((line) => (
-            <code key={line}>{line}</code>
+            <code key={line}>
+              <span>~/rein % </span>
+              {line}
+            </code>
           ))}
+          <code aria-hidden="true">
+            <span>~/rein % </span>
+            <i className="caret" />
+          </code>
         </div>
       </div>
     </div>
@@ -230,7 +242,7 @@ function gather(nodes, t, field) {
   });
 }
 
-function play(line, dot, background) {
+function play(line, dot, background, onComplete) {
   const swarm = dot.previousElementSibling;
   const nodes = Array.from(swarm.children);
   const start = performance.now();
@@ -278,6 +290,7 @@ function play(line, dot, background) {
     );
     background.setAttribute("opacity", fade);
     if (t < finish + 1.1) frame = requestAnimationFrame(draw);
+    else onComplete();
   }
   draw(start);
   return () => cancelAnimationFrame(frame);
@@ -289,20 +302,31 @@ export function Direction({ cn }) {
     bg = useRef(null);
   const visible = useInView(ref, { once: true, amount: 0.4 });
   const reduced = useReducedMotion();
+  const [done, finishMotion] = useState(false);
   const [run, replay] = useState(0);
   useEffect(() => {
     if (visible && !reduced)
-      return play(line.current, ball.current, bg.current);
+      return play(line.current, ball.current, bg.current, () =>
+        finishMotion(true),
+      );
   }, [visible, reduced, run]);
   return (
-    <section className="wrap direction">
-      <div className="flex items-center justify-between gap-4">
-        <h2>{cn ? "智能，也需要方向。" : "Intelligence needs direction."}</h2>
+    <section className={"wrap direction" + (done || reduced ? " settled" : "")}>
+      <div className="brandCopy">
+        <h2>Don't swarm. Just Rein.</h2>
+        <p>
+          {cn ? "只需驾驭一个智能体。" : "You only need to steer one agent."}
+        </p>
+      </div>
+      <div>
         {!reduced && (
           <button
             className="replay shrink-0"
             aria-label={cn ? "重播" : "Replay"}
-            onClick={() => replay(run + 1)}
+            onClick={() => {
+              finishMotion(false);
+              replay(run + 1);
+            }}
           >
             <svg
               width="22"
