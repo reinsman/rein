@@ -200,12 +200,7 @@ dialog::backdrop {
   max-width: 570px;
   margin: auto;
 }
-.panel .shot[data-shot="graph"] {
-  aspect-ratio: 490/1030;
-  max-width: 410px;
-  margin: auto;
-}
-.panel :is([data-shot="graph"], [data-shot="side-chat"]) img {
+.panel [data-shot="side-chat"] img {
   position: absolute;
   top: 0;
   height: auto;
@@ -213,11 +208,6 @@ dialog::backdrop {
   transform: none;
   width: 172.8%;
   left: -26.8%;
-}
-.panel [data-shot="graph"] img {
-  width: 391.43%;
-  left: -291.43%;
-  top: -38%;
 }
 .download {
   display: inline-block;
@@ -290,15 +280,6 @@ dialog::backdrop {
   content: "$ ";
   color: #ffa484;
 }
-.drawing {
-  display: grid;
-  place-items: center;
-  padding: 10%;
-  background: radial-gradient(#cfcac0 0.8px, transparent 1px) center/16px 16px;
-}
-.drawing svg {
-  width: min(65%, 320px);
-}
 .settings {
   width: auto;
 }
@@ -311,4 +292,119 @@ dialog::backdrop {
 }
 .settings .shot:after {
   display: none;
+}
+.memoryDemo {
+  border: 1px solid #deddd7;
+  border-radius: 9px;
+  background: white;
+  overflow: hidden;
+}
+.graphField,
+.floatField {
+  height: clamp(310px, 29vw, 430px);
+  position: relative;
+  overflow: auto;
+  background: radial-gradient(#dededb 0.75px, transparent 1px) center/17px 17px;
+}
+.map {
+  position: relative;
+  margin: auto;
+  min-width: 330px;
+}
+.map button,
+.floatField button {
+  position: absolute;
+  white-space: nowrap;
+  font-size: clamp(11px, 1vw, 15px);
+  background: white;
+  padding: 5px;
+  border-radius: 5px;
+  transform: translate(-50%, -50%);
+}
+.map .rootNode,
+.map .chosen,
+.map button:hover {
+  background: #eaf2ff;
+  color: #064caf;
+  box-shadow: 0 2px 10px #0866ff33;
+}
+.rootNode {
+  left: 50%;
+  top: 50%;
+}
+.floatField {
+  overflow: hidden;
+}
+.floatField button {
+  left: var(--lane);
+  padding: 9px 15px;
+  border-radius: 30px;
+  border: 1px solid #ddd;
+  box-shadow: 0 4px 14px #2314290c;
+  animation: drift 6.72s linear infinite var(--phase);
+}
+.floatField button:before {
+  content: "";
+  display: inline-block;
+  background: var(--tone);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 8px;
+}
+@keyframes drift {
+  0% {
+    top: 100%;
+    opacity: 0;
+    transform: translateY(-50%);
+  }
+  15%,
+  85% {
+    opacity: 1;
+  }
+  50% {
+    transform: translate(12px, -50%);
+  }
+  100% {
+    top: 0;
+    opacity: 0;
+    transform: translateY(-50%);
+  }
+}
+.paused button,
+.floatField:hover button,
+.floatField:focus-within button {
+  animation-play-state: paused;
+}
+.detail {
+  padding: 16px;
+  min-height: 90px;
+  border-top: 1px solid #eee;
+  line-height: 1.7;
+}
+@media (prefers-reduced-motion: reduce) {
+  .floatField {
+    display: flex;
+    flex-wrap: wrap;
+    align-content: center;
+    gap: 14px;
+    padding: 18px;
+  }
+  .floatField button {
+    animation: none;
+    position: static;
+    transform: none;
+  }
+  .memoryDemo .floatField {
+    height: auto;
+    min-height: 310px;
+  }
+}
+.drawing svg {
+  width: 100%;
+  overflow: visible;
+}
+.direction {
+  padding: 7vw 0;
+  border-top: 1px solid #25251c22;
 }

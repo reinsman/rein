@@ -1,3 +1,4 @@
+import Memory from "./Memory";
 import { Terminal, Direction } from "./Showcase";
 import logo from "./rein.svg";
 import { useState, useRef, useEffect } from "react";
@@ -22,6 +23,7 @@ const zh = {
   Changes: "代码变更",
   Memory: "记忆",
   Graph: "记忆图谱",
+  Stick: "浮动贴",
   "Agent memory": "记忆设置",
   Agents: "智能体",
   "Role settings": "角色设置",
@@ -74,7 +76,7 @@ const panels = [
     "Memory",
     "Pick up where you left off.",
     "Connect OpenViking to record decisions and retrieve context for the next session.",
-    { Graph: "graph", "Agent memory": "agent-memory" },
+    { Graph: "graph", Stick: "stick", "Agent memory": "agent-memory" },
     "memory",
   ],
   [
@@ -95,8 +97,7 @@ const panels = [
 function Shot({ cn, name, label, hero = false }) {
   const dialog = useRef(null);
   label = cn ? zh[label] : label;
-  const src =
-    shots["../docs/images/" + (name === "graph" ? "side-chat" : name) + ".png"];
+  const src = shots["../docs/images/" + name + ".png"];
   return (
     <>
       <button
@@ -181,6 +182,8 @@ function Panel({ cn, data, index }) {
           )}
           {index === 4 ? (
             <Terminal cn={cn} />
+          ) : ["Graph", "Stick"].includes(label) ? (
+            <Memory key={label} cn={cn} stick={label === "Stick"} />
           ) : (
             <Shot cn={cn} name={views[label]} label={label} />
           )}
