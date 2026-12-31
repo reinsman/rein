@@ -7,6 +7,8 @@ import opencode from "./marks/opencode.svg?inline";
 import gemini from "./marks/gemini-color.svg?inline";
 import qwen from "./marks/qwen-color.svg?inline";
 
+const radius = 40;
+const markSize = 52;
 const agents = [codex, antigravity, pi, deepseek, opencode, gemini, qwen];
 import { useState, useRef, useEffect } from "react";
 import { useReducedMotion, useInView } from "motion/react";
@@ -165,7 +167,9 @@ const flights = [
     [7.15, 0],
   ],
 ];
-const arrivals = flights.map((path, index) => path.at(-1)[0]).sort((a, b) => a - b);
+const arrivals = flights
+  .map((path, index) => path.at(-1)[0])
+  .sort((a, b) => a - b);
 const finish = arrivals.at(-1) + 0.28;
 function terrain(t) {
   const lift = smooth((t - 1.8) / 2);
@@ -185,7 +189,7 @@ function terrain(t) {
 // Height of a disk tangent to the terrain, accounting for the stroke.
 function support(field, x) {
   let y = Infinity;
-  const r = 55 + 3 * field.lift;
+  const r = radius + 1.2 + 3 * field.lift;
   for (let dx = -Math.floor(r); dx <= r; dx++)
     y = Math.min(y, field.surface(x + dx) - Math.sqrt(r * r - dx * dx));
   return y;
@@ -194,9 +198,7 @@ const arcs = flights.map((path, index) =>
   path.map(([time, x], i) => ({
     time,
     x,
-    y: i
-      ? support(terrain(time), x)
-      : [68, 225, 111, 287, 42, 181, 38][index],
+    y: i ? support(terrain(time), x) : [68, 225, 111, 287, 42, 181, 38][index],
   })),
 );
 function gather(nodes, t, field) {
@@ -208,7 +210,7 @@ function gather(nodes, t, field) {
     if (fuse === 1) return;
     const j = path.findIndex((point) => point.time > t);
     let x = 0,
-      y = field.floor - 58 + 13.8 * fuse;
+      y = field.floor - (radius + 4.2);
     if (j > 0) {
       const a = path[j - 1],
         b = path[j],
@@ -223,10 +225,7 @@ function gather(nodes, t, field) {
           0.5 * gravity * duration * duration * f * (1 - f),
       );
     }
-    node.setAttribute(
-      "transform",
-      `translate(${256 + x} ${y}) scale(${1 - fuse * 0.26})`,
-    );
+    node.setAttribute("transform", `translate(${256 + x} ${y})`);
     node.children[1].setAttribute("opacity", 1 - fuse);
   });
 }
@@ -269,7 +268,10 @@ function play(line, dot, background) {
       line.setAttribute("stroke-dasharray", ink + " 1");
     }
     dot.setAttribute("opacity", first);
-    dot.setAttribute("transform", `translate(256 ${field.floor - 44.2})`);
+    dot.setAttribute(
+      "transform",
+      `translate(256 ${field.floor - radius - 4.2})`,
+    );
     dot.firstChild.setAttribute(
       "fill",
       `rgb(${237 + 18 * fade},${109 + 133 * fade},${73 + 162 * fade})`,
@@ -346,8 +348,19 @@ export function Direction({ cn }) {
           <g opacity="0" aria-hidden="true">
             {agents.map((src) => (
               <g key={src}>
-                <circle r="53" stroke="#c6c2b9" strokeWidth="3" fill="white" />
-                <image x="-53" y="-53" width="106" height="106" href={src} />
+                <circle
+                  r={radius - 1}
+                  stroke="#c6c2b9"
+                  strokeWidth="2"
+                  fill="white"
+                />
+                <image
+                  x={-markSize / 2}
+                  y={-markSize / 2}
+                  width={markSize}
+                  height={markSize}
+                  href={src}
+                />
               </g>
             ))}
           </g>
@@ -356,7 +369,7 @@ export function Direction({ cn }) {
             ref={ball}
             transform={reduced ? "translate(256 217)" : "translate(-275 118)"}
           >
-            <circle r="40" fill="#fff2eb" />
+            <circle r={radius} fill="#fff2eb" />
           </g>
         </svg>
       </div>

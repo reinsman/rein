@@ -65,15 +65,20 @@ p {
   width: 100%;
   overflow: hidden;
   border-radius: 6px;
-  box-shadow:
-    0 0 0 1px #16160e1a,
-    0 14px 40px #29231216;
+  background: white;
 }
-.shot:hover {
-  opacity: 1;
+.shot,
+.memoryDemo {
+  --rim: clamp(5px, 0.65vw, 9px);
+  box-shadow:
+    0 0 0 1px #28241821,
+    0 0 0 var(--rim) #efeee8,
+    0 0 0 calc(var(--rim) + 1px) #302a171a,
+    0 5px 7px 4px #27211718,
+    0 23px 36px -8px #29231226;
 }
 .stage .shot {
-  box-shadow: 0 15px 48px #30271633;
+  --rim: 3px;
 }
 .panel {
   display: grid;
@@ -111,12 +116,12 @@ small {
 }
 button:not(.memory-bubble)[aria-pressed] {
   padding: 8px 0;
-  color: #686760;
+  color: var(--tab, #686760);
   border-bottom: 2px solid transparent;
 }
 button:not(.memory-bubble)[aria-pressed="true"] {
-  color: #222;
-  border-color: #db5925;
+  color: var(--selected, #222);
+  border-color: var(--accent, #db5925);
 }
 @media (max-width: 760px) {
   .panel {
@@ -257,4 +262,39 @@ html {
 }
 h1:lang(zh) {
   font-size: clamp(21px, min(6.8vw, 3.6vw + 14px), 49px);
+}
+
+.terminal {
+  --tab: #d2d1cb;
+  --selected: #fff2eb;
+  --accent: #ffa484;
+  min-width: 0;
+}
+.terminal [aria-pressed="true"] {
+  font-weight: 600;
+  opacity: 1;
+}
+.shell {
+  background: #161613;
+  padding: clamp(18px, 3vw, 40px);
+  margin-top: 18px;
+  border: 1px solid #ffffff26;
+  border-radius: 10px;
+  min-height: 300px;
+}
+.shell p {
+  font-size: 16px;
+}
+.shell code {
+  display: block;
+  overflow-wrap: anywhere;
+  margin: 18px 0;
+  color: #fff2eb;
+}
+.shell code:before {
+  content: "$ ";
+  color: #ffa484;
+}
+.panel button[aria-pressed] {
+  margin-bottom: 6px;
 }
