@@ -4,7 +4,7 @@ Rein 把会话历史、执行记录和 Checkpoint 保存在本机。可选的 Op
 
 ## 配置
 
-1. 在「系统设置 → 记忆 → OpenViking」填写 API URL、API Key 和相关性阈值，测试连接并保存。阈值范围为 0 到 1，默认 `0.60`。共享配置保存在数据目录的 `memory.json`，默认路径为 `~/.reind-acp/memory.json`。
+1. 在「系统设置 → 记忆 → OpenViking」填写 API URL、API Key 和相关性阈值，测试连接并保存。阈值范围为 0 到 1，默认 `0.60`。共享配置保存在数据目录的 `memory.json`，默认路径为 `~/.rein/memory.json`。
 2. 在「Agent 设置 → 记忆」启用 OpenViking 托管。基础路径留空时使用 `viking://user/default/peers/<Agent 名称>`。Rein 在其 `memories/` 子目录操作，已带该后缀时不会重复追加。
 3. 在聊天右栏搜索，或点击「同步记忆」更新可浏览的片段列表。使用 CLI 时将下面的 `coder` 换成已配置的 Agent 名称。
 

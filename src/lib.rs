@@ -290,7 +290,7 @@ fn runtime_path() -> Result<PathBuf> {
             PathBuf::from(path)
         } else {
             PathBuf::from(env::var_os("HOME").context("HOME is not set; set REIND_HOME")?)
-                .join(".reind-acp")
+                .join(".rein")
         },
     )
 }

@@ -173,10 +173,10 @@ flowchart TD
 
 ## 数据布局
 
-默认目录为 `~/.reind-acp`，可通过 `REIND_HOME` 修改。所有本机命令使用同一状态目录，`REIN_HOME` 为兼容别名。
+默认目录为 `~/.rein`，可通过 `REIND_HOME` 修改。所有本机命令使用同一状态目录，`REIN_HOME` 为兼容别名。
 
 ```text
-~/.reind-acp/
+~/.rein/
   config.toml      全局 Runtime 配置（可选）
   agent-type-defaults.json  新会话使用的类型默认配置
   decision.json    可选的群聊决策配置

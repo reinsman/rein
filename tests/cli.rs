@@ -3238,7 +3238,7 @@ fn startup_recovers_stale_http_endpoint() {
 }
 
 #[test]
-fn acp_default_data_directory_preserves_existing_stable_data() {
+fn default_data_directory_preserves_legacy_data() {
     let home = tempfile::tempdir().unwrap();
     let stable = home.path().join(".reind");
     std::fs::create_dir_all(&stable).unwrap();
@@ -3259,7 +3259,7 @@ fn acp_default_data_directory_preserves_existing_stable_data() {
         "{}",
         String::from_utf8_lossy(&start.stderr)
     );
-    assert!(home.path().join(".reind-acp/daemon-http.json").is_file());
+    assert!(home.path().join(".rein/daemon-http.json").is_file());
     assert!(!stable.join("daemon-http.json").exists());
     assert!(run(&["daemon", "stop"]).status.success());
     assert_eq!(
