@@ -37,7 +37,7 @@ const HUB_AGENTS = [
     name: "Codex",
     src: codex,
     invertDark: true,
-    color: "#4ADE80",
+    color: "#7E8FA6",
     status: "running",
     left5h: 78,
     right7d: 64,
@@ -59,7 +59,7 @@ const HUB_AGENTS = [
     name: "Antigravity",
     src: antigravity,
     invertDark: false,
-    color: "#FFA484",
+    color: "#00B95C",
     status: "waiting",
     left5h: 68,
     right7d: 74,
@@ -70,7 +70,7 @@ const HUB_AGENTS = [
     name: "DeepSeek",
     src: deepseek,
     invertDark: false,
-    color: "#F87171",
+    color: "#4D6BFE",
     status: "error",
     left5h: 54,
     right7d: 82,
@@ -320,71 +320,72 @@ function HubAgentRing({
   );
 }
 
+function HubStatusGlyph({ agent, vertical = false }) {
+  if (agent.status === "waiting") {
+    return (
+      <span className="topHubDotWrap">
+        <span
+          className={
+            "topHubDotHalo " +
+            (vertical ? "hub-anim-peek-halo-v" : "hub-anim-peek-halo-h")
+          }
+          style={{
+            borderColor: agent.color,
+            boxShadow: `0 0 6px ${agent.color}`,
+          }}
+        />
+        <span
+          className="topHubDotPill"
+          style={{
+            backgroundColor: agent.color,
+            boxShadow: `0 0 5px ${agent.color}`,
+          }}
+        />
+      </span>
+    );
+  }
+  if (agent.status === "error") {
+    return (
+      <span
+        className={
+          "topHubDotError " +
+          (vertical ? "hub-anim-peek-error-hop-x" : "hub-anim-peek-error-hop-y")
+        }
+        style={{
+          backgroundColor: agent.color,
+          boxShadow: `0 0 6px ${agent.color}`,
+        }}
+      />
+    );
+  }
+  if (agent.status === "running") {
+    return (
+      <span
+        className={
+          "topHubDotPill " +
+          (vertical ? "hub-anim-peek-sheen-y" : "hub-anim-peek-sheen-x")
+        }
+        style={{
+          backgroundColor: agent.color,
+          boxShadow: `0 0 5px ${agent.color}`,
+        }}
+      />
+    );
+  }
+  return (
+    <span
+      className="topHubDotIdle"
+      style={{ backgroundColor: agent.color }}
+    />
+  );
+}
+
 function HubPeekDots({ vertical = false }) {
   return (
     <div className={"topHubDots" + (vertical ? " is-vertical" : "")}>
-      {HUB_AGENTS.map((a) => {
-        if (a.status === "waiting") {
-          return (
-            <span key={a.id} className="topHubDotWrap">
-              <span
-                className={
-                  "topHubDotHalo " +
-                  (vertical ? "hub-anim-peek-halo-v" : "hub-anim-peek-halo-h")
-                }
-                style={{
-                  borderColor: a.color,
-                  boxShadow: `0 0 6px ${a.color}`,
-                }}
-              />
-              <span
-                className="topHubDotPill"
-                style={{
-                  backgroundColor: a.color,
-                  boxShadow: `0 0 5px ${a.color}`,
-                }}
-              />
-            </span>
-          );
-        }
-        if (a.status === "error") {
-          return (
-            <span
-              key={a.id}
-              className={
-                "topHubDotError " +
-                (vertical ? "hub-anim-peek-error-hop-x" : "hub-anim-peek-error-hop-y")
-              }
-              style={{
-                backgroundColor: a.color,
-                boxShadow: `0 0 6px ${a.color}`,
-              }}
-            />
-          );
-        }
-        if (a.status === "running") {
-          return (
-            <span
-              key={a.id}
-              className={
-                "topHubDotPill " +
-                (vertical ? "hub-anim-peek-sheen-y" : "hub-anim-peek-sheen-x")
-              }
-              style={{
-                backgroundColor: a.color,
-                boxShadow: `0 0 5px ${a.color}`,
-              }}
-            />
-          );
-        }
-        return (
-          <span
-            key={a.id}
-            className="topHubDotIdle"
-            style={{ backgroundColor: a.color }}
-          />
-        );
-      })}
+      {HUB_AGENTS.map((a) => (
+        <HubStatusGlyph key={a.id} agent={a} vertical={vertical} />
+      ))}
     </div>
   );
 }
@@ -636,21 +637,29 @@ export function TopHub({ cn }) {
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const DEMO_ROUTES = [
-  ["codex", "antigravity"],
-  ["antigravity", "pi"],
-  ["pi", "codex"],
-  ["codex", "pi"],
-  ["antigravity", "codex"],
-];
+const ACTIVE_PLANE_IDS = ["codex", "pi", "antigravity"];
 
 export function HubPreview({ cn }) {
   const dock = useDockPhysics();
   const stageRef = useRef(null);
   const planeSvgRef = useRef(null);
+  const hoveredIdRef = useRef(null);
+  const activeCancelsRef = useRef(new Set());
+  const [hovering, setHovering] = useState(false);
   const [receivePulses, setReceivePulses] = useState({});
 
+  hoveredIdRef.current = dock.hoveredId;
+
   useEffect(() => {
+    const activeCancels = activeCancelsRef.current;
+    return () => {
+      activeCancels.forEach((fn) => fn());
+      activeCancels.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!hovering) return;
     const stage = stageRef.current;
     const svg = planeSvgRef.current;
     if (!stage || !svg) return;
@@ -661,16 +670,25 @@ export function HubPreview({ cn }) {
       return;
     }
 
-    let inView = false;
-    let routeIndex = 0;
+    const activeCancels = activeCancelsRef.current;
     let timerId = 0;
-    const activeCancels = new Set();
+
+    const pickRandomPair = () => {
+      const current = hoveredIdRef.current;
+      const fromId =
+        current && ACTIVE_PLANE_IDS.includes(current)
+          ? current
+          : ACTIVE_PLANE_IDS[Math.floor(Math.random() * ACTIVE_PLANE_IDS.length)];
+      const others = ACTIVE_PLANE_IDS.filter((id) => id !== fromId);
+      const toId = others[Math.floor(Math.random() * others.length)];
+      return [fromId, toId];
+    };
 
     const launchFlight = (fromId, toId) => {
-      if (!inView || document.hidden) return;
+      if (document.hidden) return;
       const trail = document.createElementNS(SVG_NS, "path");
       trail.setAttribute("fill", "none");
-      trail.setAttribute("stroke", "#686760");
+      trail.setAttribute("stroke", "rgba(255, 255, 255, 0.78)");
       trail.setAttribute("stroke-width", "1.4");
       trail.setAttribute("stroke-dasharray", "3.5 4");
       trail.setAttribute("stroke-linecap", "round");
@@ -680,16 +698,16 @@ export function HubPreview({ cn }) {
       plane.innerHTML = `
         <path
           d="M-9,-6.5 L11,0 L-9,6.5 L-5.2,0 Z"
-          fill="#f2f0e8"
-          fill-opacity="0.78"
-          stroke="#24241F"
-          stroke-width="1.5"
+          fill="#ffffff"
+          fill-opacity="0.92"
+          stroke="#221466"
+          stroke-width="1.35"
           stroke-linejoin="round"
         />
         <path
           d="M-5.2,0 L11,0"
-          stroke="#24241F"
-          stroke-width="1.4"
+          stroke="#221466"
+          stroke-width="1.3"
           stroke-linecap="round"
         />
       `;
@@ -775,80 +793,85 @@ export function HubPreview({ cn }) {
 
     const scheduleNext = (delayMs) => {
       timerId = window.setTimeout(() => {
-        if (inView && !document.hidden) {
-          const [fromId, toId] = DEMO_ROUTES[routeIndex % DEMO_ROUTES.length];
-          routeIndex += 1;
-          launchFlight(fromId, toId);
-        }
-        scheduleNext(2300);
+        const [fromId, toId] = pickRandomPair();
+        launchFlight(fromId, toId);
+        scheduleNext(1800);
       }, delayMs);
     };
 
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        inView = entry.isIntersecting;
-        if (!inView) {
-          activeCancels.forEach((fn) => fn());
-          activeCancels.clear();
-        }
-      },
-      { threshold: 0.2 },
-    );
-    observer.observe(stage);
-    scheduleNext(900);
-
+    scheduleNext(120);
     return () => {
       window.clearTimeout(timerId);
-      observer.disconnect();
-      activeCancels.forEach((fn) => fn());
-      activeCancels.clear();
     };
-  }, []);
+  }, [hovering]);
 
   return (
-    <div ref={stageRef} className="hubShowcase">
-      <svg ref={planeSvgRef} className="hubPlaneLayer" aria-hidden="true" />
-      <div className="hubShowcaseBezel" aria-hidden="true">
-        <div className="hubShowcasePeek">
-          <HubPeekDots />
-        </div>
-      </div>
+    <div className="hubMonitorWrap">
+      <div className="hubMonitor">
+        <div
+          ref={stageRef}
+          className="hubShowcase"
+          onMouseEnter={() => setHovering(true)}
+          onMouseLeave={() => setHovering(false)}
+        >
+          <svg ref={planeSvgRef} className="hubPlaneLayer" aria-hidden="true" />
+          <div className="hubMenuBar" aria-hidden="true">
+            <div className="hubMenuLeft">
+              <span className="hubMenuBrand">Rein</span>
+              <span>File</span>
+              <span>View</span>
+            </div>
+            <div className="hubShowcasePeek">
+              <HubPeekDots />
+            </div>
+            <div className="hubMenuRight">
+              <span>23:40</span>
+            </div>
+          </div>
 
-      <div className="hubShowcaseCenter">
-        <div className="hubShowcaseDock">
-          <div
-            ref={dock.trackRef}
-            className="hubShowcaseTrack"
-            onMouseMove={dock.handleTrackMove}
-            onMouseLeave={dock.resetPointer}
-          >
-            {HUB_AGENTS.map((agent) => (
-              <HubAgentRing
-                key={agent.id}
-                agent={agent}
-                cn={cn}
-                isHovered={dock.hoveredId === agent.id}
-                dimmed={dock.hoveredId !== null && dock.hoveredId !== agent.id}
-                receiveKey={receivePulses[agent.id] ?? 0}
-                slotRef={(el) => {
-                  dock.slotRefs.current[agent.id] = el;
-                }}
-                imgRef={(el) => {
-                  dock.imgRefs.current[agent.id] = el;
-                }}
-              />
+          <div className="hubShowcaseCenter">
+            <div className="hubShowcaseDock">
+              <div
+                ref={dock.trackRef}
+                className="hubShowcaseTrack"
+                onMouseMove={dock.handleTrackMove}
+                onMouseLeave={dock.resetPointer}
+              >
+                {HUB_AGENTS.map((agent) => (
+                  <HubAgentRing
+                    key={agent.id}
+                    agent={agent}
+                    cn={cn}
+                    isHovered={dock.hoveredId === agent.id}
+                    dimmed={dock.hoveredId !== null && dock.hoveredId !== agent.id}
+                    receiveKey={receivePulses[agent.id] ?? 0}
+                    slotRef={(el) => {
+                      dock.slotRefs.current[agent.id] = el;
+                    }}
+                    imgRef={(el) => {
+                      dock.imgRefs.current[agent.id] = el;
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="hubShowcaseLegend">
+            {HUB_AGENTS.map((a) => (
+              <span key={a.id} className="hubLegendItem">
+                <span className="hubLegendGlyph">
+                  <HubStatusGlyph agent={a} />
+                </span>
+                <span>{STATUS_LABEL[a.status][cn ? "zh" : "en"]}</span>
+              </span>
             ))}
           </div>
         </div>
       </div>
-
-      <div className="hubShowcaseLegend">
-        {HUB_AGENTS.map((a) => (
-          <span key={a.id} className="hubLegendItem">
-            <i style={{ backgroundColor: a.color }} />
-            <span>{STATUS_LABEL[a.status][cn ? "zh" : "en"]}</span>
-          </span>
-        ))}
+      <div className="hubMonitorStand" aria-hidden="true">
+        <div className="hubMonitorNeck" />
+        <div className="hubMonitorFoot" />
       </div>
     </div>
   );

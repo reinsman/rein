@@ -1,8 +1,9 @@
 import Memory from "./Memory";
 import { Terminal, Direction } from "./Showcase";
 import { TopHub, HubPreview } from "./TopHub";
+import { Timeline } from "./Timeline";
 import logo from "./rein.svg";
-import { useState, useEffect } from "react";
+import { Fragment, useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { motion, MotionConfig } from "motion/react";
 import "@fontsource-variable/inter";
@@ -11,9 +12,19 @@ import "./style.css";
 const repo = "https://github.com/reinsman/rein";
 
 const shots = import.meta.glob(
-  "../docs/images/{todo-list,side-chat,spec-workflow,task-session,agent-memory,agent-role}.png",
+  "./screenshot/{todo,side-chat,create-spec,spec-tasks,work-session,memory-setting,agent-role}.jpg",
   { eager: true, import: "default" },
 );
+const shotMeta = {
+  "todo-list": { file: "todo", w: 2400, h: 1432 },
+  group: { file: "todo", w: 2400, h: 1432 },
+  "side-chat": { file: "side-chat", w: 2216, h: 2146 },
+  "task-session": { file: "work-session", w: 1510, h: 2108 },
+  "spec-workflow": { file: "create-spec", w: 1176, h: 1034 },
+  "spec-tasks": { file: "spec-tasks", w: 1528, h: 1502 },
+  "agent-memory": { file: "memory-setting", w: 2062, h: 1428 },
+  "agent-role": { file: "agent-role", w: 2052, h: 1168 },
+};
 const zh = {
   "Group chat": "群聊",
   "Side chat": "侧边对话",
@@ -21,6 +32,7 @@ const zh = {
   Observe: "观察",
   Workflow: "工作流",
   "New Spec": "新建 Spec",
+  "Task progress": "任务进度",
   Memory: "记忆",
   Graph: "图谱",
   Stick: "浮动贴",
@@ -33,20 +45,20 @@ const zh = {
 };
 const stories = [
   [
-    "一场讨论，多方协作。",
+    "一场讨论。",
     "在主对话里推进需求，在侧边对话里追问细节。点名一位智能体，或邀请全组一起讨论。",
   ],
   [
-    "抬头可见。",
+    "抬头一瞥。",
     "无需切回窗口，屏幕顶部的状态条实时呈现每个智能体的运行流光、订阅额度、交互提醒与异常预警。",
   ],
   [
-    "从需求到验收。",
-    "先确认设计和计划，再逐项执行。打开任务就能查看代码变更，决定验收还是返修。",
+    "一路顺畅。",
+    "采用 SDD（Spec 驱动开发）模式，从需求、设计、任务拆解到验证逐阶段推进。每项任务按 Spec 顺序落地，进度与交付一目了然。",
   ],
-  ["让项目记住每次决定。", "下次讨论时，智能体能找回之前的决策和相关背景。"],
+  ["记住每一次决定。", "下次讨论时，智能体能找回之前的决策和相关背景。"],
   [
-    "一个智能体，一支队伍。",
+    "一支队伍。",
     "每个智能体都能承担多个角色，也能按需召集更多智能体，分头开发、测试和评审。",
   ],
   [
@@ -76,9 +88,10 @@ const panels = [
   [
     "Workflow",
     "From spec to sign-off.",
-    "Review the design and task plan before work starts. Follow each task through implementation, inspect the diff and request changes.",
+    "Built around Spec-Driven Development (SDD), guiding work from requirements and design to task breakdown and verification—each task lands against the spec with clear progress and handoffs.",
     {
       "New Spec": "spec-workflow",
+      "Task progress": "spec-tasks",
     },
   ],
   [
@@ -101,24 +114,40 @@ const panels = [
   ],
 ];
 function Shot({ cn, name, label, hero = false }) {
+  const meta = shotMeta[name];
+  const ref = useRef(null);
+  const [centered, setCentered] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setCentered(entry.isIntersecting),
+      { rootMargin: "-28% 0px -28% 0px", threshold: 0 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   return (
-    <div className="shot" data-shot={name}>
+    <div
+      ref={ref}
+      className={"shot" + (centered ? " is-centered" : "")}
+      data-shot={name}
+    >
       <motion.img
         key={name}
         initial={hero ? false : { opacity: 0.75 }}
         whileInView={{ opacity: 1 }}
         viewport={{ once: true }}
         transition={{ duration: 0.55 }}
-        width="1918"
-        height="1314"
+        width={meta.w}
+        height={meta.h}
         loading={hero ? "eager" : "lazy"}
-        src={
-          shots[
-            "../docs/images/" + (name === "group" ? "todo-list" : name) + ".png"
-          ]
-        }
+        src={shots[`./screenshot/${meta.file}.jpg`]}
         alt={"Rein · " + (cn ? zh[label] : label)}
       />
+      <span className="shotVeil" aria-hidden="true" />
     </div>
   );
 }
@@ -194,7 +223,9 @@ function App() {
       ? "Rein · 本地多智能体工作台"
       : "Rein — Local multi-agent workspace";
   }, [cn]);
-  const download = import.meta.env.VITE_MAC_ARM64_URL;
+  const download =
+    import.meta.env.VITE_MAC_ARM64_URL ||
+    repo + "/releases/download/v0.1.0-beta.1/Rein-0.1.0-beta.1-macos-arm64.dmg";
 
   return (
     <MotionConfig reducedMotion="user">
@@ -215,7 +246,7 @@ function App() {
             <a className="hidden sm:block" href={repo}>
               GitHub
             </a>
-            <a className="pill" href="#start">
+            <a className="pill" href={repo + "/releases"}>
               {cn ? "获取 Rein" : "Get Rein"}
             </a>
           </div>
@@ -234,22 +265,55 @@ function App() {
               "Rein is a workspace for coordinating coding agents to build software together."
             )}
           </h1>
-          <a href="#start" className="pill">
-            {cn ? "快速开始" : "Get started"}
-          </a>
-          <a className="download" href={download || repo + "/releases/tag/v0.1.0-beta.1"}>
-            {cn ? "下载 Mac 版" : "Download for Mac"}
-          </a>
-          <div className="mt-3 text-sm text-stone-600">
-            {cn ? "仅支持 Apple 芯片" : "Apple silicon only"}
-            {!download && (cn ? " · Beta 内测，未公证" : " · Beta, not notarized")}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <a href={download} className="pill">
+              <svg
+                width="17"
+                height="17"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              {cn
+                ? "下载 Mac 预览版 v0.1.0-beta.1"
+                : "Download Mac Preview v0.1.0-beta.1"}
+            </a>
+            <span className="text-xs text-stone-500">
+              {cn
+                ? "仅支持 Apple 芯片 · Beta 内测，未公证 · 发版于 2027-01-01"
+                : "Apple silicon only · Preview, not notarized · Released 2027-01-01"}
+            </span>
           </div>
           <div className="stage">
             <Shot cn={cn} hero name="todo-list" label="Task overview" />
           </div>
         </section>
         {panels.map((data, index) => (
-          <Panel cn={cn} key={data[0]} data={data} index={index} />
+          <Fragment key={data[0]}>
+            <Panel cn={cn} data={data} index={index} />
+            {data[0] === "Agents" && (
+              <section id="timeline" className="wrap timelineSection">
+                <div className="timelineHead">
+                  <small>{cn ? "时间线" : "Timeline"}</small>
+                  <h2>{cn ? "只需一眼。" : "At a glance."}</h2>
+                  <p>
+                    {cn
+                      ? "并行推进、排队等待、需要审批还是执行出错，多智能体的每一步进展都在一条时间线上清晰汇聚。"
+                      : "Parallel runs, queued work, pending approvals and errors—every agent's progress converges onto a single live timeline."}
+                  </p>
+                </div>
+                <Timeline cn={cn} />
+              </section>
+            )}
+          </Fragment>
         ))}
         <Direction cn={cn} />
         <section id="start" className="wrap py-24 border-t border-black/15">

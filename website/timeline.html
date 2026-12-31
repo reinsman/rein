@@ -1,0 +1,3878 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>需求任务时间线 · Agent 色块汇聚视图（metr）</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+
+    /* ============================================================
+       shadcn/ui Zinc (New York) 浅色 / 暗黑双主题
+       ============================================================ */
+    .shell[data-theme="light"] {
+      --page: transparent;
+      --bg: #f8f7f2;
+      --surface: #ffffff;
+      --sub: #fafafa;
+      --sec: #f4f4f5;
+      --fg: #09090b;
+      --fg2: #3f3f46;
+      --muted: #71717a;
+      --subtle: #a1a1aa;
+      --primary: #18181b;
+      --primary-fg: #fafafa;
+      --border: #e4e4e7;
+      --border-s: #d4d4d8;
+      /* 深灰色需求主线 */
+      --main-c0: #71717a;
+      --main-c1: #52525b;
+      --main-c2: #3f3f46;
+      --main-future: #cbd5e1;
+      --main-tag-bg: #f4f4f5;
+      --main-tag-bd: #d4d4d8;
+      --main-tag-fg: #3f3f46;
+      --ok: #15803d;
+      --ok-bar: #16a34a;
+      --ok-bg: #eefbf3;
+      --warn: #a16207;
+      --warn-bar: #f59e0b;
+      --warn-bg: #fef9ec;
+      --warn-bd: #f3d082;
+      --warn-wash: rgba(245, 158, 11, 0.13);
+      --err: #dc2626;
+      --err-bar: #ef4444;
+      --err-bg: #fef2f2;
+      --err-bd: #fecaca;
+      --err-wash: rgba(239, 68, 68, 0.13);
+      --now-bg: #2563eb;
+      --now-fg: #ffffff;
+      --now-line: rgba(37, 99, 235, 0.28);
+      --zone-hist: rgba(9, 9, 11, 0.022);
+      --zone-recent: rgba(9, 9, 11, 0.01);
+      --tick-line: rgba(9, 9, 11, 0.048);
+      --glint-main: rgba(255, 255, 255, 0.72);
+      --glint-lane: rgba(255, 255, 255, 0.82);
+      --sh-xs: 0 1px 2px rgba(9, 9, 11, 0.04);
+      --sh-sm: 0 1px 3px rgba(9, 9, 11, 0.05), 0 1px 2px -1px rgba(9, 9, 11, 0.04);
+      --sh-md: 0 8px 22px -4px rgba(9, 9, 11, 0.11);
+      --sh-lg: 0 18px 42px -6px rgba(9, 9, 11, 0.17);
+    }
+
+    .shell[data-theme="dark"] {
+      --page: #09090b;
+      --bg: #0c0c0e;
+      --surface: #121216;
+      --sub: #141418;
+      --sec: #27272a;
+      --fg: #fafafa;
+      --fg2: #d4d4d8;
+      --muted: #a1a1aa;
+      --subtle: #71717a;
+      --primary: #fafafa;
+      --primary-fg: #18181b;
+      --border: #27272a;
+      --border-s: #3f3f46;
+      --main-c0: #52525b;
+      --main-c1: #71717a;
+      --main-c2: #a1a1aa;
+      --main-future: #334155;
+      --main-tag-bg: rgba(161, 161, 170, 0.14);
+      --main-tag-bd: rgba(161, 161, 170, 0.3);
+      --main-tag-fg: #d4d4d8;
+      --ok: #4ade80;
+      --ok-bar: #22c55e;
+      --ok-bg: rgba(34, 197, 94, 0.14);
+      --warn: #fbbf24;
+      --warn-bar: #f59e0b;
+      --warn-bg: rgba(245, 158, 11, 0.12);
+      --warn-bd: rgba(245, 158, 11, 0.4);
+      --warn-wash: rgba(245, 158, 11, 0.15);
+      --err: #f87171;
+      --err-bar: #ef4444;
+      --err-bg: rgba(239, 68, 68, 0.14);
+      --err-bd: rgba(239, 68, 68, 0.4);
+      --err-wash: rgba(239, 68, 68, 0.16);
+      --now-bg: #3b82f6;
+      --now-fg: #ffffff;
+      --now-line: rgba(96, 165, 250, 0.34);
+      --zone-hist: rgba(255, 255, 255, 0.024);
+      --zone-recent: rgba(255, 255, 255, 0.011);
+      --tick-line: rgba(255, 255, 255, 0.055);
+      --glint-main: rgba(255, 255, 255, 0.65);
+      --glint-lane: rgba(255, 255, 255, 0.85);
+      --sh-xs: 0 1px 2px rgba(0, 0, 0, 0.4);
+      --sh-sm: 0 2px 6px rgba(0, 0, 0, 0.45);
+      --sh-md: 0 10px 26px rgba(0, 0, 0, 0.64);
+      --sh-lg: 0 20px 48px rgba(0, 0, 0, 0.82);
+    }
+
+    body {
+      margin: 0;
+      background: transparent;
+      font-family: "Inter Variable", "PingFang SC", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, "Noto Sans SC", sans-serif;
+      font-size: 13px;
+      line-height: 1.48;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+
+    .shell {
+      min-height: 0;
+      background: transparent;
+      color: var(--fg);
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0;
+      transition: background 180ms ease, color 180ms ease;
+    }
+
+    .mono { font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    /* 外部控制栏（嵌入官网时隐藏） */
+    .stage-bar {
+      display: none;
+    }
+
+    .tabs {
+      display: inline-flex;
+      background: var(--sec);
+      padding: 2px;
+      border-radius: 7px;
+      gap: 2px;
+    }
+    .tab {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      height: 24px;
+      padding: 0 9px;
+      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 120ms, color 120ms;
+    }
+    .tab:hover { color: var(--fg); }
+    .tab.active { background: var(--bg); color: var(--fg); box-shadow: var(--sh-xs); }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      border: 1px solid transparent;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 120ms, border-color 120ms, opacity 120ms;
+    }
+    .btn-primary { background: var(--primary); color: var(--primary-fg); box-shadow: var(--sh-xs); }
+    .btn-primary:hover { opacity: 0.9; }
+    .btn-outline { background: var(--bg); color: var(--fg); border-color: var(--border); box-shadow: var(--sh-xs); }
+    .btn-outline:hover { background: var(--sec); border-color: var(--border-s); }
+    .btn-amber { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-bd); }
+    .btn-danger { background: var(--err-bg); color: var(--err); border-color: var(--err-bd); }
+    .btn-ghost { background: transparent; color: var(--muted); }
+    .btn-ghost:hover { background: var(--sec); color: var(--fg); }
+    .btn-xs { height: 23px; padding: 0 8px; font-size: 11.5px; }
+    .btn-icon { width: 28px; padding: 0; }
+    .live-dot {
+      width: 6px; height: 6px; border-radius: 999px;
+      background: var(--subtle); display: inline-block; flex-shrink: 0;
+    }
+    @keyframes liveBlink {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.85); }
+    }
+    .btn-auto-on {
+      border-color: var(--ok-bar) !important;
+      background: var(--ok-bg) !important;
+      color: var(--ok) !important;
+    }
+    .btn-auto-on .live-dot {
+      background: var(--ok-bar);
+      animation: liveBlink 1.3s ease-in-out infinite;
+    }
+
+    /* 主面板 */
+    .panel {
+      position: relative;
+      width: 100%;
+      max-width: 100%;
+      background: transparent;
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
+      overflow: visible;
+    }
+    .panel.w-std { width: 760px; }
+    .panel.w-compact { width: 540px; }
+
+    .panel-inner {
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .panel-header,
+    .inbox-strip,
+    .footer-bars {
+      display: none !important;
+    }
+
+    .panel-header {
+      padding: 11px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .title-group { display: flex; align-items: center; gap: 9px; }
+    .title-icon {
+      width: 26px; height: 26px; border-radius: 6px;
+      background: var(--main-tag-bg); border: 1px solid var(--main-tag-bd);
+      display: inline-flex; align-items: center; justify-content: center;
+      color: var(--main-tag-fg);
+    }
+    .title-group h1 { margin: 0; font-size: 14px; font-weight: 600; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      height: 20px; padding: 0 7px; border-radius: 5px;
+      font-size: 11.5px; font-weight: 500;
+      background: var(--sec); color: var(--muted);
+    }
+
+    /* 顶部纯「待你处理」极简条（包含：执行出错、等待审批、待你确认；绝不含待开始） */
+    .inbox-strip {
+      padding: 8px 18px;
+      border-bottom: 1px solid var(--border);
+      background: var(--sub);
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: wrap;
+    }
+    .inbox-label {
+      font-size: 12px; font-weight: 600; color: var(--fg);
+      display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+    }
+    .inbox-chips { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; flex: 1; min-width: 0; }
+    .inbox-chip {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 3px 5px 3px 9px; border-radius: 7px;
+      border: 1px solid var(--border); background: var(--bg);
+      font-size: 12px; cursor: pointer;
+      transition: border-color 120ms, background 120ms;
+    }
+    .inbox-chip:hover { border-color: var(--border-s); }
+    .inbox-chip.is-wait { background: var(--warn-bg); border-color: var(--warn-bd); }
+    .inbox-chip.is-err { background: var(--err-bg); border-color: var(--err-bd); }
+    .inbox-chip-dot { width: 6px; height: 6px; border-radius: 999px; flex-shrink: 0; }
+    .inbox-chip-time { font-size: 11.5px; color: var(--muted); }
+    .inbox-chip.is-wait .inbox-chip-time { color: var(--warn); font-weight: 500; }
+    .inbox-chip.is-err .inbox-chip-time { color: var(--err); font-weight: 500; }
+
+    /* ============================================================
+       非表单化水平任务时间线画布
+       ============================================================ */
+    .timeline-canvas-wrap {
+      position: relative;
+      padding: 12px 4px 12px;
+      background: transparent;
+      user-select: none;
+    }
+
+    .axis-row {
+      position: relative;
+      height: 26px;
+      margin-bottom: 4px;
+      border-bottom: 1px solid var(--tick-line);
+    }
+    .axis-tick {
+      position: absolute; bottom: 5px; transform: translateX(-50%);
+      font-size: 11px; color: var(--subtle); white-space: nowrap;
+      line-height: 1;
+    }
+    .axis-tick::after {
+      content: "";
+      position: absolute; left: 50%; top: calc(100% + 2px);
+      width: 1px; height: 4px;
+      background: var(--border-s);
+      transform: translateX(-50%);
+    }
+    .now-badge {
+      position: absolute; bottom: 3px; transform: translateX(-100%);
+      height: 20px; padding: 0 7px; border-radius: 5px;
+      background: var(--now-bg); color: var(--now-fg);
+      font-size: 11px; font-weight: 600;
+      display: inline-flex; align-items: center; white-space: nowrap;
+      z-index: 8; box-shadow: var(--sh-xs);
+    }
+
+    .graph-stage {
+      position: relative;
+      width: 100%;
+    }
+    .graph-svg {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      overflow: visible; z-index: 2;
+    }
+    .hit-path {
+      fill: none; stroke: transparent; stroke-width: 14;
+      cursor: default; pointer-events: stroke;
+    }
+    .graph-nodes {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      pointer-events: none; z-index: 6;
+    }
+
+    /* 加粗彩色主线起点标签 */
+    .main-tag {
+      position: absolute;
+      transform: translateY(-50%);
+      left: 0;
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 6px;
+      background: var(--main-tag-bg);
+      border: 1px solid var(--main-tag-bd);
+      color: var(--main-tag-fg);
+      font-size: 11px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      box-shadow: 0 0 0 3px var(--bg);
+      pointer-events: none;
+      z-index: 7;
+    }
+
+    /* 动效：单层流畅流光 / 流动虚线 / 完成归位扫光 / 警告脉冲 */
+    @keyframes dashFlowH {
+      from { stroke-dashoffset: 0; }
+      to   { stroke-dashoffset: -18; }
+    }
+    .wait-dash-flow {
+      stroke-dasharray: 5 4;
+      animation: dashFlowH 1.05s linear infinite;
+    }
+    .err-dash-flow {
+      stroke-dasharray: 3.2 3.2;
+      animation: dashFlowH 1.4s linear infinite;
+    }
+
+    @keyframes lineGlintH {
+      0%   { stroke-dashoffset: 18; opacity: 0; }
+      15%  { opacity: 0.56; }
+      85%  { opacity: 0.56; }
+      100% { stroke-dashoffset: -102; opacity: 0; }
+    }
+    .line-glint-h {
+      stroke-dasharray: 12 180;
+      animation: lineGlintH 2.8s linear infinite;
+    }
+
+    @keyframes finishSweepH {
+      from { stroke-dashoffset: 100; }
+      to   { stroke-dashoffset: 0; }
+    }
+    .finish-sweep-h {
+      stroke-dasharray: 100;
+      stroke-dashoffset: 0;
+      animation: finishSweepH 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    /* 完成归位三段特效：1) 曲线连接主线此刻 → 2) 流光从加入点沿分支划至完成点 → 3) 支线淡出、头像归位主线 */
+    @keyframes mergeReturnDraw {
+      from { stroke-dashoffset: 100; }
+      to   { stroke-dashoffset: 0; }
+    }
+    .merge-return-curve {
+      stroke-dasharray: 100;
+      stroke-dashoffset: 100;
+      animation: mergeReturnDraw 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    .merge-return-dash {
+      stroke-dasharray: 5.5 4.5;
+      animation: dashFlowH 0.75s linear infinite;
+    }
+
+    @keyframes mergeGlintSweep {
+      0%   { stroke-dashoffset: 28; opacity: 0; }
+      10%  { opacity: 1; }
+      88%  { opacity: 1; }
+      100% { stroke-dashoffset: -106; opacity: 0; }
+    }
+    .merge-glint-glow {
+      stroke-dasharray: 28 150;
+      stroke-dashoffset: 28;
+      opacity: 0;
+      animation: mergeGlintSweep 740ms cubic-bezier(0.32, 0, 0.18, 1) forwards;
+    }
+    .merge-glint-core {
+      stroke-dasharray: 22 150;
+      stroke-dashoffset: 28;
+      opacity: 0;
+      animation: mergeGlintSweep 740ms cubic-bezier(0.32, 0, 0.18, 1) forwards;
+    }
+
+    @keyframes mergeArriveRipple {
+      0%   { transform: translate(-50%, -50%) scale(0.45); opacity: 0; }
+      18%  { opacity: 0.88; }
+      100% { transform: translate(-50%, -50%) scale(2.15); opacity: 0; }
+    }
+    .merge-arrive-ring {
+      position: absolute;
+      width: 24px; height: 24px; border-radius: 999px;
+      pointer-events: none; z-index: 19; opacity: 0;
+      animation: mergeArriveRipple 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    @keyframes mergeBranchFade {
+      from { opacity: 1; }
+      to   { opacity: 0; }
+    }
+    .merge-branch-fade {
+      animation: mergeBranchFade 280ms ease-out forwards;
+    }
+
+    @keyframes mergeAvatarDock {
+      0%   { transform: translate(-50%, -50%) translate(0px, 0px) scale(1); }
+      72%  { transform: translate(-50%, -50%) translate(var(--dx), var(--dy)) scale(1.1); }
+      100% { transform: translate(-50%, -50%) translate(var(--dx), var(--dy)) scale(0.93); }
+    }
+    .task-avatar-node.is-merging {
+      z-index: 25;
+      pointer-events: none;
+      animation: mergeAvatarDock 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    @keyframes errSosHop {
+      0%, 62%, 100% { transform: translate(-50%, -50%) translateY(0); }
+      68% { transform: translate(-50%, -50%) translateY(-3.5px); }
+      74% { transform: translate(-50%, -50%) translateY(0); }
+      80% { transform: translate(-50%, -50%) translateY(-2.5px); }
+      86% { transform: translate(-50%, -50%) translateY(0); }
+    }
+    .task-avatar-node.is-err-sos {
+      animation: errSosHop 2.6s ease-in-out infinite;
+    }
+    .task-avatar-node.is-err-sos:hover {
+      animation: none;
+    }
+
+    @keyframes pulseRing {
+      0%   { transform: translate(-50%, -50%) scale(0.92); opacity: 0.72; }
+      100% { transform: translate(-50%, -50%) scale(1.98); opacity: 0; }
+    }
+    .alert-pulse {
+      position: absolute; width: 28px; height: 28px; border-radius: 999px;
+      pointer-events: none;
+      animation: pulseRing 1.85s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+    }
+
+    /* 主线上的已完成节点（翠绿 ✓，清晰任务语义） */
+    .done-node {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      width: 19px; height: 19px;
+      border-radius: 999px; border: none; padding: 0;
+      background: var(--main-c1);
+      color: #ffffff;
+      box-shadow: 0 0 0 3px var(--bg);
+      display: inline-flex; align-items: center; justify-content: center;
+      pointer-events: auto; cursor: pointer; z-index: 10;
+      transition: transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 160ms ease;
+    }
+    .done-node:hover, .done-node.is-active { transform: translate(-50%, -50%) scale(1.24); z-index: 18; }
+    .done-node.is-dimmed { opacity: 0.22; }
+
+    /* 主线上的任务加入点（精致 7.5px 空心锚点，对齐 shadcn.html 线条比例） */
+    .entry-pin {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      width: 7.5px; height: 7.5px; padding: 0;
+      border-radius: 999px;
+      background: var(--bg);
+      border: 1.6px solid var(--subtle);
+      box-shadow: 0 0 0 2px var(--bg);
+      pointer-events: auto; cursor: default; z-index: 11;
+      transition: transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 160ms ease;
+    }
+    .entry-pin.is-direct {
+      width: 7px; height: 7px;
+      border-radius: 1.5px;
+      transform: translate(-50%, -50%) rotate(45deg);
+    }
+    .entry-pin:hover, .entry-pin.is-active {
+      transform: translate(-50%, -50%) scale(1.42);
+      z-index: 21;
+    }
+    .entry-pin.is-direct:hover, .entry-pin.is-direct.is-active {
+      transform: translate(-50%, -50%) rotate(45deg) scale(1.42);
+      z-index: 21;
+    }
+    .entry-pin.is-dimmed { opacity: 0.2; }
+
+    /* 待确认/待处理指向主线的虚线目标环 */
+    .pending-target {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      width: 12px; height: 12px; padding: 0;
+      border-radius: 999px;
+      background: var(--bg);
+      border: 2px solid var(--warn-bar);
+      box-shadow: 0 0 0 3px var(--bg);
+      pointer-events: auto; cursor: pointer; z-index: 9;
+      transition: transform 140ms ease, opacity 160ms ease;
+    }
+    .pending-target:hover, .pending-target.is-active { transform: translate(-50%, -50%) scale(1.3); z-index: 18; }
+    .pending-target.is-dimmed { opacity: 0.22; }
+
+    /* 任务 / 执行者圆形头像节点（真实 Agent 矢量头像 + 内白边 + 淡色环 + 外底色隔断） */
+    .task-avatar-node {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      width: 28px; height: 28px;
+      border-radius: 999px;
+      padding: 2px;
+      background: var(--bg);
+      box-shadow: 0 0 0 3px var(--bg);
+      display: flex; align-items: center; justify-content: center;
+      pointer-events: auto; cursor: default; z-index: 10;
+      transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 160ms ease;
+    }
+    .task-avatar-node.is-hist { width: 24px; height: 24px; }
+    .task-avatar-node.is-todo { width: 24px; height: 24px; border-style: dashed !important; opacity: 0.78; }
+    .task-avatar-node:hover, .task-avatar-node.is-active { transform: translate(-50%, -50%) scale(1.22); z-index: 20; opacity: 1; }
+    .task-avatar-node.is-dimmed { opacity: 0.22; }
+    .task-avatar-node.is-obscured, .entry-pin.is-obscured { opacity: 0.04 !important; pointer-events: none; }
+
+    .task-avatar-inner {
+      width: 100%; height: 100%; border-radius: 999px;
+      overflow: hidden;
+      display: flex; align-items: center; justify-content: center;
+      background: var(--sec);
+    }
+    .task-avatar-inner svg, .dp-avatar-in svg, .ag-mini-av svg {
+      width: 100%; height: 100%; display: block;
+    }
+
+    .task-avatar-node.is-mainline {
+      width: 26px; height: 26px; z-index: 12;
+    }
+    .task-avatar-node.is-mainline:hover, .task-avatar-node.is-mainline.is-active {
+      transform: translate(-50%, -50%) scale(1.24); z-index: 22;
+    }
+
+    .agent-roster {
+      display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;
+    }
+    .agent-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      height: 24px; padding: 0 8px 0 3px; border-radius: 999px;
+      border: 1px solid transparent; background: transparent;
+      color: var(--muted); font-size: 11.5px; font-weight: 500; cursor: pointer;
+      transition: background 120ms, border-color 120ms, color 120ms;
+    }
+    .agent-pill:hover, .agent-pill.is-pinned {
+      background: var(--bg); border-color: var(--border); color: var(--fg); box-shadow: var(--sh-xs);
+    }
+    .ag-mini-av {
+      width: 18px; height: 18px; border-radius: 999px; overflow: hidden; flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+
+    /* 状态小角标（极高对比几何徽标，不与任何 Agent 色冲突） */
+    .node-mini-badge {
+      position: absolute;
+      top: -5px; right: -6px;
+      min-width: 15px; height: 15px; padding: 0 3.5px;
+      border-radius: 999px;
+      font-size: 9px; font-weight: 800;
+      display: inline-flex; align-items: center; justify-content: center;
+      line-height: 1; pointer-events: none;
+      box-shadow: 0 0 0 1.8px var(--bg);
+    }
+    .node-mini-badge.is-err { background: var(--err-bar); color: #ffffff; }
+    .node-mini-badge.is-warn { background: var(--bg); color: var(--fg); border: 1.5px solid var(--fg); }
+
+    /* 每个头像下方附带的浅色任务 ID 微标（不遮脸、不抢视觉重心） */
+    .avatar-task-id {
+      position: absolute;
+      left: 50%;
+      top: calc(100% + 2px);
+      transform: translateX(-50%);
+      font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 9.5px;
+      font-weight: 500;
+      line-height: 1;
+      color: var(--subtle);
+      white-space: nowrap;
+      pointer-events: none;
+      text-shadow: 0 0 3px var(--bg), 0 0 3px var(--bg);
+      transition: color 140ms ease, opacity 140ms ease;
+    }
+    .task-avatar-node:hover .avatar-task-id,
+    .task-avatar-node.is-active .avatar-task-id {
+      color: var(--muted);
+    }
+    .task-avatar-node.is-mainline.is-active .avatar-task-id {
+      opacity: 0; /* 悬停主线完成头像时让位给下方耗时胶囊，避免重叠 */
+    }
+
+    /* 线型语义图例条 + 规划过滤条 */
+    .footer-bars {
+      border-top: 1px solid var(--border);
+      background: var(--sub);
+    }
+
+    .line-legend-row {
+      padding: 8px 18px;
+      border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      font-size: 11.5px; color: var(--muted);
+    }
+    .line-legend-items { display: inline-flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .ll-item { display: inline-flex; align-items: center; gap: 6px; }
+
+    .spec-filter-row {
+      padding: 8px 18px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .spec-pills { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .spec-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      height: 23px; padding: 0 8px; border-radius: 6px;
+      border: 1px solid transparent; background: transparent;
+      color: var(--muted); font-size: 11.5px; font-weight: 500; cursor: pointer;
+      transition: background 120ms, border-color 120ms, color 120ms;
+    }
+    .spec-pill:hover, .spec-pill.is-pinned {
+      background: var(--bg); border-color: var(--border); color: var(--fg); box-shadow: var(--sh-xs);
+    }
+
+    /* ============================================================
+       悬停浮卡（Hover：含分段耗时比例条 + 完整任务时间链，无 Git 语义）
+       ============================================================ */
+    .hover-card {
+      position: absolute; z-index: 35; width: 288px;
+      background: var(--surface); border: 1px solid var(--border-s);
+      border-radius: 10px; padding: 12px 14px;
+      box-shadow: var(--sh-md); pointer-events: none;
+      animation: popIn 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+
+    .breakdown-bar {
+      display: flex; align-items: center;
+      height: 14px; width: 100%;
+      margin: 8px 0 6px;
+    }
+    .breakdown-bar svg {
+      width: 100%; height: 14px; display: block; overflow: visible;
+    }
+    .breakdown-legend {
+      display: flex; flex-wrap: wrap; gap: 6px 10px;
+      font-size: 11px; color: var(--muted);
+    }
+    .bl-item { display: inline-flex; align-items: center; gap: 4px; }
+    .bl-dot { width: 6px; height: 6px; border-radius: 999px; }
+
+    /* ============================================================
+       点击详情操作浮卡（Click：阶段耗时明细 + 异常提示 + 任务操作）
+       ============================================================ */
+    .detail-backdrop { position: fixed; inset: 0; z-index: 39; }
+    .detail-popover {
+      position: absolute; z-index: 42;
+      width: min(420px, calc(100% - 24px));
+      background: var(--surface); border: 1px solid var(--border-s);
+      border-radius: 11px; padding: 16px 18px;
+      box-shadow: var(--sh-lg);
+      animation: popIn 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+
+    @keyframes popIn {
+      from { opacity: 0; transform: translateY(-4px) scale(0.985); }
+      to   { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    .dp-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .dp-avatar {
+      width: 34px; height: 34px; border-radius: 999px; padding: 2px; background: var(--bg);
+      display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .dp-avatar-in {
+      width: 100%; height: 100%; border-radius: 999px;
+      overflow: hidden;
+      display: flex; align-items: center; justify-content: center;
+    }
+
+    .time-chain {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+      margin: 11px 0; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--sub); font-size: 11px;
+    }
+    .tc-k { color: var(--subtle); font-family: "PingFang SC", sans-serif; margin-bottom: 1px; }
+    .tc-v { color: var(--fg); font-weight: 600; }
+
+    .err-callout {
+      padding: 8px 10px; border-radius: 7px; margin-bottom: 10px;
+      background: var(--err-bg); border: 1px solid var(--err-bd); color: var(--err);
+      font-size: 12px; line-height: 1.5;
+    }
+
+    .seg-log {
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      padding: 8px 0; margin: 10px 0 12px;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .seg-log-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 11.5px;
+    }
+    .seg-log-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+    .seg-log-note { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .toast {
+      position: fixed; right: 20px; bottom: 20px; z-index: 60;
+      padding: 8px 14px; border-radius: 8px;
+      background: var(--surface); border: 1px solid var(--border-s);
+      box-shadow: var(--sh-lg); font-size: 12px; font-weight: 500;
+    }
+
+    .cluster-stack {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 6px 2px 3px;
+      border-radius: 999px;
+      background: var(--bg);
+      border: 1.5px solid var(--border-s);
+      box-shadow: 0 0 0 3px var(--bg), var(--sh-xs);
+      pointer-events: auto;
+      cursor: zoom-in;
+      z-index: 13;
+      transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1), border-color 140ms, opacity 160ms;
+    }
+    .cluster-stack:hover, .cluster-stack.is-active {
+      transform: translate(-50%, -50%) scale(1.08);
+      border-color: var(--fg2);
+      z-index: 23;
+    }
+    .cluster-stack.is-dimmed { opacity: 0.22; }
+    .cluster-stack.is-obscured { opacity: 0.04 !important; pointer-events: none; }
+
+    .cluster-av-mini {
+      width: 22px; height: 22px;
+      border-radius: 999px;
+      padding: 1.5px;
+      background: var(--bg);
+      box-shadow: 0 0 0 1.5px var(--bg);
+      display: inline-flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+    }
+    .cluster-av-mini + .cluster-av-mini { margin-left: -9px; }
+    .cluster-av-mini-in {
+      width: 100%; height: 100%; border-radius: 999px; overflow: hidden;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .cluster-av-mini-in svg { width: 100%; height: 100%; display: block; }
+
+    .cluster-count-pill {
+      margin-left: 4px;
+      font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 10px; font-weight: 650;
+      color: var(--fg2);
+      line-height: 1;
+    }
+    .cluster-sub-label {
+      position: absolute;
+      left: 50%; top: calc(100% + 3px);
+      transform: translateX(-50%);
+      font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+      font-size: 9.5px; font-weight: 500;
+      color: var(--subtle);
+      white-space: nowrap;
+      pointer-events: none;
+      text-shadow: 0 0 3px var(--bg), 0 0 3px var(--bg);
+    }
+
+    /* 悬停时间锚点微指示器（滚轮即围绕此时间点缩放） */
+    .timeline-canvas-wrap.is-zoomed { cursor: grab; }
+    .timeline-canvas-wrap.is-panning { cursor: grabbing !important; }
+    .cursor-guide {
+      position: absolute;
+      top: 0; bottom: 0; width: 1px;
+      background: var(--border-s);
+      opacity: 0.55;
+      pointer-events: none;
+      z-index: 4;
+      display: none;
+    }
+    .cursor-readout {
+      position: absolute;
+      bottom: 3px;
+      transform: translateX(-50%);
+      height: 18px;
+      padding: 0 6px;
+      border-radius: 4px;
+      background: var(--fg);
+      color: var(--bg);
+      font-size: 10px;
+      font-weight: 600;
+      display: none;
+      align-items: center;
+      white-space: nowrap;
+      pointer-events: none;
+      z-index: 12;
+      box-shadow: var(--sh-xs);
+    }
+    .zoom-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      height: 22px; padding: 0 8px; border-radius: 6px;
+      background: var(--main-tag-bg); border: 1px solid var(--main-tag-bd);
+      color: var(--main-tag-fg); font-size: 11px; font-weight: 600;
+      cursor: pointer;
+      transition: opacity 120ms;
+    }
+    .zoom-pill:hover { opacity: 0.85; }
+
+
+    /* ============================================================
+       metr 视图专属：主线统一完成勾节点 + 下方 Agent 色块与汇聚连线（Replit 风格）
+       ============================================================ */
+    .done-check-node {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      width: 19px; height: 19px;
+      border-radius: 999px;
+      border: none;
+      padding: 0;
+      background: var(--main-c1);
+      color: #ffffff;
+      box-shadow: 0 0 0 2.5px var(--bg);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: auto;
+      cursor: default;
+      z-index: 12;
+      transition: transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 160ms ease, box-shadow 140ms ease;
+    }
+    .done-check-node:hover, .done-check-node.is-active {
+      transform: translate(-50%, -50%) scale(1.26);
+      z-index: 22;
+    }
+    .done-check-node.is-dimmed { opacity: 0.2; }
+    .done-check-node.is-obscured { opacity: 0.04 !important; pointer-events: none; }
+    .done-check-node .avatar-task-id {
+      top: calc(100% + 3px);
+      font-size: 9px;
+    }
+    .done-check-node.is-active .avatar-task-id { opacity: 0; }
+
+    .done-check-cluster {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      height: 21px;
+      padding: 0 7px 0 3px;
+      border-radius: 999px;
+      background: var(--bg);
+      border: 1.5px solid var(--main-c1);
+      box-shadow: 0 0 0 2.5px var(--bg), var(--sh-xs);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      pointer-events: auto;
+      cursor: zoom-in;
+      z-index: 13;
+      transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 160ms ease;
+    }
+    .done-check-cluster:hover, .done-check-cluster.is-active {
+      transform: translate(-50%, -50%) scale(1.1);
+      z-index: 23;
+    }
+    .done-check-cluster.is-dimmed { opacity: 0.2; }
+    .done-check-cluster.is-obscured { opacity: 0.04 !important; pointer-events: none; }
+    .done-check-cluster-dot {
+      width: 14px; height: 14px;
+      border-radius: 999px;
+      background: var(--main-c1);
+      color: #ffffff;
+      display: inline-flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+    }
+    .done-check-cluster-cnt {
+      font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 10px; font-weight: 650;
+      color: var(--main-c2);
+      line-height: 1;
+    }
+
+    /* 底部 Agent 极简色块 + 名字（同一行，柔和半透明色块，零多余装饰） */
+    .agent-block-btn {
+      position: absolute;
+      height: 20px;
+      padding: 0;
+      border: none;
+      background: transparent;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      text-align: left;
+      cursor: pointer;
+      pointer-events: auto;
+      z-index: 14;
+      color: var(--muted);
+      font-size: 11.5px;
+      white-space: nowrap;
+      transition: opacity 150ms ease, color 140ms ease;
+    }
+    .agent-block-btn:hover,
+    .agent-block-btn.is-active {
+      color: var(--fg);
+    }
+    .agent-block-btn.is-dimmed { opacity: 0.28; }
+    .agent-swatch-bar {
+      height: 10px;
+      border-radius: 2.5px;
+      flex-shrink: 0;
+      opacity: 0.42;
+      transition: opacity 140ms ease;
+    }
+    .shell[data-theme="dark"] .agent-swatch-bar { opacity: 0.5; }
+    .agent-block-btn:hover .agent-swatch-bar,
+    .agent-block-btn.is-active .agent-swatch-bar {
+      opacity: 0.68;
+    }
+    .agent-block-name {
+      font-weight: 500;
+      line-height: 1;
+    }
+    .agent-ribbon {
+      fill: none;
+      stroke-linecap: round;
+      transition: opacity 150ms ease, stroke-width 150ms ease;
+      pointer-events: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell" id="shell" data-theme="light">
+    <div class="stage-bar">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <strong style="color:var(--fg);">需求任务时间线 · Agent 汇聚流线视图</strong>
+        <span>主线已完成统一为勾节点；下方 Agent 彩色长方块发出流线直连全部所属任务，悬停/点击色块或任务双向高亮，滚轮自由缩放</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <div class="tabs" id="widthTabs">
+          <button class="tab active" data-w="wide" type="button">宽栏 980</button>
+          <button class="tab" data-w="std" type="button">标准 760</button>
+          <button class="tab" data-w="compact" type="button">紧凑 540</button>
+        </div>
+        <button class="btn btn-outline btn-icon" id="themeBtn" type="button" title="切换浅色与暗黑主题">◐</button>
+      </div>
+    </div>
+
+    <section class="panel" id="panel">
+      <div class="panel-inner">
+        <header class="panel-header">
+          <div class="title-group">
+            <span class="title-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+                <path d="M3 12h18"/><circle cx="7" cy="12" r="2.5" fill="currentColor"/><circle cx="17" cy="12" r="2.5" fill="currentColor"/>
+                <path d="M9 12c1.5 0 2 5 4 5h4" stroke-width="1.8"/>
+              </svg>
+            </span>
+            <h1>骑行体验升级 · 任务时间线</h1>
+            <span class="pill tabular" id="clockPill">12月26日 14:40</span>
+            <span id="zoomBadgeMount"></span>
+          </div>
+
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="tabs" id="posTabs" title="切换待交互支线相对主线的位置">
+              <button class="tab active" data-pos="top" type="button">交互在上</button>
+              <button class="tab" data-pos="bottom" type="button">交互在下</button>
+            </div>
+            <div class="tabs" id="scaleTabs">
+              <button class="tab active" data-s="all" type="button">全周期</button>
+              <button class="tab" data-s="week" type="button">近 7 天</button>
+              <button class="tab" data-s="today" type="button">今日</button>
+            </div>
+            <button class="btn btn-outline btn-xs" id="autoBtn" type="button" title="开启后每 2 秒自动推进时间并演进各类任务状态">
+              <span class="live-dot"></span>
+              <span id="autoBtnLabel">自动推进</span>
+            </button>
+            <button class="btn btn-outline btn-xs" id="tickBtn" type="button">+ 推进 2 分钟</button>
+            <button class="btn btn-ghost btn-xs" id="resetBtn" type="button">重置</button>
+          </div>
+        </header>
+
+        <!-- 顶部纯「待你处理」极简条（出错 / 待处理 / 待确认；绝不含待开始） -->
+        <div class="inbox-strip" id="inboxStrip"></div>
+
+        <!-- 水平非均匀多段状态轨迹画布（支持悬停时间刻度滚轮缩放与拖拽平移） -->
+        <div class="timeline-canvas-wrap" id="timelineWrap">
+          <div class="axis-row" id="axisRow"></div>
+          <div class="graph-stage" id="graphStage">
+            <div class="cursor-guide" id="cursorGuide"></div>
+            <svg class="graph-svg" id="graphSvg"></svg>
+            <div class="graph-nodes" id="graphNodes"></div>
+          </div>
+        </div>
+
+        <!-- 底部：轨迹线型语义图例 + 规划筛选条 -->
+        <div class="footer-bars">
+          <div class="line-legend-row">
+            <div class="line-legend-items">
+              <span class="ll-item">
+                <svg width="24" height="10" viewBox="0 0 24 10"><line x1="0" y1="5" x2="24" y2="5" stroke="var(--fg2)" stroke-opacity="0.45" stroke-width="1.25" stroke-dasharray="1.8 3.6"/></svg>
+                排队等待
+              </span>
+              <span class="ll-item">
+                <svg width="24" height="10" viewBox="0 0 24 10"><line x1="0" y1="5" x2="24" y2="5" stroke="var(--fg2)" stroke-width="1.7"/></svg>
+                运行中（流光）
+              </span>
+              <span class="ll-item">
+                <svg width="24" height="10" viewBox="0 0 24 10"><line x1="0" y1="5" x2="24" y2="5" stroke="var(--fg2)" stroke-width="1.5" stroke-dasharray="4.5 3.5"/></svg>
+                待你处理 / 确认（同色波纹）
+              </span>
+              <span class="ll-item">
+                <svg width="24" height="12" viewBox="0 0 24 12">
+                  <line x1="9" y1="6" x2="24" y2="6" stroke="var(--border-s)" stroke-width="0.9" stroke-dasharray="2 3.5"/>
+                  <circle cx="5.2" cy="6" r="4" fill="var(--err-bar)" stroke="var(--bg)" stroke-width="1.1"/>
+                  <path d="M3.7 4.5 6.7 7.5M6.7 4.5 3.7 7.5" stroke="#ffffff" stroke-width="1.15" stroke-linecap="round"/>
+                </svg>
+                执行出错（留白断口 + ×）
+              </span>
+              <span class="ll-item">
+                <span style="width:7.5px;height:7.5px;border-radius:999px;border:1.6px solid var(--fg2);background:var(--bg);display:inline-block;"></span>
+                <span style="width:6.5px;height:6.5px;border-radius:1px;border:1.5px solid var(--fg2);background:var(--bg);display:inline-block;transform:rotate(45deg);margin-left:-1px;"></span>
+                加入点（圆规划 / 菱直接）
+              </span>
+            </div>
+            <span class="tabular" id="statSummary"></span>
+          </div>
+
+          <div class="spec-filter-row">
+            <div class="spec-pills" id="specPills"></div>
+            <div class="agent-roster" id="agentRoster" style="display:none;"></div><span style="font-size:11px;color:var(--subtle);">悬停或点击上方彩色长方块聚焦对应智能体 · 滚轮缩放时间刻度</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="hoverMount"></div>
+      <div id="popoverMount"></div>
+    </section>
+
+    <div id="toastMount"></div>
+  </div>
+
+  <script>
+    (() => {
+      const DAY = 1440;
+      const BASE_NOW = 14 * 60 + 40; // 12月26日 14:40
+
+      /* ============================================================
+         完整原样同步自 Hub 项目最新版：src/components/FaceAvatar.tsx
+         包含：12色高对比色板、resolveFaceColors 对称对比配色、小尺寸自适应描边 sw
+         ============================================================ */
+      const DEFAULT_FACE_COLORS = [
+        '#E53935', // Red 600
+        '#D81B60', // Pink 600
+        '#6A1B9A', // Purple 800
+        '#3949AB', // Indigo 600
+        '#00897B', // Teal 600
+        '#2E7D32', // Green 800
+        '#4FC3F7', // Light Blue 300
+        '#26C6DA', // Cyan 400
+        '#9CCC65', // Light Green 400
+        '#FFC107', // Amber 500
+        '#FFA726', // Orange 400
+        '#F48FB1', // Pink 200
+      ];
+
+      const faceHash = (s) => {
+        let h = 2166136261;
+        for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+        return h >>> 0;
+      };
+
+      const faceRng = (seed) => () => {
+        let t = (seed += 0x6d2b79f5);
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+
+      const faceSubRng = (name, dim) => faceRng(faceHash(`${name || 'avatar'}:${dim}`));
+
+      const faceBezier = (t, p0, p1, p2, p3) =>
+        (1 - t) ** 3 * p0 + 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t ** 2 * p2 + t ** 3 * p3;
+
+      const faceRgb = (hex) => {
+        const h = hex.replace('#', '');
+        const full = h.length === 3 ? h.replace(/(.)/g, '$1$1') : h;
+        const n = parseInt(full, 16);
+        return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+      };
+
+      const faceLum = (hex) => {
+        const [r, g, b] = faceRgb(hex);
+        return (r * 299 + g * 587 + b * 114) / 1000;
+      };
+
+      const faceColorDist = (a, b) => {
+        const [r1, g1, b1] = faceRgb(a);
+        const [r2, g2, b2] = faceRgb(b);
+        return Math.hypot(r1 - r2, g1 - g2, b1 - b2);
+      };
+
+      const faceIsHex = (v) => /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(String(v || '').trim());
+
+      const pickContrasting = (target, colors, r) => {
+        if (!faceIsHex(target)) return colors[Math.floor(r() * colors.length)];
+        const targetLum = faceLum(target);
+        const others = colors.filter((c) => c.toLowerCase() !== target.toLowerCase());
+        if (others.length === 0) return colors[0];
+        const strong = others.filter(
+          (c) => !faceIsHex(c) || (Math.abs(faceLum(c) - targetLum) >= 55 && faceColorDist(c, target) >= 130)
+        );
+        const pool =
+          strong.length > 0
+            ? strong
+            : [...others]
+                .sort((a, b) =>
+                  faceIsHex(a) && faceIsHex(b)
+                    ? Math.abs(faceLum(b) - targetLum) - Math.abs(faceLum(a) - targetLum)
+                    : 0
+                )
+                .slice(0, Math.min(2, others.length));
+        return pool[Math.floor(r() * pool.length)];
+      };
+
+      function resolveFaceColors(name, { bgColor, faceColor, colors = DEFAULT_FACE_COLORS } = {}) {
+        const palette = colors.length > 0 ? colors : DEFAULT_FACE_COLORS;
+        const rColor = faceSubRng(name || 'avatar', 'color');
+
+        let bg;
+        let face;
+        if (bgColor && faceColor) {
+          bg = bgColor;
+          face = faceColor;
+        } else if (faceColor) {
+          face = faceColor;
+          bg = pickContrasting(faceColor, palette, rColor);
+        } else if (bgColor) {
+          bg = bgColor;
+          face =
+            bgColor === 'transparent'
+              ? palette[Math.floor(rColor() * palette.length)]
+              : pickContrasting(bgColor, palette, rColor);
+        } else {
+          bg = palette[Math.floor(rColor() * palette.length)];
+          face = pickContrasting(bg, palette, rColor);
+        }
+
+        const ink = faceIsHex(face) && faceLum(face) < 142 ? '#ffffff' : '#111111';
+        return { bg, face, ink };
+      }
+
+      let faceClipSeq = 0;
+
+      function renderFaceAvatar({ name, size = 28, bgColor, faceColor, colors = DEFAULT_FACE_COLORS, square = false }) {
+        const clipId = `face-clip-${++faceClipSeq}`;
+        const key = name || 'avatar';
+        const rShape = faceSubRng(key, 'shape');
+        const rEye = faceSubRng(key, 'eye');
+        const rMouth = faceSubRng(key, 'mouth');
+        const rAcc = faceSubRng(key, 'acc');
+
+        // 1. High-contrast deterministic color pairing (symmetric for faceColor-only and bgColor-only)
+        const { bg, face, ink } = resolveFaceColors(key, { bgColor, faceColor, colors });
+        const [fr, fg] = faceIsHex(face) ? faceRgb(face) : [128, 128];
+        const blushFill = fr > 195 && fg < 130 ? '#ffffff' : '#FF5252';
+
+        // Adaptive stroke scale so fine details (brows, glasses, smiles) stay sharp at 16–18px
+        const sw = size < 24 ? Math.min(1.85, 1 + (24 - size) / 14) : 1;
+        const blushOpacity = size < 22 ? 0.5 : 0.34;
+
+        // 2. Face silhouette (boring-avatars beam style: strictly 2 regions, >= 3/4 face area)
+        const isCircle = rShape() < 0.6;
+        const k = faceBezier(rShape(), 0, 0.35, 0.75, 1);
+        let tx, ty, rot = 0, scale, cr, bgAng;
+
+        if (isCircle) {
+          cr = 18;
+          scale = square ? 1.85 + rShape() * 0.4 : 1.02 + rShape() * 0.28;
+          bgAng = square
+            ? ((45 + Math.floor(rShape() * 4) * 90) * Math.PI) / 180
+            : rShape() * Math.PI * 2;
+          const d = square
+            ? 18 * scale - (13.2 + rShape() * 6)
+            : 18 * scale - 18 + 2.2 + rShape() * 4.6;
+          tx = Math.cos(bgAng) * d;
+          ty = Math.sin(bgAng) * d;
+        } else if (!square) {
+          cr = 5.5 + k * 3.5;
+          scale = 1.28 + rShape() * 0.2;
+          rot = rShape() * 360;
+          bgAng = ((rot + 45) * Math.PI) / 180;
+          const d = (Math.SQRT2 * (18 - cr) + cr) * scale - (13.6 + rShape() * 3.2);
+          tx = Math.cos(bgAng) * d;
+          ty = Math.sin(bgAng) * d;
+        } else {
+          cr = 7.5 + k * 4.5;
+          scale = 1.15 + rShape() * 0.1;
+          const q = Math.floor(rShape() * 4);
+          const sx = q === 0 || q === 3 ? 1 : -1;
+          const sy = q === 0 || q === 1 ? 1 : -1;
+          const shift = 1.8 + rShape() * 2 + (18 * scale - 18);
+          tx = sx * shift;
+          ty = sy * shift;
+          bgAng = Math.atan2(sy, sx);
+        }
+
+        // 3. Minimal accessory
+        const accRoll = rAcc();
+        const acc = accRoll < 0.28 ? 'none' : accRoll < 0.54 ? 'brows' : accRoll < 0.78 ? 'blush' : 'glasses';
+        const roundGlasses = rAcc() < 0.55;
+        const browTilt = (rAcc() - 0.5) * 2.2;
+        const browLift = (rAcc() - 0.5) * 0.8;
+
+        // 4. Eyes
+        const gazeX = (rEye() - 0.5) * 2.6;
+        const gazeY = (rEye() - 0.5) * 1.8;
+        const ex = 18 + Math.cos(bgAng) * 2.6 + gazeX;
+        const ey = 16.5 + Math.sin(bgAng) * 2 + gazeY;
+        const eyeGap = (acc === 'glasses' ? 4.1 : 3.4) + rEye() * 1.8;
+        const eyeW = 0.9 + rEye() * 0.6;
+        const eyeH = 1.05 + rEye() * 0.9;
+        const eyeRoll = rEye();
+        const eyeStyle =
+          eyeRoll < 0.3
+            ? 'oval'
+            : eyeRoll < 0.5
+            ? 'wink'
+            : eyeRoll < 0.68
+            ? 'squint'
+            : eyeRoll < 0.82
+            ? 'sleepy'
+            : 'asym';
+        const winkLeft = rEye() < 0.5;
+        const asymBigLeft = rEye() < 0.5;
+        const faceTilt = (rEye() - 0.5) * 14;
+
+        const lx = ex - eyeGap;
+        const rx = ex + eyeGap;
+        const renderEye = (x, isLeft) => {
+          if (eyeStyle === 'squint' || (eyeStyle === 'wink' && isLeft === winkLeft)) {
+            return `<path d="M ${x - 1.8} ${ey + 0.5} Q ${x} ${ey - 1.6} ${x + 1.8} ${ey + 0.5}" stroke="${ink}" stroke-width="${(1.2 * sw).toFixed(2)}" stroke-linecap="round" />`;
+          }
+          if (eyeStyle === 'sleepy') {
+            return `<path d="M ${x - 1.7} ${ey - 0.2} Q ${x} ${ey + 1.1} ${x + 1.7} ${ey - 0.2}" stroke="${ink}" stroke-width="${(1.2 * sw).toFixed(2)}" stroke-linecap="round" />`;
+          }
+          const scaleEye = eyeStyle === 'asym' ? (isLeft === asymBigLeft ? 1.45 : 0.72) : 1;
+          return `<ellipse cx="${x}" cy="${ey}" rx="${eyeW * scaleEye}" ry="${eyeH * scaleEye}" fill="${ink}" />`;
+        };
+
+        // 5. Mouth
+        const mx = ex + (rMouth() - 0.5) * 1.8;
+        const my = ey + 3.8 + rMouth() * 2.4;
+        const mw = 5.6 + rMouth() * 4.4;
+        const mouthRoll = rMouth();
+        const mouthStyle =
+          mouthRoll < 0.22
+            ? 'smile'
+            : mouthRoll < 0.4
+            ? 'half'
+            : mouthRoll < 0.58
+            ? 'full'
+            : mouthRoll < 0.73
+            ? 'oh'
+            : mouthRoll < 0.88
+            ? 'smirk'
+            : 'flat';
+        const mouthRy = mouthStyle === 'full' ? 0.78 + rMouth() * 0.14 : 0.4 + rMouth() * 0.14;
+        const smileBend = 1.4 + rMouth() * 1.4;
+        const smirkDir = rMouth() < 0.5 ? 1 : -1;
+        const ohRx = 1.5 + rMouth() * 0.7;
+        const ohRy = 1.8 + rMouth() * 0.85;
+        const gr = Math.min(eyeGap - 0.65, 3.2);
+
+        const blushSvg = acc === 'blush'
+          ? `<circle cx="${lx - 1.5}" cy="${ey + 2.8}" r="1.6" fill="${blushFill}" opacity="${blushOpacity}" />
+             <circle cx="${rx + 1.5}" cy="${ey + 2.8}" r="1.6" fill="${blushFill}" opacity="${blushOpacity}" />`
+          : '';
+
+        const browsSvg = acc === 'brows'
+          ? `<path d="M ${lx - 1.7} ${ey - eyeH - 1.8 - browLift} L ${lx + 1.7} ${ey - eyeH - 1.8 + browTilt * 0.45}" stroke="${ink}" stroke-width="${(0.95 * sw).toFixed(2)}" stroke-linecap="round" />
+             <path d="M ${rx - 1.7} ${ey - eyeH - 1.8 + browTilt * 0.45} L ${rx + 1.7} ${ey - eyeH - 1.8 - browLift}" stroke="${ink}" stroke-width="${(0.95 * sw).toFixed(2)}" stroke-linecap="round" />`
+          : '';
+
+        const glassesSvg = acc === 'glasses'
+          ? `<g stroke="${ink}" stroke-width="${(0.85 * sw).toFixed(2)}">
+              ${roundGlasses
+                ? `<circle cx="${lx}" cy="${ey}" r="${gr}" /><circle cx="${rx}" cy="${ey}" r="${gr}" />`
+                : `<rect x="${lx - gr}" y="${ey - gr * 0.85}" width="${gr * 2}" height="${gr * 1.7}" rx="1.2" />
+                   <rect x="${rx - gr}" y="${ey - gr * 0.85}" width="${gr * 2}" height="${gr * 1.7}" rx="1.2" />`}
+              <line x1="${lx + gr}" y1="${ey}" x2="${rx - gr}" y2="${ey}" />
+            </g>`
+          : '';
+
+        const mouthSvg =
+          mouthStyle === 'half' || mouthStyle === 'full'
+            ? `<path d="M ${mx - mw / 2} ${my} a 1 ${mouthRy} 0 0 0 ${mw} 0 Z" fill="${ink}" />`
+            : mouthStyle === 'oh'
+            ? `<ellipse cx="${mx}" cy="${my + 0.8}" rx="${ohRx}" ry="${ohRy}" fill="${ink}" />`
+            : mouthStyle === 'smirk'
+            ? `<path d="M ${mx - mw * 0.45} ${my + smirkDir * 0.8} Q ${mx + mw * 0.1} ${my + smileBend * 0.7} ${mx + mw * 0.45} ${my - smirkDir * 1.1}" stroke="${ink}" stroke-width="${(1.25 * sw).toFixed(2)}" stroke-linecap="round" />`
+            : mouthStyle === 'flat'
+            ? `<path d="M ${mx - mw * 0.35} ${my + 0.4} L ${mx + mw * 0.35} ${my + 0.4}" stroke="${ink}" stroke-width="${(1.25 * sw).toFixed(2)}" stroke-linecap="round" />`
+            : `<path d="M ${mx - mw / 2} ${my} c ${mw * 0.33} ${smileBend} ${mw * 0.67} ${smileBend} ${mw} 0" stroke="${ink}" stroke-width="${(1.25 * sw).toFixed(2)}" stroke-linecap="round" />`;
+
+        return `<svg width="${size}" height="${size}" viewBox="0 0 36 36" fill="none" role="img" aria-label="${esc(name)}">
+          <clipPath id="${clipId}">
+            ${square ? '<rect width="36" height="36" />' : '<circle cx="18" cy="18" r="18" />'}
+          </clipPath>
+          <g clip-path="url(#${clipId})">
+            ${bg !== 'transparent' ? `<rect width="36" height="36" fill="${bg}" />` : ''}
+            <rect x="-18" y="-18" width="36" height="36" rx="${cr}" fill="${face}" transform="translate(${18 + tx} ${18 + ty}) rotate(${rot}) scale(${scale})" />
+            <g transform="rotate(${faceTilt} ${ex} ${ey})">
+              ${blushSvg}
+              ${renderEye(lx, true)}
+              ${renderEye(rx, false)}
+              ${browsSvg}
+              ${glassesSvg}
+              ${mouthSvg}
+            </g>
+          </g>
+        </svg>`;
+      }
+
+      /* 与官网 Hub 保持完全一致的 4 个 Agent 主题色（取自各自图标主色） */
+      const AGENTS = {
+        dev1: { id: 'dev1', name: '架构助手', nameEn: 'Architect', role: '核心架构与底层协议', faceColor: '#7E8FA6' }, // Codex
+        dev2: { id: 'dev2', name: '全栈助手', nameEn: 'Full-stack', role: '界面与业务流实现', faceColor: '#00B95C' }, // Antigravity
+        rev1: { id: 'rev1', name: '验收助手', nameEn: 'Reviewer', role: '自动化验收与体验校验', faceColor: '#F1BE58' }, // Pi
+        ops1: { id: 'ops1', name: '联调助手', nameEn: 'Debugger', role: '异常诊断与设备联调', faceColor: '#4D6BFE' }, // DeepSeek
+      };
+
+      function agentLabel(ag) {
+        return isZh() ? ag.name : (ag.nameEn || ag.name);
+      }
+
+      function hexToRgba(hex, alpha) {
+        const raw = (hex || '#3949AB').replace('#', '');
+        const r = parseInt(raw.slice(0, 2), 16);
+        const g = parseInt(raw.slice(2, 4), 16);
+        const b = parseInt(raw.slice(4, 6), 16);
+        return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+      }
+
+      function lightenForDark(hex) {
+        const [r, g, b] = faceRgb(hex);
+        const mix = (v) => Math.min(255, Math.round(v + (255 - v) * 0.28));
+        return `#${[mix(r), mix(g), mix(b)].map((n) => n.toString(16).padStart(2, '0')).join('')}`;
+      }
+
+      function agentPal(agentId) {
+        const ag = AGENTS[agentId] || AGENTS.dev1;
+        const { face } = resolveFaceColors(ag.name, { faceColor: ag.faceColor });
+        const c = state.theme === 'dark' && faceLum(face) < 115 ? lightenForDark(face) : face;
+        return {
+          c,
+          soft: hexToRgba(c, state.theme === 'dark' ? 0.56 : 0.48),
+          wash: hexToRgba(c, state.theme === 'dark' ? 0.18 : 0.14),
+          faint: hexToRgba(c, state.theme === 'dark' ? 0.44 : 0.42),
+        };
+      }
+
+      /* 模式 2（Linear / Vercel 极简流）：异常区间彻底留白断开 + 极淡 0.9px 引导线 + 故障起点红色 × 圆点 */
+      function renderErrorDotSvg(cx, cy, r = 4.2) {
+        const arm = r * 0.4;
+        return `
+          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" fill="var(--err-bar)" stroke="var(--bg)" stroke-width="1.3" />
+          <path d="M ${(cx - arm).toFixed(1)} ${(cy - arm).toFixed(1)} L ${(cx + arm).toFixed(1)} ${(cy + arm).toFixed(1)} M ${(cx + arm).toFixed(1)} ${(cy - arm).toFixed(1)} L ${(cx - arm).toFixed(1)} ${(cy + arm).toFixed(1)}" stroke="#ffffff" stroke-width="1.2" stroke-linecap="round" />
+        `;
+      }
+
+      function renderErrorBreakSvg(x0, x1, y, withDot = true) {
+        return `
+          <line x1="${(x0 + 4).toFixed(1)}" y1="${y.toFixed(1)}" x2="${Math.max(x0 + 5, x1 - 1).toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--border-s)" stroke-width="0.9" stroke-dasharray="2 4" />
+          ${withDot ? renderErrorDotSvg(x0, y, 4.2) : ''}
+        `;
+      }
+
+      /* 统一微型阶段图例 SVG（细平头线条，对齐 shadcn.html 的纤细克制比例） */
+      function segGlyphSvg(type, pal, w = 18, h = 10) {
+        const cy = h / 2;
+        if (type === 'queued') {
+          return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="flex-shrink:0;"><line x1="0" y1="${cy}" x2="${w}" y2="${cy}" stroke="${pal.faint}" stroke-width="1.25" stroke-dasharray="1.8 3.4"/></svg>`;
+        }
+        if (type === 'running') {
+          return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="flex-shrink:0;"><line x1="0" y1="${cy}" x2="${w}" y2="${cy}" stroke="${pal.c}" stroke-width="1.7"/></svg>`;
+        }
+        if (type === 'waiting') {
+          return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="flex-shrink:0;"><line x1="0" y1="${cy}" x2="${w}" y2="${cy}" stroke="${pal.c}" stroke-width="1.5" stroke-dasharray="4.5 3.2"/></svg>`;
+        }
+        return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="flex-shrink:0;">
+          <line x1="8" y1="${cy}" x2="${w}" y2="${cy}" stroke="var(--border-s)" stroke-width="0.9" stroke-dasharray="2 3"/>
+          <circle cx="4.2" cy="${cy}" r="3.4" fill="var(--err-bar)" stroke="var(--bg)" stroke-width="0.9"/>
+          <path d="M2.9 ${cy - 1.3} 5.5 ${cy + 1.3}M5.5 ${cy - 1.3} 2.9 ${cy + 1.3}" stroke="#ffffff" stroke-width="1.05" stroke-linecap="round"/>
+        </svg>`;
+      }
+
+      const AGENT_ICON_SRCS = __AGENT_ICONS__;
+
+      function agentAvatarSvg(agentId, size = 28) {
+        const src = AGENT_ICON_SRCS[agentId] || AGENT_ICON_SRCS.dev1;
+        const iconPx = Math.round(size * 0.72);
+        return `<span style="width:${size}px;height:${size}px;border-radius:999px;background:#ffffff;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;overflow:hidden;"><img src="${src}" alt="" draggable="false" style="width:${iconPx}px;height:${iconPx}px;object-fit:contain;display:block;" /></span>`;
+      }
+
+      const STATUS_LABEL = {
+        done: '已完成',
+        running: '运行中',
+        verifying: '验收中',
+        waiting: '待你处理',
+        review_ready: '待你确认',
+        error: '执行出错',
+        todo: '待开始',
+      };
+
+      const SEG_META = {
+        queued:  { label: '排队等待', colorVar: 'var(--subtle)' },
+        running: { label: '运行推进', colorVar: '#2563eb' },
+        error:   { label: '执行出错', colorVar: 'var(--err-bar)' },
+        waiting: { label: '等你处理', colorVar: 'var(--warn-bar)' },
+      };
+
+      function initialData() {
+        return {
+          theme: 'light',
+          widthMode: 'wide',
+          scale: 'today', // all | week | today
+          interactivePos: 'top', // top（交互在上） | bottom（交互在下）
+          autoPlay: false,
+          autoStep: 0,
+          nextTaskSeq: 14,
+          nowMin: BASE_NOW,
+          hoverTaskId: null,
+          hoverSpecId: null,
+          pinnedSpecId: null,
+          hoverAgentId: null,
+          pinnedAgentId: null,
+          selectedId: null,
+          selectedAnchor: null,
+          justFinishedId: null,
+          camU0: 0,
+          camU1: 1,
+          lockedPreset: 'today',
+          toast: null,
+          specs: [
+            { id: 'sp-map',     name: '车辆聚合', color: 'blue',   direct: false },
+            { id: 'sp-pay',     name: '快捷支付', color: 'green',  direct: false },
+            { id: 'sp-dark',    name: '暗黑主题', color: 'purple', direct: false },
+            { id: 'sp-unlock',  name: '极速开锁', color: 'indigo', direct: false },
+            { id: 'sp-history', name: '骑行记录', color: 'teal',   direct: false },
+            { id: 'sp-battery', name: '电量监控', color: 'rose',   direct: false },
+            { id: 'direct',     name: '直接任务', color: 'slate',  direct: true  },
+          ],
+          // 每个任务用 segments 真实记录全生命周期的时间分段（to: null 表示持续到「此刻」）
+          tasks: [
+            {
+              id: '#01A', specId: 'sp-map', title: '地图瓦片与定位基座', role: '编码', agentId: 'dev1',
+              status: 'done', round: 1,
+              queuedAt: -99 * DAY + 9 * 60 + 40, startedAt: -99 * DAY + 10 * 60 + 15, finishedAt: -99 * DAY + 16 * 60 + 40,
+              segments: [
+                { type: 'queued',  from: -99 * DAY + 9 * 60 + 40,  to: -99 * DAY + 10 * 60 + 15, note: '排入执行队列' },
+                { type: 'running', from: -99 * DAY + 10 * 60 + 15, to: -99 * DAY + 14 * 60 + 20, note: '实现瓦片缓存与定位纠偏' },
+                { type: 'waiting', from: -99 * DAY + 14 * 60 + 20, to: -99 * DAY + 15 * 60 + 30, note: '等待确认定位权限文案' },
+                { type: 'running', from: -99 * DAY + 15 * 60 + 30, to: -99 * DAY + 16 * 60 + 40, note: '完成收尾与回归检查' },
+              ],
+              summary: '早期基座任务：接入矢量底图瓦片、定位纠偏与首屏定位。',
+            },
+            {
+              id: '#01B', specId: 'sp-map', title: '定位权限兜底策略', role: '编码', agentId: 'dev2',
+              status: 'done', round: 1,
+              queuedAt: -96 * DAY + 10 * 60, startedAt: -96 * DAY + 10 * 60 + 20, finishedAt: -96 * DAY + 14 * 60 + 10,
+              segments: [
+                { type: 'queued',  from: -96 * DAY + 10 * 60,      to: -96 * DAY + 10 * 60 + 20, note: '排队等待' },
+                { type: 'running', from: -96 * DAY + 10 * 60 + 20, to: -96 * DAY + 14 * 60 + 10, note: '完成无定位权限时的城市默认视图' },
+              ],
+              summary: '用户拒绝系统定位权限时降级至上次骑行城市并引导开启。',
+            },
+            {
+              id: '#01C', specId: 'sp-map', title: '矢量瓦片离线缓存', role: '编码', agentId: 'ops1',
+              status: 'done', round: 2,
+              queuedAt: -91 * DAY + 11 * 60, startedAt: -91 * DAY + 11 * 60 + 15, finishedAt: -91 * DAY + 18 * 60 + 30,
+              segments: [
+                { type: 'queued',  from: -91 * DAY + 11 * 60,      to: -91 * DAY + 11 * 60 + 15, note: '排队 15 分' },
+                { type: 'running', from: -91 * DAY + 11 * 60 + 15, to: -91 * DAY + 14 * 60 + 40, note: '接入 IndexedDB 分片缓存' },
+                { type: 'error',   from: -91 * DAY + 14 * 60 + 40, to: -91 * DAY + 15 * 60 + 50, note: 'Safari 隐私模式配额报错' },
+                { type: 'running', from: -91 * DAY + 15 * 60 + 50, to: -91 * DAY + 18 * 60 + 30, note: '增加内存 LRU 降级并通过' },
+              ],
+              summary: '完成弱网矢量瓦片离线缓存，首屏二次打开提速 62%。',
+            },
+            {
+              id: '#01D', specId: 'sp-map', title: '首屏渲染性能基线', role: '验收', agentId: 'rev1',
+              status: 'done', round: 1,
+              queuedAt: -84 * DAY + 14 * 60, startedAt: -84 * DAY + 14 * 60 + 10, finishedAt: -84 * DAY + 16 * 60 + 20,
+              segments: [
+                { type: 'queued',  from: -84 * DAY + 14 * 60,      to: -84 * DAY + 14 * 60 + 10, note: '排队 10 分' },
+                { type: 'running', from: -84 * DAY + 14 * 60 + 10, to: -84 * DAY + 16 * 60 + 20, note: '建立中低端机型帧率与白屏回归基线' },
+              ],
+              summary: '确认首屏 LCP < 1.2s、滑动帧率稳定 58fps。',
+            },
+            {
+              id: '#02A', specId: 'sp-pay', title: '支付网关协议接入', role: '编码', agentId: 'dev2',
+              status: 'done', round: 1,
+              queuedAt: -68 * DAY + 13 * 60 + 30, startedAt: -68 * DAY + 14 * 60, finishedAt: -67 * DAY + 11 * 60 + 20,
+              segments: [
+                { type: 'queued',  from: -68 * DAY + 13 * 60 + 30, to: -68 * DAY + 14 * 60,      note: '等待分配执行器' },
+                { type: 'running', from: -68 * DAY + 14 * 60,      to: -68 * DAY + 17 * 60 + 30, note: '联调免密代扣协议' },
+                { type: 'error',   from: -68 * DAY + 17 * 60 + 30, to: -68 * DAY + 19 * 60 + 40, note: '回调验签证书异常中断' },
+                { type: 'running', from: -68 * DAY + 19 * 60 + 40, to: -67 * DAY + 11 * 60 + 20, note: '替换证书并验证通过' },
+              ],
+              summary: '完成免密代扣签名与回调验签。',
+            },
+            {
+              id: '#02B', specId: 'sp-pay', title: '免密回调验签加固', role: '编码', agentId: 'ops1',
+              status: 'done', round: 1,
+              queuedAt: -58 * DAY + 10 * 60, startedAt: -58 * DAY + 10 * 60 + 15, finishedAt: -58 * DAY + 15 * 60 + 40,
+              segments: [
+                { type: 'queued',  from: -58 * DAY + 10 * 60,      to: -58 * DAY + 10 * 60 + 15, note: '排队等待' },
+                { type: 'running', from: -58 * DAY + 10 * 60 + 15, to: -58 * DAY + 13 * 60 + 50, note: '引入双向证书轮换校验' },
+                { type: 'waiting', from: -58 * DAY + 13 * 60 + 50, to: -58 * DAY + 14 * 60 + 40, note: '等待安全侧审批公钥指纹' },
+                { type: 'running', from: -58 * DAY + 14 * 60 + 40, to: -58 * DAY + 15 * 60 + 40, note: '完成压测归档' },
+              ],
+              summary: '支持证书无缝轮换，避免回调验签窗口期抖动。',
+            },
+            {
+              id: '#02C', specId: 'sp-pay', title: '订单幂等防重设计', role: '编码', agentId: 'dev1',
+              status: 'done', round: 1,
+              queuedAt: -49 * DAY + 15 * 60, startedAt: -49 * DAY + 15 * 60 + 12, finishedAt: -49 * DAY + 19 * 60 + 10,
+              segments: [
+                { type: 'queued',  from: -49 * DAY + 15 * 60,      to: -49 * DAY + 15 * 60 + 12, note: '排队等待' },
+                { type: 'running', from: -49 * DAY + 15 * 60 + 12, to: -49 * DAY + 19 * 60 + 10, note: '实现结算幂等键与弱网重复扣款拦截' },
+              ],
+              summary: '拦截连续点击与弱网重发造成的重复扣款风险。',
+            },
+            {
+              id: '#03A', specId: 'sp-unlock', title: '蓝牙握手状态机重构', role: '编码', agentId: 'dev1',
+              status: 'done', round: 1,
+              queuedAt: -7 * DAY + 9 * 60 + 10, startedAt: -7 * DAY + 9 * 60 + 30, finishedAt: -7 * DAY + 15 * 60 + 10,
+              segments: [
+                { type: 'queued',  from: -7 * DAY + 9 * 60 + 10, to: -7 * DAY + 9 * 60 + 30,  note: '排队等待' },
+                { type: 'running', from: -7 * DAY + 9 * 60 + 30, to: -7 * DAY + 15 * 60 + 10, note: '重构蓝牙握手与重连逻辑' },
+              ],
+              summary: '重构蓝牙连接状态机并压低重连延迟，上周已完成。',
+            },
+            {
+              id: '#03B', specId: 'sp-unlock', title: '弱网重连自动化用例', role: '验收', agentId: 'rev1',
+              status: 'done', round: 1,
+              queuedAt: -7 * DAY + 15 * 60 + 20, startedAt: -7 * DAY + 15 * 60 + 35, finishedAt: -7 * DAY + 18 * 60 + 10,
+              segments: [
+                { type: 'queued',  from: -7 * DAY + 15 * 60 + 20, to: -7 * DAY + 15 * 60 + 35, note: '等待状态机合入' },
+                { type: 'running', from: -7 * DAY + 15 * 60 + 35, to: -7 * DAY + 18 * 60 + 10, note: '补充 18 条弱网丢包自动化验收用例' },
+              ],
+              summary: '覆盖蓝牙断链、切后台、信号突变 18 条用例全部通过。',
+            },
+            {
+              id: '#03C', specId: 'sp-unlock', title: '开锁日志埋点上报', role: '编码', agentId: 'ops1',
+              status: 'done', round: 2,
+              queuedAt: -6 * DAY + 9 * 60 + 30, startedAt: -6 * DAY + 9 * 60 + 45, finishedAt: -6 * DAY + 13 * 60 + 20,
+              segments: [
+                { type: 'queued',  from: -6 * DAY + 9 * 60 + 30,  to: -6 * DAY + 9 * 60 + 45,  note: '排队 15 分' },
+                { type: 'running', from: -6 * DAY + 9 * 60 + 45,  to: -6 * DAY + 11 * 60 + 10, note: '接入耗时分段埋点' },
+                { type: 'error',   from: -6 * DAY + 11 * 60 + 10, to: -6 * DAY + 11 * 60 + 45, note: '批量压缩上报字段超长报错' },
+                { type: 'running', from: -6 * DAY + 11 * 60 + 45, to: -6 * DAY + 13 * 60 + 20, note: '精简字段结构并验证入库' },
+              ],
+              summary: '记录蓝牙扫描、握手、开锁响应三段耗时，支撑现网监控。',
+            },
+            {
+              id: '#03', specId: 'direct', title: '修复扫码闪屏', role: '编码', agentId: 'dev1',
+              status: 'done', round: 1,
+              queuedAt: -1 * DAY + 15 * 60 + 5, startedAt: -1 * DAY + 15 * 60 + 10, finishedAt: -1 * DAY + 15 * 60 + 28,
+              segments: [
+                { type: 'queued',  from: -1 * DAY + 15 * 60 + 5,  to: -1 * DAY + 15 * 60 + 10, note: '直接任务入队' },
+                { type: 'running', from: -1 * DAY + 15 * 60 + 10, to: -1 * DAY + 15 * 60 + 28, note: '修复冷启动相机层闪白' },
+              ],
+              summary: '直接任务：修复冷启动相机预览层闪白，昨天已完成。',
+            },
+            {
+              id: '#05A', specId: 'sp-dark', title: '夜间配色变量', role: '编码', agentId: 'dev1',
+              status: 'done', round: 3,
+              queuedAt: 13 * 60 + 6, startedAt: 13 * 60 + 10, finishedAt: 13 * 60 + 52,
+              segments: [
+                { type: 'queued',  from: 13 * 60 + 6,  to: 13 * 60 + 10, note: '等待分配执行器（4分）' },
+                { type: 'running', from: 13 * 60 + 10, to: 13 * 60 + 22, note: '第 1 轮生成暗黑语义变量' },
+                { type: 'error',   from: 13 * 60 + 22, to: 13 * 60 + 28, note: '地图底图色彩令牌冲突报错' },
+                { type: 'running', from: 13 * 60 + 28, to: 13 * 60 + 38, note: '第 2 轮修复令牌命名与暗色映射' },
+                { type: 'waiting', from: 13 * 60 + 38, to: 13 * 60 + 44, note: '等待用户确认深色底板对比度方案' },
+                { type: 'running', from: 13 * 60 + 44, to: 13 * 60 + 52, note: '按确认方案收尾并验收通过' },
+              ],
+              summary: '完整经历多段状态推进，今日 13:52 完成；滚轮放大或切至「今日」即可自动从 2 人组拆散。',
+            },
+            {
+              id: '#05B', specId: 'sp-dark', title: '暗色图标对比度校验', role: '验收', agentId: 'rev1',
+              status: 'done', round: 1,
+              queuedAt: 13 * 60 + 52, startedAt: 13 * 60 + 54, finishedAt: 14 * 60 + 4,
+              segments: [
+                { type: 'queued',  from: 13 * 60 + 52, to: 13 * 60 + 54, note: '等待夜间变量就绪' },
+                { type: 'running', from: 13 * 60 + 54, to: 14 * 60 + 4,  note: '校验 42 枚夜间图标 WCAG AA 对比度' },
+              ],
+              summary: '完成夜间模式全部图标与路线对比度验收，14:04 归位主线。',
+            },
+            // 今日待你确认：前期运行 + 末尾琥珀虚线等待用户确认
+            {
+              id: '#04', specId: 'sp-map', title: '地图车辆聚合', role: '编码', agentId: 'dev1',
+              status: 'review_ready', round: 1,
+              queuedAt: 13 * 60 + 2, startedAt: 13 * 60 + 8, finishedAt: null,
+              segments: [
+                { type: 'queued',  from: 13 * 60 + 2,  to: 13 * 60 + 8,  note: '等待空闲执行器' },
+                { type: 'running', from: 13 * 60 + 8,  to: 14 * 60 + 24, note: '完成网格聚合与图层展开，14 项边界测试通过' },
+                { type: 'waiting', from: 14 * 60 + 24, to: null,         note: '已交付结果，等待你最终确认完成' },
+              ],
+              summary: '已完成网格聚合与图层展开，14 项边界检查通过，等待你确认完成。',
+            },
+            // 今日含「运行 → 出错 → 修复重跑 → 待你确认」完整多段曲线！
+            {
+              id: '#07', specId: 'sp-pay', title: '快捷支付结算', role: '编码', agentId: 'dev2',
+              status: 'review_ready', round: 2,
+              queuedAt: 13 * 60 + 12, startedAt: 13 * 60 + 16, finishedAt: null,
+              segments: [
+                { type: 'queued',  from: 13 * 60 + 12, to: 13 * 60 + 16, note: '排入队列' },
+                { type: 'running', from: 13 * 60 + 16, to: 13 * 60 + 44, note: '第 1 轮实现快捷结算浮层' },
+                { type: 'error',   from: 13 * 60 + 44, to: 13 * 60 + 58, note: '沙箱支付回调超时导致测试失败' },
+                { type: 'running', from: 13 * 60 + 58, to: 14 * 60 + 30, note: '第 2 轮修复超时重试并调大主按钮' },
+                { type: 'waiting', from: 14 * 60 + 30, to: null,         note: '重新交付完成，等待你复核确认' },
+              ],
+              summary: '中途因沙箱回调超时失败 14 分钟，已自动定位并完成第 2 轮修复，当前待你确认。',
+            },
+            // 今日正在出错状态（红色短虚线直抵此刻！）
+            {
+              id: '#13', specId: 'sp-history', title: '离线轨迹断点续传', role: '编码', agentId: 'ops1',
+              status: 'error', round: 1,
+              queuedAt: 13 * 60 + 46, startedAt: 13 * 60 + 50, finishedAt: null,
+              errorMsg: '本地离线缓存分片写入触发存储配额异常，已中断 18 分钟，建议清理测试缓存后重试。',
+              segments: [
+                { type: 'queued',  from: 13 * 60 + 46, to: 13 * 60 + 50, note: '排队 4 分' },
+                { type: 'running', from: 13 * 60 + 50, to: 14 * 60 + 22, note: '实现离线分片持久化与续传队列' },
+                { type: 'error',   from: 14 * 60 + 22, to: null,         note: '写入配额异常，任务中断待介入' },
+              ],
+              summary: '轨迹续传逻辑在模拟断网压测时触发存储写入异常，当前处于出错状态。',
+            },
+            // 今日等待用户审批（琥珀流动虚线直抵此刻！）
+            {
+              id: '#12', specId: 'sp-battery', title: '蓝牙电量轮询', role: '编码', agentId: 'ops1',
+              status: 'waiting', round: 1,
+              queuedAt: 14 * 60 + 12, startedAt: 14 * 60 + 16, finishedAt: null,
+              segments: [
+                { type: 'queued',  from: 14 * 60 + 12, to: 14 * 60 + 16, note: '排队 4 分' },
+                { type: 'running', from: 14 * 60 + 16, to: 14 * 60 + 30, note: '完成后台电量采样调度' },
+                { type: 'waiting', from: 14 * 60 + 30, to: null,         note: '需你批准执行本机蓝牙模拟脚本' },
+              ],
+              summary: '联调助手已暂停，等待你批准运行本机蓝牙模拟脚本后继续。',
+            },
+            // 今日运行中（实线流光直抵此刻！）
+            {
+              id: '#10', specId: 'sp-unlock', title: '弱网蓝牙开锁', role: '编码', agentId: 'dev1',
+              status: 'running', round: 1,
+              queuedAt: 13 * 60 + 54, startedAt: 14 * 60 + 0, finishedAt: null,
+              segments: [
+                { type: 'queued',  from: 13 * 60 + 54, to: 14 * 60 + 0, note: '排队 6 分' },
+                { type: 'running', from: 14 * 60 + 0,  to: null,        note: '正在编写弱网三次退避重试逻辑' },
+              ],
+              summary: '正在编写弱网信号抖动的三次退避重试与超时兜底逻辑。',
+            },
+            // 今日验收中（实线流光直抵此刻）
+            {
+              id: '#09', specId: 'sp-dark', title: '暗黑模式验收', role: '验收', agentId: 'rev1',
+              status: 'verifying', round: 1, checks: '2/3',
+              queuedAt: 14 * 60 + 19, startedAt: 14 * 60 + 23, finishedAt: null,
+              segments: [
+                { type: 'queued',  from: 14 * 60 + 19, to: 14 * 60 + 23, note: '等待前置任务完成' },
+                { type: 'running', from: 14 * 60 + 23, to: null,         note: '自动化验收执行中（已通过 2/3）' },
+              ],
+              summary: '验收项 1、2 已通过，正在校验夜间底图无障碍对比度。',
+            },
+            // 待开始（起点为过去放入队列的时间，点线持续排队至此刻）
+            {
+              id: '#08', specId: 'sp-history', title: '轨迹长图分享', role: '编码', agentId: 'dev2',
+              status: 'todo', round: 1,
+              queuedAt: 14 * 60 + 22, startedAt: null, finishedAt: null,
+              segments: [{ type: 'queued', from: 14 * 60 + 22, to: null, note: '14:22 放入队列，等待启动' }],
+              summary: '待开始：14:22 放入队列，等待轨迹续传稳定后启动，也可点击立即开始。',
+            },
+            {
+              id: '#11', specId: 'direct', title: '导出骑行账单', role: '编码', agentId: 'dev2',
+              status: 'todo', round: 1,
+              queuedAt: 13 * 60 + 58, startedAt: null, finishedAt: null,
+              segments: [{ type: 'queued', from: 13 * 60 + 58, to: null, note: '13:58 放入队列，直接任务待启动' }],
+              summary: '直接任务：13:58 放入队列，导出月度骑行费用明细，当前排队等待启动。',
+            },
+          ],
+        };
+      }
+
+      let state = initialData();
+      let toastTimer = null;
+      let autoTimer = null;
+      const completingTimers = new Map();
+
+      const shell = document.getElementById('shell');
+      const panel = document.getElementById('panel');
+      const clockPill = document.getElementById('clockPill');
+      const zoomBadgeMount = document.getElementById('zoomBadgeMount');
+      const autoBtn = document.getElementById('autoBtn');
+      const autoBtnLabel = document.getElementById('autoBtnLabel');
+      const inboxStrip = document.getElementById('inboxStrip');
+      const timelineWrap = document.getElementById('timelineWrap');
+      const axisRow = document.getElementById('axisRow');
+      const graphStage = document.getElementById('graphStage');
+      const cursorGuide = document.getElementById('cursorGuide');
+      const graphSvg = document.getElementById('graphSvg');
+      const graphNodes = document.getElementById('graphNodes');
+      let zoomAnimRaf = null;
+      const specPills = document.getElementById('specPills');
+      const agentRoster = document.getElementById('agentRoster');
+      const statSummary = document.getElementById('statSummary');
+      const hoverMount = document.getElementById('hoverMount');
+      const popoverMount = document.getElementById('popoverMount');
+      const toastMount = document.getElementById('toastMount');
+
+      const CHECK_SVG = '<svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 8.4 6.6 11.6 12.8 4.6"/></svg>';
+      const CHECK_MINI_SVG = '<svg width="8.5" height="8.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 8.4 6.6 11.6 12.8 4.6"/></svg>';
+      const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const specOf = (id) => state.specs.find((s) => s.id === id) || state.specs[0];
+
+      function fmtHm(t) {
+        const mod = ((Math.floor(t) % DAY) + DAY) % DAY;
+        const hh = String(Math.floor(mod / 60)).padStart(2, '0');
+        const mm = String(mod % 60).padStart(2, '0');
+        return `${hh}:${mm}`;
+      }
+
+      function fmtClock(t) {
+        const dayIdx = Math.floor(t / DAY);
+        const d = new Date(2026, 11, 26 + dayIdx);
+        return `${d.getMonth() + 1}月${d.getDate()}日 ${fmtHm(t)}`;
+      }
+
+      function isZh() {
+        return state.lang !== 'en';
+      }
+
+      const MONTH_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+      function fmtTime(t) {
+        if (t == null) return '-';
+        const nowDay = Math.floor(state.nowMin / DAY);
+        const dayIdx = Math.floor(t / DAY);
+        const daysAgo = nowDay - dayIdx;
+        const hm = fmtHm(t);
+        if (daysAgo === 0) return hm;
+        if (daysAgo === 1) return isZh() ? `昨天 ${hm}` : `Yesterday ${hm}`;
+        if (daysAgo > 1 && daysAgo <= 10) return isZh() ? `${daysAgo}天前` : `${daysAgo}d ago`;
+        const d = new Date(2026, 11, 26 + dayIdx);
+        if (!isZh()) {
+          return daysAgo < 0
+            ? `${d.getMonth() + 1}/${d.getDate()} ${hm}`
+            : `${d.getMonth() + 1}/${d.getDate()}`;
+        }
+        return daysAgo < 0
+          ? `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`
+          : `${d.getMonth() + 1}月${d.getDate()}日`;
+      }
+
+      function fmtTickHm(t) {
+        const nowDay = Math.floor(state.nowMin / DAY);
+        const dayIdx = Math.floor(t / DAY);
+        const hm = fmtHm(t);
+        if (dayIdx === nowDay) return hm;
+        const d = new Date(2026, 11, 26 + dayIdx);
+        return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+      }
+
+      function fmtMonthTick(t) {
+        const d = new Date(2026, 11, 26 + Math.floor(t / DAY));
+        return isZh() ? `${d.getMonth() + 1}月` : MONTH_EN[d.getMonth()];
+      }
+
+      function fmtDayTick(t) {
+        const d = new Date(2026, 11, 26 + Math.floor(t / DAY));
+        return `${d.getMonth() + 1}/${d.getDate()}`;
+      }
+
+      function fmtDur(m) {
+        const v = Math.max(1, Math.round(m));
+        if (!isZh()) {
+          if (v < 60) return `${v}m`;
+          const h = Math.floor(v / 60);
+          const r = v % 60;
+          if (h < 24) return r ? `${h}h ${r}m` : `${h}h`;
+          const d = Math.floor(h / 24);
+          const rh = h % 24;
+          return rh ? `${d}d ${rh}h` : `${d}d`;
+        }
+        if (v < 60) return `${v}分`;
+        const h = Math.floor(v / 60);
+        const r = v % 60;
+        if (h < 24) return r ? `${h}时${r}分` : `${h}小时`;
+        const d = Math.floor(h / 24);
+        const rh = h % 24;
+        return rh ? `${d}天${rh}时` : `${d}天`;
+      }
+
+      /* 统计某个任务各状态（排队 / 运行 / 出错 / 等你）的累计时长 */
+      function computeBreakdown(t) {
+        const totals = { queued: 0, running: 0, error: 0, waiting: 0 };
+        t.segments.forEach((s) => {
+          const end = s.to ?? state.nowMin;
+          const d = Math.max(0, end - s.from);
+          if (totals[s.type] != null) totals[s.type] += d;
+        });
+        const activeTotal = Math.max(1, totals.queued + totals.running + totals.error + totals.waiting);
+        return { totals, activeTotal };
+      }
+
+      function currentSegDur(t) {
+        const last = t.segments[t.segments.length - 1];
+        if (!last) return 0;
+        return Math.max(1, (last.to ?? state.nowMin) - last.from);
+      }
+
+      function specIcon(spec, size = 12) {
+        if (spec.direct) {
+          return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="var(--subtle)" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12h6"/></svg>`;
+        }
+        return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="2"><circle cx="12" cy="4.5" r="2.5"/><path d="m10.2 6.3-3.9 3.9"/><circle cx="4.5" cy="12" r="2.5"/><path d="M7 12h10"/><circle cx="19.5" cy="12" r="2.5"/><path d="m13.8 17.7 3.9-3.9"/><circle cx="12" cy="19.5" r="2.5"/></svg>`;
+      }
+
+      function notify() {
+        // 嵌入官网时不弹出底部提示条
+      }
+
+      /* ============================================================
+         单一连续对数时间轴（第 1 个任务所在日期 00:00 → 此刻）
+         - 越早压缩刻度越粗，越近展开刻度越细
+         - 「全周期 / 近 7 天 / 今日」仅为快捷镜头跳转预设，滚轮缩放与拖拽可自由跨越所有时间段
+         ============================================================ */
+      const BASE_ORIGIN_DATE = new Date(2026, 11, 26);
+      const UNIFIED_TAU = 12;
+      const MIN_VIS_MIN = 60; // 缩放最细下限：60 分钟视野（对应 10 分钟级刻度）；最粗上限为全周期按月刻度
+
+      function toCalendarDate(t) {
+        return new Date(2026, 11, 26 + Math.floor(t / DAY));
+      }
+
+      function getEarliestTaskMidnight() {
+        let earliest = state.nowMin - DAY;
+        state.tasks.forEach((t) => {
+          const first = t.segments[0]?.from ?? t.queuedAt;
+          if (first != null && first < earliest) earliest = first;
+        });
+        return Math.floor(earliest / DAY) * DAY;
+      }
+
+      function getUnifiedSpace() {
+        const now = state.nowMin;
+        const nowDay = Math.floor(now / DAY);
+        const todayMid = nowDay * DAY;
+        const weekMid = (nowDay - 7) * DAY;
+        const baseMinT = getEarliestTaskMidnight();
+        const baseSpan = Math.max(1, now - baseMinT);
+        const denom = Math.log(1 + baseSpan / UNIFIED_TAU);
+        const tToBaseU = (t) => {
+          const dt = Math.max(0, Math.min(baseSpan, now - t));
+          return 1 - Math.log(1 + dt / UNIFIED_TAU) / denom;
+        };
+        const baseUToT = (bu) => {
+          const frac = Math.max(0, Math.min(1, 1 - bu));
+          return now - UNIFIED_TAU * (Math.exp(frac * denom) - 1);
+        };
+        return { now, nowDay, todayMid, weekMid, baseMinT, baseSpan, denom, tToBaseU, baseUToT };
+      }
+
+      function clampCamRange(u0, u1, anchorFrac = 0.5) {
+        const sp = getUnifiedSpace();
+        let a = Math.max(0, Math.min(1, u0));
+        let b = Math.max(a, Math.min(1, u1));
+        if (b - a >= 0.996) return [0, 1];
+        const t0 = sp.baseUToT(a);
+        const t1 = sp.baseUToT(b);
+        const minSpan = Math.min(MIN_VIS_MIN, sp.baseSpan);
+        if (t1 - t0 < minSpan) {
+          const anchorT = t0 + (t1 - t0) * anchorFrac;
+          let nt0 = anchorT - minSpan * anchorFrac;
+          let nt1 = nt0 + minSpan;
+          if (nt0 < sp.baseMinT) { nt0 = sp.baseMinT; nt1 = Math.min(sp.now, nt0 + minSpan); }
+          if (nt1 > sp.now) { nt1 = sp.now; nt0 = Math.max(sp.baseMinT, nt1 - minSpan); }
+          a = sp.tToBaseU(nt0);
+          b = sp.tToBaseU(nt1);
+        }
+        return [a, b];
+      }
+
+      function getPresetCamRange(preset) {
+        const sp = getUnifiedSpace();
+        if (preset === 'today') return [sp.tToBaseU(sp.todayMid), 1];
+        if (preset === 'week') return [sp.tToBaseU(sp.weekMid), 1];
+        return [0, 1];
+      }
+
+      function detectMatchedPreset() {
+        if (state.camU1 < 0.995) return null;
+        for (const p of ['all', 'week', 'today']) {
+          const [p0] = getPresetCamRange(p);
+          if (Math.abs(state.camU0 - p0) < 0.014) return p;
+        }
+        return null;
+      }
+
+      function getScaleConfig(NOW_X = 958) {
+        const sp = getUnifiedSpace();
+        const { now, todayMid, baseMinT, tToBaseU, baseUToT } = sp;
+        const uLeft = Math.min(0.22, Math.max(0.085, 84 / Math.max(360, NOW_X)));
+
+        if (state.lockedPreset && !zoomAnimRaf) {
+          const [p0, p1] = getPresetCamRange(state.lockedPreset);
+          state.camU0 = p0;
+          state.camU1 = p1;
+        }
+
+        // 统一镜头窗口 [camU0, camU1]：受 [最细 60分(10分刻度), 最粗全周期(按月刻度)] 约束
+        const [camU0, camU1] = clampCamRange(state.camU0, state.camU1, 0.5);
+        state.camU0 = camU0;
+        state.camU1 = camU1;
+        const camSpan = Math.max(0.00001, camU1 - camU0);
+        const isZoomed = camSpan < 0.998;
+        const isAtNow = camU1 >= 0.999;
+
+        const tToU = (t) => uLeft + (1 - uLeft) * ((tToBaseU(t) - camU0) / camSpan);
+        const uToT = (u) => {
+          const frac = (u - uLeft) / (1 - uLeft);
+          return baseUToT(camU0 + frac * camSpan);
+        };
+
+        const visMinT = baseUToT(camU0);
+        const visMaxT = baseUToT(camU1);
+        const visSpan = Math.max(1, visMaxT - visMinT);
+        const isTodayOnly = visMinT >= todayMid - 1 && isAtNow;
+
+        // 自右向左自适应生成自然刻度，强制左移步长单调变粗（缩放越深自动细化至日 / 时 / 分）
+        const tToX = (t) => tToU(t) * NOW_X;
+        const xToT = (x) => uToT(x / NOW_X);
+        const minPx = NOW_X < 560 ? 58 : 72;
+        const leftX = uLeft * NOW_X;
+        const rightLimitX = NOW_X - 72;
+
+        const rightToLeft = [];
+        let cursorX = rightLimitX;
+        let guard = 0;
+        let minStepMin = 0;
+
+        while (cursorX > leftX + minPx * 0.72 && guard++ < 48) {
+          const tCur = xToT(cursorX);
+          const tLeft = xToT(Math.max(leftX, cursorX - minPx));
+          const dtSlot = Math.max(minStepMin, tCur - tLeft);
+
+          let snappedT = tCur;
+          let label = '';
+          let isIntraday = false;
+
+          if (dtSlot >= 18 * DAY) {
+            // 最粗粒度封顶为按月（永不跳成季度/年；跨年时附带年份如 25/12月）
+            const d = toCalendarDate(tCur);
+            const firstOfMonth = Math.round((new Date(d.getFullYear(), d.getMonth(), 1) - BASE_ORIGIN_DATE) / 86400000) * DAY;
+            snappedT = firstOfMonth;
+            const nowYear = toCalendarDate(now).getFullYear();
+            label = d.getFullYear() !== nowYear
+              ? (isZh() ? `${String(d.getFullYear()).slice(-2)}/${d.getMonth() + 1}月` : `${MONTH_EN[d.getMonth()]} '${String(d.getFullYear()).slice(-2)}`)
+              : fmtMonthTick(snappedT);
+            minStepMin = Math.max(minStepMin, 28 * DAY);
+          } else if (dtSlot >= 3.5 * DAY) {
+            const stepD = dtSlot >= 8 * DAY ? 7 : dtSlot >= 5 * DAY ? 5 : 3;
+            snappedT = Math.floor(Math.floor(tCur / DAY) / stepD) * stepD * DAY;
+            label = fmtDayTick(snappedT);
+            minStepMin = Math.max(minStepMin, stepD * DAY);
+          } else if (dtSlot >= 0.45 * DAY) {
+            const stepD = dtSlot >= 1.5 * DAY ? 2 : 1;
+            snappedT = Math.floor(Math.floor(tCur / DAY) / stepD) * stepD * DAY;
+            label = fmtDayTick(snappedT);
+            minStepMin = Math.max(minStepMin, stepD * DAY);
+          } else {
+            // 最细刻度封顶为 10 分钟级（10 / 20 / 30 / 60 / 120 / 240 / 360 分钟）
+            const steps = [10, 20, 30, 60, 120, 240, 360];
+            const stepMin = steps.find((s) => s >= dtSlot * 0.85) || 360;
+            const dayBase = Math.floor(tCur / DAY) * DAY;
+            const inDay = tCur - dayBase;
+            snappedT = dayBase + Math.floor(inDay / stepMin) * stepMin;
+            isIntraday = true;
+            const isMidnight = Math.abs(snappedT - dayBase) < 0.5;
+            label = (isMidnight && !isTodayOnly) ? fmtDayTick(snappedT) : fmtHm(snappedT);
+            minStepMin = Math.max(minStepMin, stepMin);
+          }
+
+          if (snappedT <= visMinT) break;
+          const sx = tToX(snappedT);
+          const prevX = rightToLeft.length ? rightToLeft[rightToLeft.length - 1].x : NOW_X - 48;
+          if (sx <= rightLimitX && prevX - sx >= minPx * 0.78 && sx - leftX >= minPx * 0.7) {
+            if (!rightToLeft.length || rightToLeft[rightToLeft.length - 1].t !== snappedT) {
+              rightToLeft.push({ t: snappedT, x: sx, label, isIntraday });
+            }
+            cursorX = sx - minPx * 0.92;
+          } else {
+            cursorX -= minPx * 0.55;
+          }
+        }
+
+        const originLabel = isTodayOnly
+          ? fmtHm(visMinT)
+          : (visSpan <= 1.2 * DAY ? `${fmtDayTick(visMinT)} ${fmtHm(visMinT)}` : fmtDayTick(visMinT));
+        const ticks = [{ t: visMinT, x: leftX, label: originLabel, isIntraday: isTodayOnly }, ...rightToLeft.reverse()];
+
+        // 跨越午夜进入今日时刻但未单独标注当天日期时，给第一个今日时刻补日期前缀避免歧义
+        if (!isTodayOnly && visMinT < todayMid && visMaxT > todayMid) {
+          const todayLabel = fmtDayTick(todayMid);
+          const hasTodayDate = ticks.some((tk) => tk.label === todayLabel);
+          if (!hasTodayDate) {
+            const firstTodayTick = ticks.find((tk) => tk.t >= todayMid && tk.isIntraday);
+            if (firstTodayTick) {
+              const todayX = tToX(todayMid);
+              const idxFirst = ticks.indexOf(firstTodayTick);
+              const prevTick = ticks[idxFirst - 1];
+              if (prevTick && todayX - prevTick.x >= 46 && firstTodayTick.x - todayX >= 46) {
+                ticks.splice(idxFirst, 0, { t: todayMid, x: todayX, label: todayLabel, isIntraday: false });
+              } else {
+                firstTodayTick.label = `${todayLabel} ${firstTodayTick.label}`;
+              }
+            }
+          }
+        }
+
+        return {
+          minT: visMinT, maxT: visMaxT, baseMinT, now, uLeft, leftX,
+          camU0, camU1, camSpan, isZoomed, isAtNow, visSpan,
+          tToBaseU, baseUToT, tToU, uToT, ticks,
+        };
+      }
+
+      function mapTimeToU(t, cfg) {
+        return cfg.tToU(t);
+      }
+
+      /* 结束当前开放段并追加新状态段 */
+      function transitionSegment(t, newType, note) {
+        const last = t.segments[t.segments.length - 1];
+        if (last && last.to == null) last.to = state.nowMin;
+        if (newType) {
+          t.segments.push({ type: newType, from: state.nowMin, to: null, note });
+        }
+      }
+
+      /* 启动「完成归位主线」三段动画：连主线此刻 → 加入点沿分支流光 → 流光结束合并至主线 */
+      function startCompleteTask(t, msg) {
+        if (!t || t.status === 'done' || t.completing) return;
+        transitionSegment(t, null);
+        t.finishedAt = state.nowMin;
+        t.completing = {
+          startedAt: performance.now(),
+          prevStatus: t.status,
+          finishedAt: state.nowMin,
+        };
+        if (msg) notify(msg);
+        if (completingTimers.has(t.id)) clearTimeout(completingTimers.get(t.id));
+        const timer = setTimeout(() => {
+          completingTimers.delete(t.id);
+          if (!state.tasks.includes(t)) return;
+          delete t.completing;
+          t.status = 'done';
+          renderAll();
+        }, 1260);
+        completingTimers.set(t.id, timer);
+      }
+
+      /* 纯任务管理操作 */
+      function runAction(id, act) {
+        const t = state.tasks.find((x) => x.id === id);
+        if (!t) return;
+        if (act === 'approve') {
+          transitionSegment(t, 'running', '已获批准，恢复运行推进');
+          t.status = 'running';
+          notify(`已批准「${t.title}」继续运行`);
+        } else if (act === 'retry') {
+          transitionSegment(t, 'running', '已处理异常并重新启动运行');
+          t.status = 'running';
+          t.errorMsg = null;
+          t.round += 1;
+          notify(`「${t.title}」已开始第 ${t.round} 轮重试`);
+        } else if (act === 'confirm') {
+          startCompleteTask(t, `「${t.title}」已确认完成，正在归位需求主线`);
+        } else if (act === 'start') {
+          transitionSegment(t, 'running', '手动启动运行');
+          t.status = 'running';
+          t.startedAt = state.nowMin;
+          notify(`「${t.title}」已开始运行`);
+        } else if (act === 'submit') {
+          transitionSegment(t, 'waiting', '已完成阶段执行，等待你确认');
+          t.status = 'review_ready';
+          notify(`「${t.title}」已进入待你确认`);
+        } else if (act === 'rework') {
+          transitionSegment(t, 'running', `第 ${t.round + 1} 轮打回修改中`);
+          t.status = 'running';
+          t.round += 1;
+          notify(`「${t.title}」已打回进入第 ${t.round} 轮修改`);
+        }
+        state.selectedId = null;
+        state.selectedAnchor = null;
+        state.hoverTaskId = null;
+        hoverMount.innerHTML = '';
+        renderAll();
+      }
+
+      /* 顶部纯「待你处理」极简条（出错 > 等待处理 > 待你确认；绝不含待开始） */
+      function renderInbox() {
+        const pri = { error: 0, waiting: 1, review_ready: 2 };
+        const urgent = state.tasks
+          .filter((t) => !t.completing && pri[t.status] != null)
+          .sort((a, b) => pri[a.status] - pri[b.status]);
+
+        if (!urgent.length) {
+          inboxStrip.innerHTML = `<span class="inbox-label">待你处理 <span class="pill">0</span></span><span style="font-size:12px;color:var(--subtle);">当前无阻塞、异常或待确认任务</span>`;
+          return;
+        }
+        inboxStrip.innerHTML = `
+          <span class="inbox-label">待你处理 <span class="pill tabular">${urgent.length}</span></span>
+          <div class="inbox-chips">
+            ${urgent.map((t) => {
+              const d = currentSegDur(t);
+              const ap = agentPal(t.agentId);
+              const isErr = t.status === 'error';
+              const isWait = t.status === 'waiting';
+              const timeText = isErr ? `已出错 ${fmtDur(d)}` : isWait ? `已等你 ${fmtDur(d)}` : `待确认 ${fmtDur(d)}`;
+              const btnCls = isErr ? 'btn-danger' : isWait ? 'btn-amber' : 'btn-primary';
+              const btnAct = isErr ? 'retry' : isWait ? 'approve' : 'confirm';
+              const btnTxt = isErr ? '重试' : isWait ? '批准' : '确认完成';
+
+              return `
+                <div class="inbox-chip" style="border-color:${ap.soft};" data-inbox-open="${t.id}">
+                  <span class="ag-mini-av" style="width:17px;height:17px;border:1.5px solid ${ap.c};">${agentAvatarSvg(t.agentId, 17)}</span>
+                  <span style="font-weight:550;">${esc(t.title)}</span>
+                  <span class="inbox-chip-time tabular">${timeText}</span>
+                  <button class="btn ${btnCls} btn-xs" type="button" data-inbox-act="${btnAct}" data-task-id="${t.id}">${btnTxt}</button>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+        inboxStrip.querySelectorAll('[data-inbox-open]').forEach((el) => {
+          el.onmouseenter = () => {
+            if (state.selectedId) return;
+            state.hoverTaskId = el.dataset.inboxOpen;
+            renderGraphOnlyHighlight(el.dataset.inboxOpen);
+          };
+          el.onmouseleave = () => {
+            if (state.selectedId) return;
+            state.hoverTaskId = null;
+            renderGraphOnlyHighlight(null);
+          };
+          el.onclick = () => openPopover(el.dataset.inboxOpen, el);
+        });
+        inboxStrip.querySelectorAll('[data-inbox-act]').forEach((b) => {
+          b.onclick = (e) => { e.stopPropagation(); runAction(b.dataset.taskId, b.dataset.inboxAct); };
+        });
+      }
+
+      /* 底部规划色标 + 智能体头像筛选条 */
+      function renderSpecLegend() {
+        const activeSpec = state.pinnedSpecId || state.hoverSpecId;
+        const activeAgent = state.pinnedAgentId || state.hoverAgentId;
+
+        specPills.innerHTML = state.specs.map((sp) => `
+          <button class="spec-pill ${state.pinnedSpecId === sp.id ? 'is-pinned' : ''}" type="button" data-spec-pill="${sp.id}">
+            ${specIcon(sp, 11.5)}<span>${esc(sp.name)}</span>
+          </button>
+        `).join('');
+
+        specPills.querySelectorAll('[data-spec-pill]').forEach((b) => {
+          const sid = b.dataset.specPill;
+          b.onmouseenter = () => { state.hoverSpecId = sid; renderGraphOnlyHighlight(null); };
+          b.onmouseleave = () => { state.hoverSpecId = null; renderGraphOnlyHighlight(null); };
+          b.onclick = () => {
+            state.pinnedSpecId = state.pinnedSpecId === sid ? null : sid;
+            if (state.pinnedSpecId) state.pinnedAgentId = null;
+            renderSpecLegend();
+            renderGraphOnlyHighlight(null);
+          };
+        });
+
+        agentRoster.innerHTML = Object.values(AGENTS).map((ag) => {
+          const ap = agentPal(ag.id);
+          return `
+            <button class="agent-pill ${state.pinnedAgentId === ag.id ? 'is-pinned' : ''}" type="button"
+              data-agent-pill="${ag.id}" title="${esc(ag.name)} · ${esc(ag.role)}（悬停高亮，点击筛选）">
+              <span class="ag-mini-av" style="border:1.8px solid ${ap.c};">${agentAvatarSvg(ag.id, 18)}</span>
+              <span>${esc(ag.name)}</span>
+              <span style="width:7px;height:7px;border-radius:999px;background:${ap.c};flex-shrink:0;"></span>
+            </button>
+          `;
+        }).join('');
+
+        agentRoster.querySelectorAll('[data-agent-pill]').forEach((b) => {
+          const aid = b.dataset.agentPill;
+          b.onmouseenter = () => { state.hoverAgentId = aid; renderGraphOnlyHighlight(null); };
+          b.onmouseleave = () => { state.hoverAgentId = null; renderGraphOnlyHighlight(null); };
+          b.onclick = () => {
+            state.pinnedAgentId = state.pinnedAgentId === aid ? null : aid;
+            if (state.pinnedAgentId) state.pinnedSpecId = null;
+            renderSpecLegend();
+            renderGraphOnlyHighlight(null);
+          };
+        });
+
+        const doneCnt = state.tasks.filter((t) => t.status === 'done').length;
+        const errCnt = state.tasks.filter((t) => t.status === 'error').length;
+        const waitCnt = state.tasks.filter((t) => t.status === 'waiting' || t.status === 'review_ready').length;
+        const runCnt = state.tasks.filter((t) => t.status === 'running' || t.status === 'verifying').length;
+        statSummary.textContent = activeAgent
+          ? `已聚焦「${AGENTS[activeAgent].name}」的任务`
+          : activeSpec
+          ? `已聚焦「${specOf(activeSpec).name}」`
+          : `已完成 ${doneCnt} · 运行 ${runCnt} · 待处理 ${waitCnt}${errCnt ? ` · 出错 ${errCnt}` : ''}`;
+      }
+
+      let lastRenderCtx = null;
+
+      /* ============================================================
+         核心渲染：加粗彩色主线（已完成任务直接以头像节点落在主线上）
+         + 仅未完成任务向下展开多段状态轨迹 + 悬停主线头像高亮各阶段区间
+         ============================================================ */
+      function renderGraph() {
+        const W = Math.max(460, graphStage.clientWidth || 920);
+        // 去掉未来区域，此刻紧贴时间轴最右端（预留 22px 给头像光环呼吸）
+        const NOW_X = Math.max(360, W - 22);
+        const cfg = getScaleConfig(NOW_X);
+        const uToX = (u) => Math.round(u * NOW_X);
+        const tToX = (t) => uToX(mapTimeToU(t, cfg));
+
+        // 顶部时间刻度尺（仅保留月份 / 日期 / 小时分钟 + 悬停锚点读数）
+        const rightBadgeText = cfg.isAtNow
+          ? `${isZh() ? '此刻' : 'Now'} ${fmtTime(state.nowMin)}`
+          : (cfg.visSpan <= 1.2 * DAY ? `${fmtDayTick(cfg.maxT)} ${fmtHm(cfg.maxT)}` : fmtDayTick(cfg.maxT));
+        axisRow.innerHTML = `
+          ${cfg.ticks.map((tk) => `<span class="axis-tick mono" style="left:${tToX(tk.t)}px;">${tk.label}</span>`).join('')}
+          <span class="cursor-readout mono" id="cursorReadout"></span>
+          <span class="now-badge mono" style="left:${Math.min(W, NOW_X + 14)}px;">${rightBadgeText}</span>
+        `;
+
+        timelineWrap.classList.toggle('is-zoomed', cfg.isZoomed);
+
+        // 拆分：1) 可见区间内的已完成任务（间距 < 30px 自动叠成纯视觉头像组；缩放后自动拆散）
+        const doneItems = state.tasks
+          .filter((t) => t.status === 'done' && (t.finishedAt ?? state.nowMin) >= cfg.minT - 0.5 && (t.finishedAt ?? state.nowMin) <= cfg.maxT + 0.5)
+          .sort((a, b) => a.finishedAt - b.finishedAt)
+          .map((t) => ({ task: t, trueEndX: tToX(t.finishedAt), nodeX: tToX(t.finishedAt) }));
+
+        const CLUSTER_GAP = 24;
+        const doneGroups = [];
+        doneItems.forEach((d) => {
+          const rawX = Math.max(90, Math.min(NOW_X, d.trueEndX));
+          d.rawX = rawX;
+          d.baseU = cfg.tToBaseU(d.task.finishedAt);
+          const prev = doneGroups[doneGroups.length - 1];
+          if (prev && rawX - prev.maxX < CLUSTER_GAP) {
+            prev.items.push(d);
+            prev.maxX = rawX;
+            prev.anchorX = Math.round((prev.minX + prev.maxX) / 2);
+          } else {
+            doneGroups.push({
+              id: `grp-${doneGroups.length}`,
+              items: [d],
+              minX: rawX,
+              maxX: rawX,
+              anchorX: rawX,
+            });
+          }
+        });
+        for (let i = doneGroups.length - 2; i >= 0; i--) {
+          const wCur = doneGroups[i].items.length > 1 ? 42 : 24;
+          const wNxt = doneGroups[i + 1].items.length > 1 ? 42 : 24;
+          const need = Math.round((wCur + wNxt) / 2) + 6;
+          if (doneGroups[i + 1].anchorX - doneGroups[i].anchorX < need) {
+            doneGroups[i].anchorX = Math.max(90, doneGroups[i + 1].anchorX - need);
+          }
+        }
+        const doneNodeMap = new Map();
+        const doneGroupMap = new Map();
+        doneGroups.forEach((g) => {
+          g.minBaseU = Math.min(...g.items.map((x) => x.baseU));
+          g.maxBaseU = Math.max(...g.items.map((x) => x.baseU));
+          doneGroupMap.set(g.id, g);
+          g.items.forEach((d) => {
+            d.nodeX = g.items.length === 1 ? g.anchorX : d.rawX;
+            d.groupId = g.items.length > 1 ? g.id : null;
+            doneNodeMap.set(d.task.id, d);
+          });
+        });
+
+        const activeVisible = state.tasks
+          .filter((t) => t.status !== 'done')
+          .map((t) => {
+            const rawFirstT = t.segments[0]?.from ?? t.queuedAt;
+            const lastSeg = t.segments[t.segments.length - 1];
+            const isHaltedErr = t.status === 'error' && lastSeg && lastSeg.type === 'error' && lastSeg.to == null;
+            const rawLastT = isHaltedErr ? lastSeg.from : state.nowMin;
+            if (rawLastT < cfg.minT || rawFirstT > cfg.maxT) return null;
+            const entryClippedLeft = rawFirstT < cfg.minT;
+            const tipClippedRight = rawLastT > cfg.maxT;
+            const firstT = Math.max(cfg.minT, rawFirstT);
+            const lastT = Math.min(cfg.maxT, rawLastT);
+            let x0 = tToX(firstT);
+            let x1 = tToX(lastT);
+            if (!entryClippedLeft && !tipClippedRight && x1 - x0 < 34) x0 = Math.max(86, x1 - 34);
+            return { task: t, x0, x1, firstT, lastT, isHaltedErr, entryClippedLeft, tipClippedRight, span0: x0 - 20, span1: x1 + 18 };
+          })
+          .filter(Boolean);
+
+        const isInteractive = (st) => ['review_ready', 'waiting', 'error'].includes(st);
+        const upperItems = state.interactivePos === 'top'
+          ? activeVisible.filter((it) => isInteractive(it.task.status))
+          : [];
+        const lowerItems = state.interactivePos === 'top'
+          ? activeVisible.filter((it) => !isInteractive(it.task.status))
+          : [...activeVisible];
+
+        const upperRank = { review_ready: 0, waiting: 1, error: 2 };
+        const lowerRank = { review_ready: 0, waiting: 1, error: 2, running: 3, verifying: 4, todo: 5 };
+        upperItems.sort((a, b) => (upperRank[a.task.status] - upperRank[b.task.status]) || (a.span0 - b.span0));
+        lowerItems.sort((a, b) => (lowerRank[a.task.status] - lowerRank[b.task.status]) || (a.span0 - b.span0));
+
+        function packRails(items) {
+          const rails = [];
+          items.forEach((item) => {
+            let chosen = -1;
+            for (let r = 0; r < rails.length; r++) {
+              const conflict = rails[r].some(([a, b]) => !(item.span1 + 14 < a || item.span0 - 14 > b));
+              if (!conflict) { chosen = r; break; }
+            }
+            if (chosen === -1) { chosen = rails.length; rails.push([]); }
+            rails[chosen].push([item.span0, item.span1]);
+            item.railIdx = chosen;
+          });
+          return rails.length;
+        }
+
+        const upperRailCount = packRails(upperItems);
+        const lowerRailCount = packRails(lowerItems);
+
+        const RAIL_STEP = 44;
+        const MAIN_GAP = 54;
+        const TOP_PAD = 24;
+        const MAIN_Y = upperRailCount > 0
+          ? TOP_PAD + (upperRailCount - 1) * RAIL_STEP + MAIN_GAP
+          : 34;
+
+        upperItems.forEach((it) => { it.ry = MAIN_Y - MAIN_GAP - it.railIdx * RAIL_STEP; });
+        lowerItems.forEach((it) => { it.ry = MAIN_Y + MAIN_GAP + it.railIdx * RAIL_STEP; });
+
+        const orderedActive = [...upperItems, ...lowerItems];
+        const branchBottomY = lowerRailCount > 0 ? MAIN_Y + MAIN_GAP + (lowerRailCount - 1) * RAIL_STEP + 24 : MAIN_Y + 26;
+        const RIBBON_GAP = 72; // 给下方 Agent 轻透色块发出的汇聚曲线留足舒展弧度
+        const BLOCK_TOP_Y = branchBottomY + RIBBON_GAP;
+        const BLOCK_H = 20;
+        const totalH = BLOCK_TOP_Y + BLOCK_H + 8;
+        graphStage.style.height = `${totalH}px`;
+
+        // 计算下方 Agent「色块 + 名字」同一行布局（色块宽度按任务数比例分配，流线严格从色块顶边发出）
+        const agentList = Object.values(AGENTS);
+        const agentTaskCounts = new Map(agentList.map((ag) => [
+          ag.id,
+          state.tasks.filter((t) => t.agentId === ag.id).length,
+        ]));
+        const blockAreaLeft = 14;
+        const blockAreaRight = W - 14;
+        const blockGap = 18;
+        const labelReserve = 56; // 4字中文名 + 间距
+        const availBarW = Math.max(120, blockAreaRight - blockAreaLeft - blockGap * (agentList.length - 1) - labelReserve * agentList.length);
+        const minBarW = Math.min(34, availBarW / (agentList.length * 1.6));
+        const totalWeight = agentList.reduce((acc, ag) => acc + Math.max(1, agentTaskCounts.get(ag.id) || 0), 0);
+        const rawBarWidths = agentList.map((ag) => {
+          const w = (Math.max(1, agentTaskCounts.get(ag.id) || 0) / totalWeight) * availBarW;
+          return Math.max(minBarW, w);
+        });
+        const rawBarSum = rawBarWidths.reduce((a, b) => a + b, 0);
+        const scaleBarW = availBarW / rawBarSum;
+        let bxCursor = blockAreaLeft;
+        const agentBlocks = new Map();
+        agentList.forEach((ag, i) => {
+          const barW = rawBarWidths[i] * scaleBarW;
+          agentBlocks.set(ag.id, {
+            agent: ag,
+            x: bxCursor,
+            barW,
+            w: barW + labelReserve,
+            y: BLOCK_TOP_Y,
+            barTopY: BLOCK_TOP_Y + 5, // 10px 色块在 20px 行中垂直居中，顶边位于 +5px
+            h: BLOCK_H,
+            count: agentTaskCounts.get(ag.id) || 0,
+            targets: [],
+          });
+          bxCursor += barW + labelReserve + blockGap;
+        });
+
+        const activeEntryMap = new Map();
+        lastRenderCtx = { cfg, W, NOW_X, MAIN_Y, totalH, tToX, doneNodeMap, doneGroupMap, activeEntryMap, agentBlocks };
+
+        const focusSpec = state.pinnedSpecId || state.hoverSpecId;
+        const focusAgent = state.pinnedAgentId || state.hoverAgentId;
+        const focusTask = state.selectedId || state.hoverTaskId;
+
+        const mainStops = state.theme === 'dark'
+          ? ['#52525b', '#71717a', '#a1a1aa']
+          : ['#71717a', '#52525b', '#3f3f46'];
+
+        const compressTint = state.theme === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(9,9,11,0.024)';
+        let svgParts = [
+          `<defs>
+            <linearGradient id="mainlineGrad" gradientUnits="userSpaceOnUse" x1="12" y1="${MAIN_Y}" x2="${NOW_X}" y2="${MAIN_Y}">
+              <stop offset="0%" stop-color="${mainStops[0]}" />
+              <stop offset="48%" stop-color="${mainStops[1]}" />
+              <stop offset="100%" stop-color="${mainStops[2]}" />
+            </linearGradient>
+            <linearGradient id="compressBgGrad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${NOW_X}" y2="0">
+              <stop offset="0%" stop-color="${compressTint}" />
+              <stop offset="52%" stop-color="${compressTint}" stop-opacity="0.35" />
+              <stop offset="100%" stop-color="${compressTint}" stop-opacity="0" />
+            </linearGradient>
+          </defs>`,
+        ];
+        let nodeParts = [];
+
+        const gridBottomY = BLOCK_TOP_Y - 8;
+        // 连续渐隐底色：自然暗示越早越压缩、越近越展开
+        svgParts.push(`<rect x="0" y="0" width="${NOW_X}" height="${gridBottomY}" rx="4" fill="url(#compressBgGrad)" />`);
+
+        // 极淡刻度线（在下方 Agent 色块上方干净收口）
+        cfg.ticks.forEach((tk) => {
+          const x = tToX(tk.t);
+          svgParts.push(`<line x1="${x}" y1="0" x2="${x}" y2="${gridBottomY}" stroke="var(--tick-line)" stroke-width="1" />`);
+        });
+
+        // 下方 Agent 色块发出的汇聚流线占位层（置于主线与分支之下，保持前景清爽）
+        const ribbonLayerSlotIdx = svgParts.length;
+        svgParts.push('');
+
+        // 「此刻」垂直基准线
+        svgParts.push(`<line x1="${NOW_X}" y1="0" x2="${NOW_X}" y2="${gridBottomY}" stroke="var(--now-line)" stroke-width="1.3" stroke-dasharray="3 3" />`);
+
+        // 需求主线（3px 精致加粗，对齐 shadcn.html 的纤细轻盈层级，直抵最右「此刻」）
+        svgParts.push(`
+          <g id="mainlineBaseGroup" style="transition:opacity 150ms ease;">
+            <rect x="12" y="${MAIN_Y - 1.5}" width="${Math.max(10, NOW_X - 12)}" height="3" rx="1.5" fill="url(#mainlineGrad)" />
+            <line x1="12" y1="${MAIN_Y}" x2="${NOW_X}" y2="${MAIN_Y}" pathLength="100" class="line-glint-h" stroke="var(--glint-main)" stroke-width="2" stroke-linecap="round" />
+            <circle cx="${NOW_X}" cy="${MAIN_Y}" r="2.8" fill="${mainStops[2]}" stroke="var(--bg)" stroke-width="1.3" />
+          </g>
+        `);
+
+        nodeParts.push(`<span class="main-tag" style="top:${MAIN_Y}px;">${isZh() ? '需求主线' : 'Mainline'}</span>`);
+        if (upperRailCount > 0) {
+          nodeParts.push(`<span style="position:absolute;left:2px;top:${TOP_PAD - 14}px;font-size:10px;color:var(--subtle);pointer-events:none;">${isZh() ? '需要交互' : 'Needs input'}</span>`);
+        }
+        if (lowerRailCount > 0 && state.interactivePos === 'top') {
+          nodeParts.push(`<span style="position:absolute;left:2px;top:${MAIN_Y + MAIN_GAP - 16}px;font-size:10px;color:var(--subtle);pointer-events:none;">${isZh() ? '自主运行' : 'Autonomous'}</span>`);
+        }
+
+        // 1) 渲染已完成任务：主线统一为简洁勾图标（密集时合并为 ✓×N 组，悬停不弹窗，缩放/点击自然分离）
+        doneGroups.forEach((g) => {
+          if (g.items.length === 1) {
+            const d = g.items[0];
+            const t = d.task;
+            const ag = AGENTS[t.agentId];
+            const isHighlighted = (focusTask && focusTask === t.id)
+              || (!focusTask && focusAgent && focusAgent === t.agentId)
+              || (!focusTask && !focusAgent && focusSpec && focusSpec === t.specId);
+            const isDimmed = (focusTask && focusTask !== t.id)
+              || (!focusTask && focusAgent && focusAgent !== t.agentId)
+              || (!focusTask && !focusAgent && focusSpec && focusSpec !== t.specId);
+
+            // 注册到所属 Agent 色块的汇聚连线目标
+            const blk = agentBlocks.get(t.agentId);
+            if (blk) blk.targets.push({ taskId: t.id, specId: t.specId, agentId: t.agentId, x: d.nodeX, y: MAIN_Y + 9, kind: 'done' });
+
+            nodeParts.push(`
+              <button class="done-check-node is-mainline ${isDimmed ? 'is-dimmed' : ''} ${isHighlighted ? 'is-active' : ''}"
+                type="button" style="left:${d.nodeX}px;top:${MAIN_Y}px;"
+                data-node-id="${t.id}" aria-label="已完成：${esc(ag.name)} · ${esc(t.title)}">
+                ${CHECK_SVG}
+                <span class="avatar-task-id">${esc(t.id)}</span>
+              </button>
+            `);
+          } else {
+            const hasFocused = g.items.some((d) => {
+              const t = d.task;
+              return (focusTask && focusTask === t.id)
+                || (!focusTask && focusAgent && focusAgent === t.agentId)
+                || (!focusTask && !focusAgent && focusSpec && focusSpec === t.specId);
+            });
+            const isDimmed = (focusTask && !hasFocused) || (!focusTask && (focusAgent || focusSpec) && !hasFocused);
+
+            // 组内每个任务依然从各自所属 Agent 色块连线汇聚到该主线组锚点（缩放拆开后自动散开！）
+            g.items.forEach((d, gi) => {
+              const t = d.task;
+              const blk = agentBlocks.get(t.agentId);
+              const spread = (gi - (g.items.length - 1) / 2) * Math.min(3.5, 16 / Math.max(1, g.items.length));
+              if (blk) blk.targets.push({ taskId: t.id, specId: t.specId, agentId: t.agentId, x: g.anchorX + spread, y: MAIN_Y + 10, kind: 'done-group', groupId: g.id });
+            });
+
+            nodeParts.push(`
+              <button class="done-check-cluster ${isDimmed ? 'is-dimmed' : ''} ${hasFocused ? 'is-active' : ''}"
+                type="button" style="left:${g.anchorX}px;top:${MAIN_Y}px;"
+                data-cluster-id="${g.id}" aria-label="${g.items.length} 个已完成任务，滚轮缩放或点击展开">
+                <span class="done-check-cluster-dot">${CHECK_MINI_SVG}</span>
+                <span class="done-check-cluster-cnt">×${g.items.length}</span>
+              </button>
+            `);
+          }
+        });
+
+        // 2) 渲染未完成任务轨迹：需要交互（出错 / 等待输入 / 待确认）位于主线上方；自主运行与排队位于主线下方
+        orderedActive.forEach((item, idx) => {
+          const t = item.task;
+          const sp = specOf(t.specId);
+          const pal = agentPal(t.agentId);
+          const ag = AGENTS[t.agentId];
+          const ry = item.ry;
+
+          const isHighlighted = (focusTask && focusTask === t.id)
+            || (!focusTask && focusAgent && focusAgent === t.agentId)
+            || (!focusTask && !focusAgent && focusSpec && focusSpec === t.specId);
+          const isDimmed = (focusTask && focusTask !== t.id)
+            || (!focusTask && focusAgent && focusAgent !== t.agentId)
+            || (!focusTask && !focusAgent && focusSpec && focusSpec !== t.specId);
+          const op = isDimmed ? '0.18' : '1';
+
+          const isMerging = !!t.completing;
+          const mergeElapsed = isMerging ? Math.max(0, performance.now() - t.completing.startedAt) : 0;
+          const mDelay = (ms) => `${Math.round(ms - mergeElapsed)}ms`;
+
+          const isTodo = t.status === 'todo';
+          const xEntry = item.entryClippedLeft ? cfg.leftX : Math.max(82, Math.min(NOW_X - 24, tToX(item.firstT)));
+          const availSpan = Math.max(0, item.x1 - xEntry);
+          const idealLead = Math.round(Math.min(78, Math.max(48, Math.abs(ry - MAIN_Y) * 0.72 + 22)));
+          const forkLead = item.entryClippedLeft ? 0 : Math.min(idealLead, Math.max(18, Math.round(availSpan * 0.55)));
+          const xCurveEnd = item.entryClippedLeft ? xEntry : Math.min(item.x1 - 4, xEntry + forkLead);
+          const cornerR = (isMerging && !item.tipClippedRight) ? Math.min(66, Math.max(24, Math.round((NOW_X - xCurveEnd) * 0.35))) : 0;
+          const xBranchEnd = (isMerging && !item.tipClippedRight) ? Math.max(xCurveEnd + 2, NOW_X - cornerR) : item.x1;
+          const mapSegX = (tm) => Math.max(xCurveEnd, Math.min(xBranchEnd, tToX(tm)));
+
+          activeEntryMap.set(t.id, { x: xEntry, t: item.firstT, color: pal.c, direct: sp.direct });
+
+          const midX = ((xEntry + xCurveEnd) / 2).toFixed(1);
+          const forkPath = item.entryClippedLeft
+            ? `M ${xEntry} ${ry}`
+            : `M ${xEntry} ${MAIN_Y} C ${midX} ${MAIN_Y}, ${midX} ${ry}, ${xCurveEnd} ${ry}`;
+          const firstSegType = t.segments[0]?.type || 'running';
+          const forkStroke = firstSegType === 'queued' ? pal.faint : pal.soft;
+          const forkWidth = firstSegType === 'queued' ? 1.25 : 1.65;
+          const forkDash = firstSegType === 'queued' ? 'stroke-dasharray="2 4.2"' : '';
+
+          let segSvg = item.entryClippedLeft ? '' : `<path d="${forkPath}" fill="none" stroke="${forkStroke}" stroke-width="${forkWidth}" stroke-linecap="round" ${forkDash} />`;
+
+          // 主线上的任务加入点（仅在可见窗口内渲染；颜色=Agent 专属色；形状区分来源：圆=规划任务 / 菱=直接任务）
+          if (!item.entryClippedLeft) {
+            nodeParts.push(`
+              <button class="entry-pin ${sp.direct ? 'is-direct' : ''} ${isDimmed ? 'is-dimmed' : ''} ${isHighlighted ? 'is-active' : ''} ${isMerging ? 'merge-branch-fade' : ''}"
+                type="button" style="left:${xEntry}px;top:${MAIN_Y}px;border-color:${pal.c};${isMerging ? `animation-delay:${mDelay(940)};` : ''}"
+                data-node-id="${t.id}" aria-label="任务加入点：${esc(t.title)}（${fmtTime(item.firstT)} 放入）"></button>
+            `);
+          }
+
+          t.segments.forEach((s) => {
+            if (item.isHaltedErr && s.to == null && s.type === 'error') return;
+            const sFrom = Math.max(cfg.minT, s.from);
+            const sTo = Math.min(item.lastT, s.to ?? state.nowMin);
+            if (sTo <= cfg.minT || sTo <= sFrom) return;
+            const sx0 = mapSegX(sFrom);
+            const sx1 = Math.max(sx0 + 3, mapSegX(sTo));
+            const isLiveTail = !isMerging && s.to == null && !item.isHaltedErr;
+
+            if (s.type === 'queued') {
+              // 排队等待：1.25px 细点线（参照 shadcn.html 轻盈克制比例）
+              segSvg += `<line x1="${sx0}" y1="${ry}" x2="${sx1}" y2="${ry}" stroke="${pal.faint}" stroke-width="1.25" stroke-dasharray="1.8 3.8" stroke-linecap="round" />`;
+            } else if (s.type === 'running') {
+              // 运行推进：1.65px Agent 本色纤细实线 + 单层流光
+              segSvg += `<line x1="${sx0}" y1="${ry}" x2="${sx1}" y2="${ry}" stroke="${pal.c}" stroke-width="1.65" stroke-linecap="round" />`;
+              if (isLiveTail) {
+                segSvg += `<line x1="${sx0}" y1="${ry}" x2="${sx1}" y2="${ry}" pathLength="100" class="line-glint-h" style="animation-delay:${-(idx * 0.55)}s" stroke="var(--glint-lane)" stroke-width="1.5" stroke-linecap="round" />`;
+              }
+            } else if (s.type === 'error') {
+              // 模式 2：极简留白断口 + 0.9px 引导线 + 故障点红圆 ×
+              segSvg += renderErrorBreakSvg(sx0, sx1, ry, true);
+            } else if (s.type === 'waiting') {
+              // 待你处理 / 确认：1.5px Agent 本色干净流动虚线（去掉厚重底晕）
+              segSvg += `<line x1="${sx0}" y1="${ry}" x2="${sx1}" y2="${ry}" class="${isLiveTail ? 'wait-dash-flow' : ''}" stroke="${pal.c}" stroke-width="1.5" ${isLiveTail ? '' : 'stroke-dasharray="4.5 3.5"'} stroke-linecap="round" />`;
+            }
+          });
+
+          if (isMerging) {
+            // 1) 回归主线：agent_worktrees 对称中点 S 形贝塞尔曲线回接主线此刻 (NOW_X, MAIN_Y)
+            const returnMidX = ((xBranchEnd + NOW_X) / 2).toFixed(1);
+            const branchTrackD = `${forkPath} L ${xBranchEnd} ${ry}`;
+            const returnCurveD = `M ${xBranchEnd} ${ry} C ${returnMidX} ${ry}, ${returnMidX} ${MAIN_Y}, ${NOW_X} ${MAIN_Y}`;
+            const fullMergePath = `${branchTrackD} C ${returnMidX} ${ry}, ${returnMidX} ${MAIN_Y}, ${NOW_X} ${MAIN_Y}`;
+            const maskId = `mergeReturnMask_${idx}`;
+            segSvg += `
+              <defs>
+                <mask id="${maskId}" maskUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${totalH}">
+                  <path d="${returnCurveD}" pathLength="100" fill="none" stroke="#ffffff" stroke-width="10" stroke-linecap="round"
+                    class="merge-return-curve" style="animation-delay:${mDelay(0)};" />
+                </mask>
+              </defs>
+              <path d="${branchTrackD}" fill="none" stroke="${pal.c}" stroke-width="3.2" stroke-opacity="0.92" stroke-linecap="round" />
+              <path d="${returnCurveD}" fill="none" stroke="${pal.c}" stroke-width="3.2" stroke-linecap="round"
+                class="merge-return-dash" mask="url(#${maskId})" />
+              <path d="${fullMergePath}" pathLength="100" fill="none" stroke="${pal.c}" stroke-width="7.5" stroke-opacity="0.38" stroke-linecap="round"
+                class="merge-glint-glow" style="animation-delay:${mDelay(240)};" />
+              <path d="${fullMergePath}" pathLength="100" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round"
+                class="merge-glint-core" style="animation-delay:${mDelay(240)};" />
+            `;
+            // 起点流光发射轻环 + 流光抵达主线完成时刻的扩散反馈环
+            nodeParts.push(`
+              <span class="merge-arrive-ring" style="left:${xEntry}px;top:${MAIN_Y}px;width:16px;height:16px;border:2px solid ${pal.c};animation-delay:${mDelay(220)};"></span>
+              <span class="merge-arrive-ring" style="left:${NOW_X}px;top:${MAIN_Y}px;border:2.4px solid ${pal.c};animation-delay:${mDelay(880)};"></span>
+            `);
+          }
+
+          let fullHitPath = `${forkPath} L ${xBranchEnd} ${ry}`;
+          const isWait = !isMerging && (t.status === 'waiting' || t.status === 'review_ready');
+          const isErr = !isMerging && t.status === 'error';
+          const avatarX = isMerging ? NOW_X : item.x1;
+
+          svgParts.push(`
+            <g data-branch-id="${t.id}" data-branch-spec="${t.specId}" data-branch-agent="${t.agentId}"
+              class="${isMerging ? 'merge-branch-fade' : ''}"
+              style="transition:opacity 150ms ease;${isMerging ? `animation-delay:${mDelay(940)};` : ''}" opacity="${op}">
+              ${segSvg}
+              ${isMerging ? '' : `<path d="${fullHitPath}" class="hit-path" data-hit-id="${t.id}" />`}
+            </g>
+          `);
+
+          // Hub 同款：等待用户输入时，在头像外释放 Agent 自身颜色的扩散波纹光圈！
+          if (isWait && !item.tipClippedRight) {
+            nodeParts.push(`<span class="alert-pulse" style="left:${avatarX}px;top:${ry}px;border:1.8px solid ${pal.c};"></span>`);
+          }
+
+          // 头像外环始终保留 Agent 自身颜色；出错头像配简洁红底白 × 徽标，与断口故障点完全一致
+          const miniBadge = isMerging
+            ? ''
+            : isErr
+            ? `<span class="node-mini-badge is-err">×</span>`
+            : t.status === 'waiting'
+            ? `<span class="node-mini-badge is-warn">?</span>`
+            : t.round > 1
+            ? `<span class="node-mini-badge is-warn">↩${t.round}</span>`
+            : '';
+
+          const mergeAvatarStyle = isMerging
+            ? `--dx:${(NOW_X - avatarX).toFixed(1)}px;--dy:${(MAIN_Y - ry).toFixed(1)}px;animation-delay:${mDelay(920)};`
+            : '';
+
+          // 将进行中 / 待处理 / 出错 / 排队任务也接入所属 Agent 彩色长方块的汇聚流线
+          {
+            const blk = agentBlocks.get(t.agentId);
+            if (blk) {
+              const tx = item.tipClippedRight ? Math.round((xCurveEnd + xBranchEnd) / 2) : avatarX;
+              const ty = ry + (ry > MAIN_Y ? 13 : 12);
+              blk.targets.push({ taskId: t.id, specId: t.specId, agentId: t.agentId, x: tx, y: ty, kind: 'active' });
+            }
+          }
+
+          if (!item.tipClippedRight) {
+            nodeParts.push(`
+              <button class="task-avatar-node ${isTodo ? 'is-todo' : ''} ${isErr ? 'is-err-sos' : ''} ${isMerging ? 'is-merging' : ''} ${isDimmed ? 'is-dimmed' : ''} ${isHighlighted ? 'is-active' : ''}"
+                type="button" style="left:${avatarX}px;top:${ry}px;border:1.8px ${isTodo ? 'dashed' : 'solid'} ${isErr || isWait || isMerging ? pal.c : pal.soft};${mergeAvatarStyle}"
+                data-node-id="${t.id}" aria-label="${esc(ag.name)} · ${esc(t.title)}">
+                <span class="task-avatar-inner">${agentAvatarSvg(t.agentId, 24)}</span>
+                ${miniBadge}
+                <span class="avatar-task-id">${esc(t.id)}</span>
+              </button>
+            `);
+          }
+        });
+
+        // 3) 生成下方 Agent「色块 + 名字」+ 严格从色块顶边均匀发出的汇聚贝塞尔流线
+        const ribbonSvgParts = ['<g id="agentRibbonsLayer">'];
+        const isDark = state.theme === 'dark';
+        agentBlocks.forEach((blk, aid) => {
+          const pal = agentPal(aid);
+          const ag = blk.agent;
+          // 按目标 X 从左到右排序出发端口，消除多余自交叉，形成丝滑竖琴状流线束
+          blk.targets.sort((a, b) => a.x - b.x);
+          const n = blk.targets.length;
+          const padX = Math.min(6, blk.barW * 0.1);
+          const usableW = Math.max(4, blk.barW - padX * 2);
+
+          blk.targets.forEach((tg, ti) => {
+            const portX = n === 1
+              ? blk.x + blk.barW / 2
+              : blk.x + padX + (ti / (n - 1)) * usableW;
+            const startY = blk.barTopY;
+            const endX = tg.x;
+            const endY = tg.y;
+            const midY = (startY + endY) / 2;
+            const dPath = `M ${portX.toFixed(1)} ${startY.toFixed(1)} C ${portX.toFixed(1)} ${midY.toFixed(1)}, ${endX.toFixed(1)} ${midY.toFixed(1)}, ${endX.toFixed(1)} ${endY.toFixed(1)}`;
+
+            const isTaskHi = focusTask && focusTask === tg.taskId;
+            const isAgentHi = !focusTask && focusAgent && focusAgent === aid;
+            const isSpecHi = !focusTask && !focusAgent && focusSpec && focusSpec === tg.specId;
+            const isHi = isTaskHi || isAgentHi || isSpecHi;
+            const isDim = (focusTask && !isTaskHi)
+              || (!focusTask && focusAgent && !isAgentHi)
+              || (!focusTask && !focusAgent && focusSpec && !isSpecHi);
+
+            const baseOp = isDark ? 0.17 : 0.13;
+            const agentHiOp = isDark ? 0.46 : 0.38;
+            const taskHiOp = isDark ? 0.66 : 0.56;
+            const op = isHi ? (isTaskHi ? taskHiOp : agentHiOp) : isDim ? 0.03 : baseOp;
+            const sw = isTaskHi ? 1.4 : isHi ? 1.15 : 0.95;
+
+            ribbonSvgParts.push(`
+              <path d="${dPath}" class="agent-ribbon"
+                data-ribbon-task="${tg.taskId}" data-ribbon-agent="${aid}" data-ribbon-spec="${tg.specId}"
+                stroke="${pal.c}" stroke-width="${sw}" opacity="${op}" />
+            `);
+          });
+
+          // 极简：半透明色块 + 名字（同一行）
+          const blkFocused = (!focusTask && focusAgent === aid) || (focusTask && state.tasks.some((x) => x.id === focusTask && x.agentId === aid));
+          const blkDim = (focusAgent && focusAgent !== aid) || (focusTask && !state.tasks.some((x) => x.id === focusTask && x.agentId === aid));
+          const agLabel = agentLabel(ag);
+          const agTitle = isZh()
+            ? `${ag.name} · 共 ${blk.count} 个任务（悬停高亮，点击筛选）`
+            : `${agLabel} · ${blk.count} tasks (hover to highlight, click to filter)`;
+          nodeParts.push(`
+            <button class="agent-block-btn ${blkFocused ? 'is-active' : ''} ${blkDim ? 'is-dimmed' : ''}"
+              type="button" data-agent-block="${aid}"
+              style="left:${blk.x.toFixed(1)}px;top:${blk.y}px;"
+              title="${esc(agTitle)}">
+              <span class="agent-swatch-bar" style="width:${blk.barW.toFixed(1)}px;background:${pal.c};"></span>
+              <span class="agent-block-name">${esc(agLabel)}</span>
+            </button>
+          `);
+        });
+        ribbonSvgParts.push('</g>');
+        svgParts[ribbonLayerSlotIdx] = ribbonSvgParts.join('');
+
+        // 专用于「悬停主线已完成头像时，在主线上高亮绘制各阶段耗时区间」的顶层叠加组
+        svgParts.push(`<g id="mainlineOverlayLayer"></g>`);
+
+        graphSvg.setAttribute('viewBox', `0 0 ${W} ${totalH}`);
+        graphSvg.innerHTML = svgParts.join('');
+        graphNodes.innerHTML = nodeParts.join('');
+
+        // 如果当前已有选中或悬停的任务，立即同步绘制主线耗时高亮段并隐退被遮挡的邻近主线节点
+        renderGraphOnlyHighlight(focusTask);
+
+        // 绑定悬停事件（仅高亮关联轨迹，不弹出提示或详情窗口）
+        const bindInteractive = (el, id) => {
+          el.onmouseenter = () => {
+            state.hoverTaskId = id;
+            renderGraphOnlyHighlight(id);
+          };
+          el.onmouseleave = () => {
+            state.hoverTaskId = null;
+            renderGraphOnlyHighlight(null);
+          };
+        };
+
+        graphNodes.querySelectorAll('[data-node-id]').forEach((el) => bindInteractive(el, el.dataset.nodeId));
+        graphSvg.querySelectorAll('[data-hit-id]').forEach((el) => bindInteractive(el, el.dataset.hitId));
+
+        // 头像组 Hover 不弹任何浮卡；点击时平滑放大至该组时段使所有头像自然分离
+        graphNodes.querySelectorAll('[data-cluster-id]').forEach((el) => {
+          el.onclick = (e) => {
+            e.stopPropagation();
+            const g = lastRenderCtx?.doneGroupMap?.get(el.dataset.clusterId);
+            if (!g) return;
+            zoomIntoCluster(g);
+          };
+        });
+
+        // 下方 Agent 彩色长方块：悬停高亮整束连线与所属任务，点击锁定/取消聚焦
+        graphNodes.querySelectorAll('[data-agent-block]').forEach((el) => {
+          const aid = el.dataset.agentBlock;
+          el.onmouseenter = () => {
+            if (state.selectedId) return;
+            state.hoverAgentId = aid;
+            renderGraphOnlyHighlight(null);
+            renderSpecLegend();
+          };
+          el.onmouseleave = () => {
+            if (state.selectedId) return;
+            state.hoverAgentId = null;
+            renderGraphOnlyHighlight(null);
+            renderSpecLegend();
+          };
+          el.onclick = (e) => {
+            e.stopPropagation();
+            state.pinnedAgentId = state.pinnedAgentId === aid ? null : aid;
+            if (state.pinnedAgentId) state.pinnedSpecId = null;
+            renderSpecLegend();
+            renderGraphOnlyHighlight(null);
+          };
+        });
+      }
+
+      /* 平滑缩放镜头至目标区间 [targetU0, targetU1] */
+      function animateCameraTo(targetU0, targetU1, duration = 240) {
+        if (zoomAnimRaf) cancelAnimationFrame(zoomAnimRaf);
+        const startU0 = state.camU0;
+        const startU1 = state.camU1;
+        const t0 = performance.now();
+        const step = (nowMs) => {
+          const p = Math.min(1, (nowMs - t0) / duration);
+          const ease = 1 - Math.pow(1 - p, 3);
+          state.camU0 = startU0 + (targetU0 - startU0) * ease;
+          state.camU1 = startU1 + (targetU1 - startU1) * ease;
+          updateZoomBadge();
+          renderGraph();
+          if (p < 1) {
+            zoomAnimRaf = requestAnimationFrame(step);
+          } else {
+            zoomAnimRaf = null;
+            if (state.camU1 - state.camU0 >= 0.997) {
+              state.camU0 = 0;
+              state.camU1 = 1;
+              updateZoomBadge();
+              renderGraph();
+            }
+          }
+        };
+        zoomAnimRaf = requestAnimationFrame(step);
+      }
+
+      function zoomIntoCluster(g) {
+        if (!lastRenderCtx) return;
+        state.lockedPreset = null;
+        const { cfg, NOW_X } = lastRenderCtx;
+        const trackW = Math.max(200, NOW_X - cfg.leftX);
+        // 计算使组内头像拉开至至少 ~46px 间距所需的最小镜头跨度
+        const rawSpan = Math.max(0.0005, g.maxBaseU - g.minBaseU);
+        const desiredRatio = Math.min(0.68, Math.max(0.32, (g.items.length * 48) / trackW));
+        let targetSpan = Math.min(state.camU1 - state.camU0, rawSpan / desiredRatio);
+        // 若所有任务几乎同一时刻，至少再放大 3 倍
+        if (targetSpan >= (state.camU1 - state.camU0) * 0.88) {
+          targetSpan = (state.camU1 - state.camU0) * 0.35;
+        }
+        targetSpan = Math.max(0.00025, Math.min(1, targetSpan));
+        const mid = (g.minBaseU + g.maxBaseU) / 2;
+        let u0 = mid - targetSpan / 2;
+        let u1 = mid + targetSpan / 2;
+        if (u0 < 0) { u1 -= u0; u0 = 0; }
+        if (u1 > 1) { u0 -= (u1 - 1); u1 = 1; }
+        const [cu0, cu1] = clampCamRange(u0, u1, 0.5);
+        animateCameraTo(cu0, cu1, 260);
+      }
+
+      function updateZoomBadge() {
+        const matched = detectMatchedPreset();
+        document.querySelectorAll('#scaleTabs .tab').forEach((x) => {
+          x.classList.toggle('active', x.dataset.s === matched);
+        });
+        const span = state.camU1 - state.camU0;
+        if (matched || span >= 0.996) {
+          zoomBadgeMount.innerHTML = '';
+          return;
+        }
+        const sp = getUnifiedSpace();
+        const visMin = Math.max(1, sp.baseUToT(state.camU1) - sp.baseUToT(state.camU0));
+        const atFinest = visMin <= MIN_VIS_MIN + 1.5;
+        const label = atFinest
+          ? (isZh() ? '10分刻度（最细）' : '10m scale')
+          : (isZh() ? `${fmtDur(visMin)}视野` : `${fmtDur(visMin)} view`);
+        const resetTitle = isZh()
+          ? '点击或双击空白回到全周期（缩放范围：10分钟级 ～ 按月）'
+          : 'Click or double-click background to reset zoom';
+        zoomBadgeMount.innerHTML = `<button class="zoom-pill mono" id="resetZoomBtn" type="button" title="${resetTitle}">${label} · ${isZh() ? '还原' : 'Reset'} ×</button>`;
+        const btn = document.getElementById('resetZoomBtn');
+        if (btn) {
+          btn.onclick = (e) => {
+            e.stopPropagation();
+            state.lockedPreset = 'all';
+            animateCameraTo(0, 1, 220);
+          };
+        }
+      }
+
+      /* 在加粗需求主线上高亮已完成任务的各阶段耗时区间（无冗余状态文字、零重叠） */
+      function renderMainlineDurationOverlay(activeId) {
+        const overlay = document.getElementById('mainlineOverlayLayer');
+        const baseGroup = document.getElementById('mainlineBaseGroup');
+        if (!overlay || !baseGroup || !lastRenderCtx) return null;
+
+        const t = activeId ? state.tasks.find((x) => x.id === activeId) : null;
+        if (!t || t.status !== 'done') {
+          overlay.innerHTML = '';
+          baseGroup.setAttribute('opacity', '1');
+          return null;
+        }
+
+        const { cfg, W, MAIN_Y, tToX, doneNodeMap } = lastRenderCtx;
+        const doneInfo = doneNodeMap.get(t.id);
+        if (!doneInfo) {
+          overlay.innerHTML = '';
+          baseGroup.setAttribute('opacity', '1');
+          return null;
+        }
+
+        baseGroup.setAttribute('opacity', '0.22');
+
+        const sp = specOf(t.specId);
+        const pal = agentPal(t.agentId);
+        const endX = doneInfo.nodeX;
+        const firstT = t.segments[0]?.from ?? t.queuedAt;
+        const lastT = t.finishedAt;
+        const rawStartX = tToX(Math.max(cfg.minT, firstT));
+        const rawSpan = endX - rawStartX;
+
+        const isProportionalExpanded = rawSpan < 116;
+        const startX = isProportionalExpanded
+          ? Math.max(82, endX - Math.min(168, Math.max(116, t.segments.length * 26)))
+          : Math.max(82, rawStartX);
+        const spanW = Math.max(36, endX - startX);
+        const totalDur = Math.max(1e-6, lastT - firstT);
+
+        const segToX = (tm) => {
+          if (isProportionalExpanded) {
+            return startX + ((tm - firstT) / totalDur) * spanW;
+          }
+          return Math.max(startX, Math.min(endX, tToX(tm)));
+        };
+
+        let parts = [];
+
+        // 高亮区间柔和衬底轨道（对齐轻盈线条比例）
+        parts.push(`<rect x="${startX}" y="${MAIN_Y - 4.5}" width="${spanW}" height="9" rx="4.5" fill="var(--bg)" stroke="var(--border)" stroke-width="0.9" />`);
+
+        // 逐段绘制（轻盈线条比例：1.5px 点线 / 3.4px 实线 / 留白红点 × / 2px 流动虚线）
+        t.segments.forEach((s) => {
+          const sx0 = segToX(s.from);
+          const sx1 = Math.max(sx0 + 6, segToX(s.to ?? lastT));
+
+          if (s.type === 'queued') {
+            parts.push(`<line x1="${sx0 + 1}" y1="${MAIN_Y}" x2="${sx1 - 1}" y2="${MAIN_Y}" stroke="${pal.faint}" stroke-width="1.6" stroke-dasharray="1.8 3.8" stroke-linecap="round" />`);
+          } else if (s.type === 'running') {
+            parts.push(`<line x1="${sx0 + 1}" y1="${MAIN_Y}" x2="${sx1 - 1}" y2="${MAIN_Y}" stroke="${pal.c}" stroke-width="3.4" stroke-linecap="round" />`);
+          } else if (s.type === 'error') {
+            parts.push(renderErrorBreakSvg(sx0 + 1, sx1 - 1, MAIN_Y, true));
+          } else if (s.type === 'waiting') {
+            parts.push(`<line x1="${sx0 + 1}" y1="${MAIN_Y}" x2="${sx1 - 1}" y2="${MAIN_Y}" class="wait-dash-flow" stroke="${pal.c}" stroke-width="2" stroke-linecap="round" />`);
+          }
+        });
+
+        // 左端统一使用 Agent 专属色的精致空心加入点（规划=圆环，直接=菱形）
+        const entryPinSvg = sp.direct
+          ? `<rect x="${startX - 3.8}" y="${MAIN_Y - 3.8}" width="7.6" height="7.6" rx="1.3" transform="rotate(45 ${startX} ${MAIN_Y})" fill="var(--bg)" stroke="${pal.c}" stroke-width="1.6" />`
+          : `<circle cx="${startX}" cy="${MAIN_Y}" r="4" fill="var(--bg)" stroke="${pal.c}" stroke-width="1.7" />`;
+
+        // 单条合并时间胶囊（绝不发生两段文字相互碰撞！）
+        const caption = `${fmtTime(firstT)} → ${fmtTime(lastT)} · ${isZh() ? '历时 ' : ''}${fmtDur(totalDur)}`;
+        const estW = Math.min(W - 24, caption.length * 6.8 + 18);
+        const capMid = Math.max(estW / 2 + 12, Math.min(W - estW / 2 - 12, (startX + endX) / 2));
+
+        parts.push(`
+          ${entryPinSvg}
+          <rect x="${(capMid - estW / 2).toFixed(1)}" y="${MAIN_Y + 11}" width="${estW.toFixed(1)}" height="17" rx="4" fill="var(--bg)" stroke="var(--border)" stroke-width="0.9" />
+          <text x="${capMid.toFixed(1)}" y="${MAIN_Y + 22.5}" text-anchor="middle" fill="var(--muted)" font-size="10" class="mono">${caption}</text>
+        `);
+
+        overlay.innerHTML = parts.join('');
+        return { startX, endX };
+      }
+
+      function renderGraphOnlyHighlight(activeId) {
+        const focusSpec = state.pinnedSpecId || state.hoverSpecId;
+        const focusAgent = state.pinnedAgentId || state.hoverAgentId;
+        const span = renderMainlineDurationOverlay(activeId);
+
+        graphNodes.querySelectorAll('[data-node-id]').forEach((el) => {
+          const id = el.dataset.nodeId;
+          const t = state.tasks.find((x) => x.id === id);
+          const hi = (activeId && activeId === id)
+            || (!activeId && focusAgent && t && t.agentId === focusAgent)
+            || (!activeId && !focusAgent && focusSpec && t && t.specId === focusSpec);
+          const dim = (activeId && activeId !== id)
+            || (!activeId && focusAgent && t && t.agentId !== focusAgent)
+            || (!activeId && !focusAgent && focusSpec && t && t.specId !== focusSpec);
+
+          // 若高亮主线区间横跨其他主线头像或加入点，临时隐退这些被覆盖节点避免视觉重叠
+          let obscured = false;
+          if (span && id !== activeId && (el.classList.contains('is-mainline') || el.classList.contains('entry-pin'))) {
+            const nx = parseFloat(el.style.left) || 0;
+            if (nx >= span.startX - 18 && nx <= span.endX + 18) obscured = true;
+          }
+
+          el.classList.toggle('is-active', !!hi);
+          el.classList.toggle('is-dimmed', !!dim);
+          el.classList.toggle('is-obscured', obscured);
+        });
+        graphNodes.querySelectorAll('[data-cluster-id]').forEach((el) => {
+          const gid = el.dataset.clusterId;
+          const grp = lastRenderCtx?.doneGroupMap?.get(gid);
+          const containsActive = grp && activeId && grp.items.some((d) => d.task.id === activeId);
+          const containsFilter = grp && !activeId && (focusAgent || focusSpec) && grp.items.some((d) => (
+            (focusAgent && d.task.agentId === focusAgent) || (!focusAgent && focusSpec && d.task.specId === focusSpec)
+          ));
+          let obscured = false;
+          if (span && !containsActive) {
+            const nx = parseFloat(el.style.left) || 0;
+            if (nx >= span.startX - 24 && nx <= span.endX + 24) obscured = true;
+          }
+          el.classList.toggle('is-active', !!(containsActive || containsFilter));
+          el.classList.toggle('is-dimmed', !!((activeId && !containsActive) || (!activeId && (focusAgent || focusSpec) && !containsFilter)));
+          el.classList.toggle('is-obscured', obscured);
+        });
+        graphSvg.querySelectorAll('[data-branch-id]').forEach((g) => {
+          const id = g.dataset.branchId;
+          const sid = g.dataset.branchSpec;
+          const aid = g.dataset.branchAgent;
+          const dim = (activeId && activeId !== id)
+            || (!activeId && focusAgent && aid !== focusAgent)
+            || (!activeId && !focusAgent && focusSpec && sid !== focusSpec);
+          g.setAttribute('opacity', dim ? '0.18' : '1');
+        });
+        const isDark = state.theme === 'dark';
+        const baseRibbonOp = isDark ? 0.17 : 0.13;
+        const agentHiOp = isDark ? 0.46 : 0.38;
+        const taskHiOp = isDark ? 0.66 : 0.56;
+        const activeTaskObj = activeId ? state.tasks.find((x) => x.id === activeId) : null;
+        graphSvg.querySelectorAll('[data-ribbon-task]').forEach((p) => {
+          const tid = p.dataset.ribbonTask;
+          const aid = p.dataset.ribbonAgent;
+          const sid = p.dataset.ribbonSpec;
+          const isTaskHi = activeId && activeId === tid;
+          const isAgentHi = !activeId && focusAgent && focusAgent === aid;
+          const isSpecHi = !activeId && !focusAgent && focusSpec && focusSpec === sid;
+          const isHi = isTaskHi || isAgentHi || isSpecHi;
+          const isDim = (activeId && !isTaskHi)
+            || (!activeId && focusAgent && !isAgentHi)
+            || (!activeId && !focusAgent && focusSpec && !isSpecHi);
+          p.setAttribute('opacity', isHi ? String(isTaskHi ? taskHiOp : agentHiOp) : isDim ? '0.03' : String(baseRibbonOp));
+          p.setAttribute('stroke-width', isTaskHi ? '1.4' : isHi ? '1.15' : '0.95');
+        });
+        graphNodes.querySelectorAll('[data-agent-block]').forEach((el) => {
+          const aid = el.dataset.agentBlock;
+          const isHi = (!activeId && focusAgent === aid) || (activeTaskObj && activeTaskObj.agentId === aid);
+          const isDim = (focusAgent && focusAgent !== aid) || (activeTaskObj && activeTaskObj.agentId !== aid);
+          el.classList.toggle('is-active', !!isHi);
+          el.classList.toggle('is-dimmed', !!isDim);
+        });
+      }
+
+      /* 悬停任务管理遥测浮卡（含分段耗时条 + 完整四点时间，零 Git 术语） */
+      function showHoverCard(id, anchorEl, evt) {
+        const t = state.tasks.find((x) => x.id === id);
+        if (!t) return;
+        const sp = specOf(t.specId);
+        const pal = agentPal(t.agentId);
+        const ag = AGENTS[t.agentId];
+        const { totals, activeTotal } = computeBreakdown(t);
+
+        const pr = panel.getBoundingClientRect();
+        const er = anchorEl.getBoundingClientRect();
+        const refX = er.width > 40 && evt ? evt.clientX : (er.left + er.width / 2);
+        const refY = er.height > 40 && evt ? evt.clientY : er.bottom;
+
+        const cardW = 288;
+        let left = Math.max(12, Math.min(pr.width - cardW - 12, refX - pr.left - cardW / 2));
+        let top = refY - pr.top + (t.status === 'done' ? 28 : 10);
+        if (top + 185 > pr.height + 36) top = Math.max(10, (er.top - pr.top) - 182);
+
+        const totalElapsed = t.startedAt != null ? fmtDur((t.finishedAt ?? state.nowMin) - t.startedAt) : '未开始';
+
+        // 进度条严格按真实时间顺序展开（不聚合），与主图「点线 / 实条 / 空心断口槽+× / 虚线」1:1 像素一致
+        const aggLegend = [
+          { key: 'queued',  val: totals.queued,  lbl: '排队' },
+          { key: 'running', val: totals.running, lbl: '运行' },
+          { key: 'error',   val: totals.error,   lbl: '出错' },
+          { key: 'waiting', val: totals.waiting, lbl: '等你' },
+        ].filter((x) => x.val > 0);
+
+        const chronoSegs = t.segments
+          .map((s) => ({
+            type: s.type,
+            dur: Math.max(0, (s.to ?? state.nowMin) - s.from),
+            note: s.note,
+          }))
+          .filter((x) => x.dur > 0);
+
+        // 进度线严格按真实时间顺序绘制（2.6px 细平头线条，无圆角，与底部图例说明 1:1 一致）
+        const barW = 260;
+        const barCy = 7;
+        let cursorX = 0;
+        const lineParts = [];
+        const errDots = [];
+        chronoSegs.forEach((s) => {
+          const sw = Math.max(4, (s.dur / activeTotal) * barW);
+          const x0 = cursorX;
+          const x1 = Math.min(barW, cursorX + sw);
+          cursorX = x1;
+
+          if (s.type === 'queued') {
+            lineParts.push(`<line x1="${x0.toFixed(1)}" y1="${barCy}" x2="${x1.toFixed(1)}" y2="${barCy}" stroke="${pal.faint}" stroke-width="1.25" stroke-dasharray="1.8 3.4" />`);
+          } else if (s.type === 'running') {
+            lineParts.push(`<line x1="${x0.toFixed(1)}" y1="${barCy}" x2="${x1.toFixed(1)}" y2="${barCy}" stroke="${pal.c}" stroke-width="1.75" />`);
+          } else if (s.type === 'waiting') {
+            lineParts.push(`<line x1="${x0.toFixed(1)}" y1="${barCy}" x2="${x1.toFixed(1)}" y2="${barCy}" stroke="${pal.c}" stroke-width="1.5" stroke-dasharray="4.5 3.2" />`);
+          } else if (s.type === 'error') {
+            lineParts.push(`<line x1="${(x0 + 4).toFixed(1)}" y1="${barCy}" x2="${Math.max(x0 + 5, x1).toFixed(1)}" y2="${barCy}" stroke="var(--border-s)" stroke-width="0.9" stroke-dasharray="2 3.4" />`);
+            const dx = Math.max(4, Math.min(barW - 4, x0 + 2));
+            errDots.push(`
+              <circle cx="${dx.toFixed(1)}" cy="${barCy}" r="3.6" fill="var(--err-bar)" stroke="var(--bg)" stroke-width="1" />
+              <path d="M ${(dx - 1.4).toFixed(1)} ${(barCy - 1.4).toFixed(1)} L ${(dx + 1.4).toFixed(1)} ${(barCy + 1.4).toFixed(1)} M ${(dx + 1.4).toFixed(1)} ${(barCy - 1.4).toFixed(1)} L ${(dx - 1.4).toFixed(1)} ${(barCy + 1.4).toFixed(1)}" stroke="#ffffff" stroke-width="1.1" stroke-linecap="round" />
+            `);
+          }
+        });
+
+        hoverMount.innerHTML = `
+          <div class="hover-card" style="left:${Math.round(left)}px;top:${Math.round(top)}px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;">
+                ${specIcon(sp, 12.5)}
+                <strong style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(t.title)}</strong>
+              </span>
+              <span class="pill" style="height:18px;font-size:10.5px;">${STATUS_LABEL[t.status]}</span>
+            </div>
+
+            <div style="display:flex;align-items:center;gap:6px;margin-top:5px;font-size:11.5px;color:var(--muted);">
+              <span class="ag-mini-av" style="width:16px;height:16px;border:1.5px solid ${pal.c};">${agentAvatarSvg(t.agentId, 16)}</span>
+              <span style="color:${pal.c};font-weight:600;">${esc(ag.name)}</span>
+              <span>·</span>
+              <span>${esc(sp.name)}</span>
+              ${t.checks ? `<span>·</span><span>验收 ${t.checks}</span>` : ''}
+            </div>
+
+            <!-- 细平头线条进度（无圆角，与下方线型图例完全一致） -->
+            <div class="breakdown-bar">
+              <svg width="${barW}" height="14" viewBox="0 0 ${barW} 14">
+                ${lineParts.join('')}
+                ${errDots.join('')}
+              </svg>
+            </div>
+            <!-- 下方文字为各状态累计聚合统计（使用统一细平头线型图例） -->
+            <div class="breakdown-legend tabular">
+              ${aggLegend.map((b) => `
+                <span class="bl-item">
+                  ${segGlyphSvg(b.key, pal, 18, 10)}
+                  <span>${b.lbl} ${fmtDur(b.val)}</span>
+                </span>
+              `).join('')}
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;margin-top:8px;padding-top:7px;border-top:1px solid var(--border);font-size:11px;" class="mono">
+              <div><span style="color:var(--subtle);font-family:inherit;">放入：</span>${fmtTime(t.queuedAt)}</div>
+              <div><span style="color:var(--subtle);font-family:inherit;">开始：</span>${fmtTime(t.startedAt)}</div>
+              <div><span style="color:var(--subtle);font-family:inherit;">总历时：</span>${totalElapsed}</div>
+              <div><span style="color:var(--subtle);font-family:inherit;">完成：</span>${t.finishedAt != null ? fmtTime(t.finishedAt) : '进行中'}</div>
+            </div>
+            <div style="margin-top:6px;font-size:10.5px;color:var(--subtle);">点击查看各阶段时间明细并执行操作</div>
+          </div>
+        `;
+      }
+
+      /* 点击任务详情与阶段日志浮卡（纯任务管理语义） */
+      function openPopover(id, anchorEl, evt) {
+        state.selectedId = id;
+        const pr = panel.getBoundingClientRect();
+        const er = anchorEl.getBoundingClientRect();
+        const cx = (er.width > 40 && evt) ? evt.clientX - pr.left : (er.left + er.width / 2 - pr.left);
+        const cy = (er.height > 40 && evt) ? evt.clientY - pr.top : (er.bottom - pr.top);
+        state.selectedAnchor = { x: cx, y: cy };
+        renderGraph();
+        renderPopover();
+      }
+
+      function closePopover() {
+        state.selectedId = null;
+        state.selectedAnchor = null;
+        state.hoverTaskId = null;
+        hoverMount.innerHTML = '';
+        popoverMount.innerHTML = '';
+        renderGraph();
+      }
+
+      function clearAllSelections() {
+        const hadAny = state.selectedId || state.hoverTaskId || state.hoverSpecId || state.hoverAgentId
+          || state.pinnedSpecId || state.pinnedAgentId || hoverMount.innerHTML || popoverMount.innerHTML;
+        if (!hadAny) return;
+        state.selectedId = null;
+        state.selectedAnchor = null;
+        state.hoverTaskId = null;
+        state.hoverSpecId = null;
+        state.hoverAgentId = null;
+        state.pinnedSpecId = null;
+        state.pinnedAgentId = null;
+        hoverMount.innerHTML = '';
+        popoverMount.innerHTML = '';
+        renderSpecLegend();
+        renderGraph();
+      }
+
+      /* 防止重渲染销毁节点后残留幽灵 hover 状态，导致只高亮单条支线 */
+      function syncStaleHoverStates() {
+        if (
+          state.hoverTaskId
+          && !graphNodes.querySelector('[data-node-id]:hover')
+          && !graphSvg.querySelector('[data-hit-id]:hover')
+          && !inboxStrip.querySelector('[data-inbox-open]:hover')
+        ) {
+          state.hoverTaskId = null;
+          hoverMount.innerHTML = '';
+        }
+        if (state.hoverSpecId && !specPills.querySelector('[data-spec-pill]:hover')) {
+          state.hoverSpecId = null;
+        }
+        if (state.hoverAgentId && !agentRoster.querySelector('[data-agent-pill]:hover') && !graphNodes.querySelector('[data-agent-block]:hover')) {
+          state.hoverAgentId = null;
+        }
+      }
+
+      function renderPopover() {
+        if (!state.selectedId) { popoverMount.innerHTML = ''; return; }
+        const t = state.tasks.find((x) => x.id === state.selectedId);
+        if (!t) { popoverMount.innerHTML = ''; return; }
+        const sp = specOf(t.specId);
+        const pal = agentPal(t.agentId);
+        const ag = AGENTS[t.agentId];
+        const pr = panel.getBoundingClientRect();
+        const cardW = Math.min(420, pr.width - 24);
+        const ax = state.selectedAnchor?.x ?? pr.width / 2;
+        const ay = state.selectedAnchor?.y ?? 120;
+
+        let left = Math.max(12, Math.min(pr.width - cardW - 12, ax - cardW / 2));
+        let top = ay + 12;
+        if (top + 300 > pr.height + 120) top = Math.max(16, ay - 310);
+
+        const totalElapsed = t.startedAt != null ? fmtDur((t.finishedAt ?? state.nowMin) - t.startedAt) : '未开始';
+
+        popoverMount.innerHTML = `
+          <div class="detail-backdrop" id="dpBackdrop"></div>
+          <div class="detail-popover" style="left:${Math.round(left)}px;top:${Math.round(top)}px;">
+            <div class="dp-head">
+              <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                <span class="dp-avatar" style="border:2px solid ${pal.c};">
+                  <span class="dp-avatar-in">${agentAvatarSvg(t.agentId, 34)}</span>
+                </span>
+                <div style="min-width:0;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <strong style="font-size:13.5px;">${esc(t.title)}</strong>
+                    <span class="mono" style="font-size:11px;color:var(--subtle);">${esc(t.id)}</span>
+                    ${t.round > 1 ? `<span class="pill" style="height:18px;font-size:10.5px;">第 ${t.round} 轮</span>` : ''}
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-top:2px;font-size:11.5px;color:var(--muted);">
+                    ${specIcon(sp, 11.5)}
+                    <span>${esc(sp.name)}</span>
+                    <span>·</span>
+                    <span style="color:${pal.c};font-weight:600;">${esc(ag.name)}</span>
+                    <span>·</span>
+                    <span style="color:var(--fg2);font-weight:500;">${STATUS_LABEL[t.status]}</span>
+                  </div>
+                </div>
+              </div>
+              <button class="btn btn-ghost btn-xs" id="dpClose" type="button">关闭</button>
+            </div>
+
+            <div class="time-chain mono">
+              <div><div class="tc-k">放入时间</div><div class="tc-v">${fmtTime(t.queuedAt)}</div></div>
+              <div><div class="tc-k">开始时间</div><div class="tc-v">${fmtTime(t.startedAt)}</div></div>
+              <div><div class="tc-k">总历时</div><div class="tc-v">${totalElapsed}</div></div>
+              <div><div class="tc-k">完成时间</div><div class="tc-v">${t.finishedAt != null ? fmtTime(t.finishedAt) : '进行中'}</div></div>
+            </div>
+
+            ${t.errorMsg ? `<div class="err-callout"><strong>异常中断：</strong>${esc(t.errorMsg)}</div>` : ''}
+
+            <p style="margin:0;font-size:12.5px;color:var(--fg2);line-height:1.6;">${esc(t.summary)}</p>
+
+            <!-- 阶段耗时明细（使用与主图 1:1 统一的矢量状态图标） -->
+            <div class="seg-log">
+              <div style="font-size:11px;font-weight:600;color:var(--muted);margin-bottom:2px;">轨迹阶段耗时记录</div>
+              ${t.segments.map((s) => {
+                const sm = SEG_META[s.type] || SEG_META.running;
+                const d = (s.to ?? state.nowMin) - s.from;
+                return `
+                  <div class="seg-log-row">
+                    <span class="seg-log-left">
+                      ${segGlyphSvg(s.type, pal, 18, 10)}
+                      <span style="font-weight:500;flex-shrink:0;">${sm.label}</span>
+                      <span class="seg-log-note">${esc(s.note)}</span>
+                    </span>
+                    <span class="mono" style="color:var(--muted);flex-shrink:0;">${fmtDur(d)}</span>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              ${t.status === 'todo' ? `<button class="btn btn-primary" data-dp-act="start" type="button">立即开始任务</button>` : ''}
+              ${t.status === 'running' ? `<button class="btn btn-primary" data-dp-act="submit" type="button">标记待确认</button>` : ''}
+              ${t.status === 'error' ? `<button class="btn btn-danger" data-dp-act="retry" type="button">立即重试任务</button>` : ''}
+              ${t.status === 'waiting' ? `<button class="btn btn-amber" data-dp-act="approve" type="button">批准继续运行</button>` : ''}
+              ${(t.status === 'review_ready' || t.status === 'verifying') ? `<button class="btn btn-primary" data-dp-act="confirm" type="button">确认完成</button><button class="btn btn-outline" data-dp-act="rework" type="button">打回修改</button>` : ''}
+              ${t.status === 'done' ? `<span style="font-size:12px;color:var(--ok);font-weight:500;">✓ 任务已完成并归位至需求主线</span>` : ''}
+            </div>
+          </div>
+        `;
+
+        document.getElementById('dpBackdrop').onclick = closePopover;
+        document.getElementById('dpClose').onclick = closePopover;
+        popoverMount.querySelectorAll('[data-dp-act]').forEach((b) => {
+          b.onclick = () => runAction(t.id, b.dataset.dpAct);
+        });
+      }
+
+      function renderAll() {
+        shell.setAttribute('data-theme', state.theme);
+        panel.classList.toggle('w-std', state.widthMode === 'std');
+        panel.classList.toggle('w-compact', state.widthMode === 'compact');
+        clockPill.textContent = fmtClock(state.nowMin);
+        updateZoomBadge();
+        autoBtn.classList.toggle('btn-auto-on', state.autoPlay);
+        autoBtnLabel.textContent = state.autoPlay ? '自动推进：开' : '自动推进';
+        renderInbox();
+        renderSpecLegend();
+        requestAnimationFrame(() => {
+          renderGraph();
+          if (state.selectedId) renderPopover();
+        });
+      }
+
+      document.getElementById('widthTabs').querySelectorAll('[data-w]').forEach((b) => {
+        b.onclick = () => {
+          state.widthMode = b.dataset.w;
+          document.querySelectorAll('#widthTabs .tab').forEach((x) => x.classList.toggle('active', x === b));
+          closePopover();
+          renderAll();
+        };
+      });
+
+      document.getElementById('posTabs').querySelectorAll('[data-pos]').forEach((b) => {
+        b.onclick = () => {
+          state.interactivePos = b.dataset.pos;
+          document.querySelectorAll('#posTabs .tab').forEach((x) => x.classList.toggle('active', x === b));
+          closePopover();
+          renderAll();
+        };
+      });
+
+      document.getElementById('scaleTabs').querySelectorAll('[data-s]').forEach((b) => {
+        b.onclick = () => {
+          const preset = b.dataset.s;
+          state.scale = preset;
+          state.lockedPreset = preset;
+          const [u0, u1] = getPresetCamRange(preset);
+          closePopover();
+          animateCameraTo(u0, u1, 260);
+        };
+      });
+
+      /* ============================================================
+         自动推进剧场引擎：每一步推进 2 分钟，依次完整演示所有典型业务状态
+         （排队启动 / 突发异常中止 / 故障恢复留断口 / 等待获批 / 新直接任务入队 /
+          确认完成归位主线 / 运行转待输入 / 验收待确认 / 打回返修 / 新规划任务启动）
+         ============================================================ */
+      function runAutoScenarioStep() {
+        // 先校正可能因 DOM 重绘残留的幽灵 hover，再决定是否因真实悬停/详情打开或归位动画而暂缓
+        syncStaleHoverStates();
+        if (state.selectedId || state.hoverTaskId || state.tasks.some((t) => t.completing)) return;
+
+        state.nowMin += 2;
+        const step = state.autoStep++;
+        const nowStr = fmtTime(state.nowMin);
+        const byId = (id) => state.tasks.find((x) => x.id === id);
+
+        const scenarios = [
+          () => {
+            // 1. 排队任务启动（点线 → 实线流光）
+            const t = byId('#08');
+            if (t && t.status === 'todo') {
+              transitionSegment(t, 'running', '自动领取启动，进入图像合成编码');
+              t.status = 'running';
+              t.startedAt = state.nowMin;
+              notify(`${nowStr} · #08 轨迹长图分享 已从排队启动运行`);
+            }
+          },
+          () => {
+            // 2. 运行中任务突发异常 → 立刻在当前时间点停止生长，升至交互区
+            const t = byId('#10');
+            if (t && t.status === 'running') {
+              transitionSegment(t, 'error', '弱网蓝牙握手重试 3 次超时中止');
+              t.status = 'error';
+              t.errorMsg = '弱网模拟下蓝牙握手 3 次退避均超时，任务在当前时刻中止生长。';
+              notify(`${nowStr} · #10 弱网蓝牙开锁 执行出错并停止生长`);
+            }
+          },
+          () => {
+            // 3. 历史出错任务被重试恢复 → 留下清晰留白断口 + 红点 ×，重新长出实线流光
+            const t = byId('#13');
+            if (t && t.status === 'error') {
+              transitionSegment(t, 'running', '已清理测试缓存并启动第 2 轮重试');
+              t.status = 'running';
+              t.errorMsg = null;
+              t.round += 1;
+              notify(`${nowStr} · #13 离线轨迹断点续传 已重试恢复（保留故障断口）`);
+            }
+          },
+          () => {
+            // 4. 等待用户输入获得批准 → 从交互区落回下方继续运行
+            const t = byId('#12');
+            if (t && t.status === 'waiting') {
+              transitionSegment(t, 'running', '已获用户批准，执行本机蓝牙电量采样');
+              t.status = 'running';
+              notify(`${nowStr} · #12 蓝牙电量轮询 已获批准恢复运行`);
+            }
+          },
+          () => {
+            // 5. 新「直接任务」在主线加入（新增空心菱形加入点 + 排队点线）
+            const id = `#${state.nextTaskSeq++}`;
+            state.tasks.push({
+              id, specId: 'direct', title: '修复夜间锁屏耗电', role: '编码', agentId: 'dev1',
+              status: 'todo', round: 1,
+              queuedAt: state.nowMin, startedAt: null, finishedAt: null,
+              segments: [{ type: 'queued', from: state.nowMin, to: null, note: `${nowStr} 新建直接任务放入队列` }],
+              summary: '直接任务：排查夜间后台定位唤醒导致的异常掉电。',
+            });
+            notify(`${nowStr} · 新直接任务 ${id} 修复夜间锁屏耗电 已加入主线排队`);
+          },
+          () => {
+            // 6. 待确认任务确认完成 → 连接主线当前时间点 → 流光沿分支划过 → 合并归位需求主线
+            const t = byId('#04');
+            if (t && t.status === 'review_ready') {
+              startCompleteTask(t, `${nowStr} · #04 地图车辆聚合 已确认完成，正在合并归位主线`);
+            }
+          },
+          () => {
+            // 7. 运行中任务触发等待用户输入 → 切为流动虚线 + 扩散波纹 + ? 徽标，升至上方
+            const t = byId('#08');
+            if (t && t.status === 'running') {
+              transitionSegment(t, 'waiting', '需你确认长图分享水印样式后继续');
+              t.status = 'waiting';
+              notify(`${nowStr} · #08 轨迹长图分享 暂停等待你的输入确认`);
+            }
+          },
+          () => {
+            // 8. 验收任务交付待你确认
+            const t = byId('#09');
+            if (t && t.status === 'verifying') {
+              transitionSegment(t, 'waiting', '3/3 验收项全部通过，等待最终确认');
+              t.status = 'review_ready';
+              t.checks = '3/3';
+              notify(`${nowStr} · #09 暗黑模式验收 3/3 通过，进入待你确认`);
+            }
+          },
+          () => {
+            // 9. 待确认任务被打回进入下一轮修改（返修）
+            const t = byId('#07');
+            if (t && t.status === 'review_ready') {
+              transitionSegment(t, 'running', '收到微调意见，进入第 3 轮修改');
+              t.status = 'running';
+              t.round += 1;
+              notify(`${nowStr} · #07 快捷支付结算 进入第 ${t.round} 轮修改`);
+            }
+          },
+          () => {
+            // 10. 之前停滞出错的 #10 重试恢复 → 留下留白断口，重新生长
+            const t = byId('#10');
+            if (t && t.status === 'error') {
+              transitionSegment(t, 'running', '切换降级通道重试蓝牙开锁');
+              t.status = 'running';
+              t.errorMsg = null;
+              t.round += 1;
+              notify(`${nowStr} · #10 弱网蓝牙开锁 已恢复运行并保留断口`);
+            }
+          },
+          () => {
+            // 11. 新「规划任务」加入主线并立即开始运行（新增空心圆环加入点 + 实线流光）
+            const id = `#${state.nextTaskSeq++}`;
+            state.tasks.push({
+              id, specId: 'sp-history', title: '行程碳减排徽章', role: '验收', agentId: 'rev1',
+              status: 'running', round: 1,
+              queuedAt: state.nowMin, startedAt: state.nowMin, finishedAt: null,
+              segments: [{ type: 'running', from: state.nowMin, to: null, note: `${nowStr} 加入规划并立即启动` }],
+              summary: '根据累计骑行里程生成个人减碳徽章与周报卡片。',
+            });
+            notify(`${nowStr} · 新规划任务 ${id} 行程碳减排徽章 已加入并运行`);
+          },
+          () => {
+            // 12. 验收完成任务确认归位主线 + 启动直接任务 #11
+            const t9 = byId('#09');
+            if (t9 && t9.status === 'review_ready') {
+              startCompleteTask(t9, `${nowStr} · #09 暗黑模式验收 已确认完成，正在合并归位主线`);
+            }
+            const t11 = byId('#11');
+            if (t11 && t11.status === 'todo') {
+              transitionSegment(t11, 'running', '开始生成月度骑行账单导出');
+              t11.status = 'running';
+              t11.startedAt = state.nowMin;
+            }
+          },
+        ];
+
+        if (step < scenarios.length) {
+          scenarios[step]();
+        } else {
+          // 12 步核心剧本演完后，继续平滑循环演进剩余活跃任务
+          const phase = (step - scenarios.length) % 6;
+          if (phase === 0) {
+            const todo = state.tasks.find((x) => x.status === 'todo');
+            if (todo) {
+              transitionSegment(todo, 'running', '队列自动调度启动');
+              todo.status = 'running';
+              todo.startedAt = state.nowMin;
+              notify(`${nowStr} · ${todo.id} ${todo.title} 已启动运行`);
+            }
+          } else if (phase === 1) {
+            const wait = state.tasks.find((x) => x.status === 'waiting');
+            if (wait) {
+              transitionSegment(wait, 'running', '收到用户回复，继续推进');
+              wait.status = 'running';
+              notify(`${nowStr} · ${wait.id} ${wait.title} 已获回复恢复运行`);
+            }
+          } else if (phase === 2) {
+            const run = state.tasks.find((x) => x.status === 'running');
+            if (run) {
+              transitionSegment(run, 'waiting', '阶段交付完成，等待你确认');
+              run.status = 'review_ready';
+              notify(`${nowStr} · ${run.id} ${run.title} 已进入待你确认`);
+            }
+          } else if (phase === 3) {
+            const rev = state.tasks.find((x) => x.status === 'review_ready' && !x.completing);
+            if (rev) {
+              startCompleteTask(rev, `${nowStr} · ${rev.id} ${rev.title} 已完成，正在合并归位主线`);
+            }
+          } else if (phase === 4) {
+            const err = state.tasks.find((x) => x.status === 'error');
+            if (err) {
+              transitionSegment(err, 'running', '异常恢复重试中');
+              err.status = 'running';
+              err.errorMsg = null;
+              err.round += 1;
+              notify(`${nowStr} · ${err.id} ${err.title} 已重试恢复`);
+            } else {
+              const run = state.tasks.find((x) => x.status === 'running');
+              if (run) {
+                transitionSegment(run, 'error', '偶发依赖超时异常中止');
+                run.status = 'error';
+                run.errorMsg = '依赖接口超时导致当前任务在故障时刻中止生长。';
+                notify(`${nowStr} · ${run.id} ${run.title} 执行出错并停止生长`);
+              }
+            }
+          } else {
+            const activeCnt = state.tasks.filter((x) => x.status !== 'done').length;
+            if (activeCnt < 7) {
+              const pool = [
+                { specId: 'sp-map', title: '电子围栏停车引导', agentId: 'dev1' },
+                { specId: 'sp-pay', title: '优惠券自动抵扣', agentId: 'dev2' },
+                { specId: 'sp-battery', title: '低电量车辆隐藏', agentId: 'ops1' },
+                { specId: 'direct', title: '优化首屏骨架屏', agentId: 'rev1' },
+              ];
+              const pick = pool[state.nextTaskSeq % pool.length];
+              const id = `#${state.nextTaskSeq++}`;
+              state.tasks.push({
+                id, specId: pick.specId, title: pick.title, role: '编码', agentId: pick.agentId,
+                status: 'todo', round: 1,
+                queuedAt: state.nowMin, startedAt: null, finishedAt: null,
+                segments: [{ type: 'queued', from: state.nowMin, to: null, note: `${nowStr} 放入队列等待` }],
+                summary: `自动演进示例任务：${pick.title}。`,
+              });
+              notify(`${nowStr} · 新任务 ${id} ${pick.title} 加入主线排队`);
+            }
+          }
+        }
+
+        renderAll();
+      }
+
+      function setAutoPlay(on, silent = false) {
+        if (state.autoPlay === on && (on ? Boolean(autoTimer) : !autoTimer)) return;
+        state.autoPlay = on;
+        clearInterval(autoTimer);
+        autoTimer = null;
+        if (on) {
+          // 开启自动推进时清空任何残留的支线/筛选选中，完整展示所有轨迹
+          state.selectedId = null;
+          state.selectedAnchor = null;
+          state.hoverTaskId = null;
+          state.hoverSpecId = null;
+          state.hoverAgentId = null;
+          state.pinnedSpecId = null;
+          state.pinnedAgentId = null;
+          hoverMount.innerHTML = '';
+          popoverMount.innerHTML = '';
+          autoTimer = setInterval(runAutoScenarioStep, 2000);
+          if (!silent) notify('已开启自动推进（每 2 秒演进一次，悬停或打开详情时自动暂缓）');
+        }
+        renderAll();
+      }
+
+      autoBtn.onclick = (e) => { e.stopPropagation(); setAutoPlay(!state.autoPlay); };
+
+      // 容器级 mouseleave 兜底：鼠标离开画布/待处理条/底部筛选条时彻底清掉悬停聚焦
+      graphStage.addEventListener('mouseleave', () => {
+        if (!state.selectedId && (state.hoverTaskId || state.hoverAgentId)) {
+          state.hoverTaskId = null;
+          state.hoverAgentId = null;
+          hoverMount.innerHTML = '';
+          renderSpecLegend();
+          renderGraphOnlyHighlight(null);
+        }
+      });
+      inboxStrip.addEventListener('mouseleave', () => {
+        if (!state.selectedId && state.hoverTaskId) {
+          state.hoverTaskId = null;
+          renderGraphOnlyHighlight(null);
+        }
+      });
+      specPills.addEventListener('mouseleave', () => {
+        if (state.hoverSpecId) {
+          state.hoverSpecId = null;
+          renderGraphOnlyHighlight(state.selectedId || state.hoverTaskId);
+        }
+      });
+      agentRoster.addEventListener('mouseleave', () => {
+        if (state.hoverAgentId) {
+          state.hoverAgentId = null;
+          renderGraphOnlyHighlight(state.selectedId || state.hoverTaskId);
+        }
+      });
+
+      document.getElementById('tickBtn').onclick = () => { state.nowMin += 2; renderAll(); };
+      document.getElementById('resetBtn').onclick = () => {
+        const th = state.theme; const w = state.widthMode; const sc = state.scale; const pos = state.interactivePos;
+        clearInterval(autoTimer);
+        autoTimer = null;
+        if (zoomAnimRaf) { cancelAnimationFrame(zoomAnimRaf); zoomAnimRaf = null; }
+        completingTimers.forEach((tm) => clearTimeout(tm));
+        completingTimers.clear();
+        state = initialData(); state.theme = th; state.widthMode = w; state.scale = sc; state.lockedPreset = sc; state.interactivePos = pos;
+        renderAll();
+      };
+      document.getElementById('themeBtn').onclick = () => { state.theme = state.theme === 'light' ? 'dark' : 'light'; renderAll(); };
+
+      /* ============================================================
+         以鼠标悬停时间刻度为锚点的整体平滑缩放 & 平移交互
+         - 滚轮 / 双指缩放：围绕鼠标悬停的时间点放大/缩小，头像组自然拆散
+         - 缩放状态下拖拽空白或触控板横向滑动：平滑平移浏览历史区间
+         - 双击空白 / 按 0 键 / 点顶部还原胶囊：平滑还原至 1× 默认视野
+         ============================================================ */
+      let panState = null;
+
+      function updateCursorAnchor(clientX) {
+        if (!lastRenderCtx) return;
+        const { cfg, NOW_X } = lastRenderCtx;
+        const rect = graphStage.getBoundingClientRect();
+        const x = clientX - rect.left;
+        const readout = document.getElementById('cursorReadout');
+        if (x < cfg.leftX - 8 || x > NOW_X + 4 || state.selectedId || state.hoverTaskId) {
+          cursorGuide.style.display = 'none';
+          if (readout) readout.style.display = 'none';
+          return;
+        }
+        const cx = Math.max(cfg.leftX, Math.min(NOW_X, x));
+        const tAtCursor = cfg.uToT(cx / NOW_X);
+        cursorGuide.style.display = 'block';
+        cursorGuide.style.left = `${Math.round(cx)}px`;
+        if (lastRenderCtx?.agentBlocks) {
+          const firstBlk = lastRenderCtx.agentBlocks.values().next().value;
+          if (firstBlk) cursorGuide.style.bottom = `${Math.max(0, lastRenderCtx.totalH - firstBlk.y + 8)}px`;
+        }
+        if (readout) {
+          const txt = cfg.visSpan <= 2 * DAY
+            ? (Math.floor(tAtCursor / DAY) === Math.floor(state.nowMin / DAY) ? fmtHm(tAtCursor) : `${fmtDayTick(tAtCursor)} ${fmtHm(tAtCursor)}`)
+            : `${fmtDayTick(tAtCursor)} ${fmtHm(tAtCursor)}`;
+          readout.textContent = txt;
+          readout.style.display = 'inline-flex';
+          readout.style.left = `${Math.max(36, Math.min(NOW_X - 36, Math.round(cx)))}px`;
+        }
+      }
+
+      timelineWrap.addEventListener('mousemove', (e) => {
+        if (panState && lastRenderCtx) {
+          state.lockedPreset = null;
+          const dx = e.clientX - panState.startX;
+          if (Math.abs(dx) > 3) panState.moved = true;
+          const trackW = Math.max(200, lastRenderCtx.NOW_X - lastRenderCtx.cfg.leftX);
+          const span = panState.startU1 - panState.startU0;
+          const shift = -(dx / trackW) * span;
+          let u0 = panState.startU0 + shift;
+          let u1 = u0 + span;
+          if (u0 < 0) { u0 = 0; u1 = span; }
+          if (u1 > 1) { u1 = 1; u0 = Math.max(0, 1 - span); }
+          state.camU0 = u0;
+          state.camU1 = u1;
+          updateZoomBadge();
+          renderGraph();
+          updateCursorAnchor(e.clientX);
+          return;
+        }
+        updateCursorAnchor(e.clientX);
+      });
+
+      timelineWrap.addEventListener('mouseleave', () => {
+        cursorGuide.style.display = 'none';
+        const readout = document.getElementById('cursorReadout');
+        if (readout) readout.style.display = 'none';
+      });
+
+      timelineWrap.addEventListener('wheel', (e) => {
+        if (!lastRenderCtx) return;
+        const { cfg, NOW_X } = lastRenderCtx;
+        const rect = graphStage.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const trackW = Math.max(200, NOW_X - cfg.leftX);
+        const frac = Math.max(0, Math.min(1, (x - cfg.leftX) / trackW));
+        const curSpan = state.camU1 - state.camU0;
+
+        // 触控板双指横向滑动：缩放态下平移视野（可自由跨越今日 / 近 7 天 / 全周期）
+        if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && curSpan < 0.998) {
+          e.preventDefault();
+          state.lockedPreset = null;
+          if (zoomAnimRaf) { cancelAnimationFrame(zoomAnimRaf); zoomAnimRaf = null; }
+          const shift = (e.deltaX / trackW) * curSpan * 0.9;
+          let u0 = state.camU0 + shift;
+          let u1 = u0 + curSpan;
+          if (u0 < 0) { u0 = 0; u1 = curSpan; }
+          if (u1 > 1) { u1 = 1; u0 = Math.max(0, 1 - curSpan); }
+          state.camU0 = u0;
+          state.camU1 = u1;
+          updateZoomBadge();
+          renderGraph();
+          updateCursorAnchor(e.clientX);
+          return;
+        }
+
+        // 双指捏合或按住 Ctrl/Cmd 滚轮时围绕鼠标当前悬停的时间刻度缩放，普通纵滚让给页面滚动
+        if (Math.abs(e.deltaY) < 0.5) return;
+        if (!e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        state.lockedPreset = null;
+        if (zoomAnimRaf) { cancelAnimationFrame(zoomAnimRaf); zoomAnimRaf = null; }
+
+        const delta = Math.max(-120, Math.min(120, e.deltaY));
+        const speed = e.ctrlKey ? 0.009 : 0.0028;
+        const factor = Math.exp(delta * speed); // 上滚/张开(delta<0)放大，下滚/捏合(delta>0)缩小
+        const nextSpan = Math.max(0.00001, Math.min(1, curSpan * factor));
+
+        if (nextSpan >= 0.996) {
+          state.camU0 = 0;
+          state.camU1 = 1;
+        } else {
+          const anchorBaseU = state.camU0 + curSpan * frac;
+          let u0 = anchorBaseU - nextSpan * frac;
+          let u1 = u0 + nextSpan;
+          if (u0 < 0) { u0 = 0; u1 = nextSpan; }
+          if (u1 > 1) { u1 = 1; u0 = Math.max(0, 1 - nextSpan); }
+          const [cu0, cu1] = clampCamRange(u0, u1, frac);
+          state.camU0 = cu0;
+          state.camU1 = cu1;
+        }
+        state.hoverTaskId = null;
+        hoverMount.innerHTML = '';
+        updateZoomBadge();
+        renderGraph();
+        updateCursorAnchor(e.clientX);
+      }, { passive: false });
+
+      timelineWrap.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || state.camU1 - state.camU0 >= 0.998) return;
+        if (e.target.closest('[data-node-id], [data-hit-id], [data-cluster-id], [data-agent-block]')) return;
+        if (zoomAnimRaf) { cancelAnimationFrame(zoomAnimRaf); zoomAnimRaf = null; }
+        panState = { startX: e.clientX, startU0: state.camU0, startU1: state.camU1, moved: false };
+        timelineWrap.classList.add('is-panning');
+      });
+
+      window.addEventListener('mouseup', () => {
+        if (!panState) return;
+        panState = null;
+        timelineWrap.classList.remove('is-panning');
+      });
+
+      timelineWrap.addEventListener('dblclick', (e) => {
+        if (e.target.closest('[data-node-id], [data-hit-id], [data-cluster-id], [data-agent-block]')) return;
+        if (state.camU1 - state.camU0 < 0.998) {
+          state.lockedPreset = 'all';
+          animateCameraTo(0, 1, 220);
+        }
+      });
+
+      document.addEventListener('click', (e) => {
+        if (
+          e.target.closest('[data-node-id], [data-hit-id], [data-cluster-id], [data-agent-block], [data-spec-pill], [data-agent-pill], [data-inbox-open], .detail-popover')
+        ) {
+          return;
+        }
+        clearAllSelections();
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'd' || e.key === 'D') { state.theme = state.theme === 'light' ? 'dark' : 'light'; renderAll(); }
+        if (e.key === '0' && state.camU1 - state.camU0 < 0.998) { state.lockedPreset = 'all'; animateCameraTo(0, 1, 220); }
+        if (e.key === 'Escape') clearAllSelections();
+      });
+
+      const reportHeight = () => {
+        const h = Math.ceil(shell.getBoundingClientRect().height);
+        if (h > 0) window.parent?.postMessage({ type: 'rein-timeline-height', height: h }, '*');
+      };
+      const ro = new ResizeObserver(() => {
+        renderGraph();
+        reportHeight();
+      });
+      ro.observe(graphStage);
+      const shellRo = new ResizeObserver(reportHeight);
+      shellRo.observe(shell);
+
+      const [initU0, initU1] = getPresetCamRange('today');
+      state.camU0 = initU0;
+      state.camU1 = initU1;
+
+      window.addEventListener('message', (e) => {
+        if (e.data?.type === 'rein-timeline-visibility') {
+          setAutoPlay(Boolean(e.data.visible), true);
+        } else if (e.data?.type === 'rein-timeline-lang') {
+          const nextLang = e.data.cn ? 'zh' : 'en';
+          if (state.lang !== nextLang) {
+            state.lang = nextLang;
+            document.documentElement.lang = nextLang === 'en' ? 'en' : 'zh-CN';
+            updateZoomBadge();
+            renderGraph();
+          }
+        }
+      });
+
+      renderAll();
+      requestAnimationFrame(reportHeight);
+    })();
+  </script>
+</body>
+</html>
