@@ -189,7 +189,6 @@
   position: relative;
   background: white;
   --border: #d8e1ed;
-  border: 1px solid #e2e5ea;
   border-radius: 6px;
   overflow: hidden;
 }

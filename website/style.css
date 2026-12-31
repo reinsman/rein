@@ -69,16 +69,18 @@ p {
 }
 .shot,
 .memoryDemo {
-  --rim: clamp(5px, 0.65vw, 9px);
+  box-shadow:
+    0 3px 8px -2px #29231212,
+    0 18px 36px -12px #29231226;
+}
+.stage .shot {
+  --rim: 3px;
   box-shadow:
     0 0 0 1px #28241821,
     0 0 0 var(--rim) #efeee8,
     0 0 0 calc(var(--rim) + 1px) #302a171a,
     0 5px 7px 4px #27211718,
     0 23px 36px -8px #29231226;
-}
-.stage .shot {
-  --rim: 3px;
 }
 .panel {
   display: grid;
