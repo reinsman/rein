@@ -230,12 +230,16 @@ button:not(.memory-bubble)[aria-pressed="true"] {
   --y: 50%;
   --zoom: 1.72;
 }
+.drawing {
+  max-width: 760px;
+  margin: 0 auto;
+}
 .drawing svg {
   width: 100%;
   overflow: visible;
 }
 .direction {
-  padding: 7vw 0;
+  padding: clamp(32px, 3.5vw, 56px) 0;
   border-top: 1px solid #25251c22;
 }
 header {
@@ -278,14 +282,30 @@ h1:lang(zh) {
 }
 .shell {
   background: #161613;
-  padding: clamp(16px, 2vw, 28px);
+  padding: clamp(16px, 2vw, 24px);
   margin-top: 18px;
   border: 1px solid #ffffff26;
   border-radius: 10px;
-  min-height: 300px;
 }
 .panel button[aria-pressed] {
   margin-bottom: 6px;
+}
+.panel-tabs {
+  justify-content: center;
+  gap: 32px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--tab-rule, #25251c1a);
+}
+.panel-tabs button[aria-pressed] {
+  margin-bottom: -1px;
+  padding: 8px 4px 10px;
+}
+.dark .panel-tabs {
+  --tab-rule: #ffffff24;
+}
+#group-chat .panel-tabs {
+  max-width: 640px;
+  margin: 0 auto 20px;
 }
 .panel .shot[data-shot="group"] {
   aspect-ratio: 712/1314;
@@ -345,17 +365,96 @@ h1:lang(zh) {
 .shellLights i:last-child {
   background: #77b98c;
 }
+.shellBody {
+  height: 280px;
+  overflow-y: auto;
+  padding-right: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff2e transparent;
+}
 .shell .comment {
-  margin: 22px 0 12px;
+  margin: 14px 0 10px;
   color: #a6ada0;
 }
 .shell code {
   display: block;
   overflow-wrap: anywhere;
-  margin: 10px 0;
+  margin: 10px 0 4px;
 }
 .shell code span {
   color: #ffa484;
+}
+.shell .entry {
+  margin-bottom: 14px;
+}
+.shell .output {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #8e8c84;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.shell .output.plain {
+  color: #c8c6be;
+}
+.shell .j-key {
+  color: #dad8d0;
+}
+.shell .j-str {
+  color: #9cc499;
+}
+.shell .j-num {
+  color: #eab875;
+}
+.shell .j-lit {
+  color: #ffa484;
+}
+.contributeGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 32px;
+}
+.contributeCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 24px;
+  background: #edece6;
+  border: 1px solid #25251c14;
+  border-radius: 8px;
+  transition:
+    border-color 0.2s,
+    transform 0.2s;
+}
+.contributeCard:hover {
+  opacity: 1;
+  border-color: #25251c38;
+  transform: translateY(-2px);
+}
+.contributeCard strong {
+  font-size: 17px;
+  font-weight: 560;
+  color: #24241f;
+}
+.contributeCard span {
+  font-size: 14px;
+  line-height: 1.65;
+  color: #686760;
+}
+.contributeCard em {
+  margin-top: auto;
+  padding-top: 8px;
+  font-style: normal;
+  font-size: 13px;
+  font-weight: 500;
+  color: #ad4119;
+}
+@media (max-width: 760px) {
+  .contributeGrid {
+    grid-template-columns: 1fr;
+  }
 }
 .caret {
   display: inline-block;
@@ -389,12 +488,19 @@ h1:lang(zh) {
 .brandCopy p {
   margin-bottom: 0;
 }
+.brandDot {
+  color: #ffa484;
+  font-size: 1.45em;
+  font-weight: 700;
+  line-height: 0;
+  margin-left: 0.03em;
+}
 .direction.settled .brandCopy {
   opacity: 1;
   transition: opacity 0.5s 0.32s;
 }
 .settled .drawing {
-  transform: translateX(19%) scale(0.55);
+  transform: translateX(24%) scale(0.68);
   transition: transform 0.85s cubic-bezier(0.2, 0.7, 0.18, 1);
 }
 .direction {
@@ -402,7 +508,7 @@ h1:lang(zh) {
 }
 @media (max-width: 760px) {
   .direction {
-    padding: 145px 0 46px;
+    padding: 120px 0 36px;
   }
   .brandCopy {
     top: 44px;

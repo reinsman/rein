@@ -15,26 +15,152 @@ import { useReducedMotion, useInView } from "motion/react";
 import logo from "./rein.svg?raw";
 
 const examples = {
-  Agents: [
-    "List enabled agents, then group them by provider.",
-    "agent ls --enabled true --json",
-    "agent ls --count --group-by provider --json",
-  ],
-  Tasks: [
-    "Check the queue, then narrow it to coding work.",
-    "todo list --count --group-by status --json",
-    "todo list --role coding --limit 5 --json",
-  ],
-  Diagnostics: [
-    "Check the daemon and inspect the five most recent failed runs.",
-    "daemon status",
-    "run list --state failed --limit 5 --json",
-  ],
+  Agents: {
+    hint: "List enabled agents, then group them by provider.",
+    entries: [
+      {
+        cmd: "agent ls --enabled true --json",
+        out: {
+          agents: [
+            {
+              name: "planner",
+              provider: "antigravity",
+              enabled: true,
+              busy: false,
+            },
+            {
+              name: "coder",
+              provider: "codex",
+              enabled: true,
+              busy: true,
+            },
+          ],
+        },
+      },
+      {
+        cmd: "agent ls --count --group-by provider --json",
+        out: {
+          total: 3,
+          groups: {
+            antigravity: 1,
+            codex: 1,
+            pi: 1,
+          },
+        },
+      },
+    ],
+  },
+  Tasks: {
+    hint: "Check the queue, then narrow it to coding work.",
+    entries: [
+      {
+        cmd: "todo list --count --group-by status --json",
+        out: {
+          total: 8,
+          groups: {
+            done: 5,
+            running: 1,
+            todo: 2,
+          },
+        },
+      },
+      {
+        cmd: "todo list --role coding --limit 5 --json",
+        out: {
+          tasks: [
+            {
+              id: "task_01j9",
+              title: "Implement OAuth callback",
+              status: "running",
+              agent_id: "coder",
+              role: "coding",
+            },
+          ],
+          pagination: {
+            has_more: false,
+            next_cursor: null,
+          },
+        },
+      },
+    ],
+  },
+  Diagnostics: {
+    hint: "Check the daemon and inspect the five most recent failed runs.",
+    entries: [
+      {
+        cmd: "daemon status",
+        out: "reind is running (pid 48210)",
+      },
+      {
+        cmd: "run list --state failed --limit 5 --json",
+        out: {
+          runs: [
+            {
+              run_id: "run_01j8k",
+              agent_id: "coder",
+              state: "failed",
+              finished_at: "2026-12-31T12:40:18Z",
+            },
+          ],
+          pagination: {
+            has_more: false,
+            next_cursor: null,
+          },
+        },
+      },
+    ],
+  },
 };
+function ShellOutput({ data }) {
+  if (typeof data === "string") {
+    return <pre className="output plain">{data}</pre>;
+  }
+  const text = JSON.stringify(data, null, 2);
+  const tokens = text.split(
+    /("(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?)/g,
+  );
+  return (
+    <pre className="output">
+      {tokens.map((tok, i) => {
+        if (!tok) return null;
+        if (tok.startsWith('"') && tokens[i + 1]?.startsWith(":"))
+          return (
+            <span key={i} className="j-key">
+              {tok}
+            </span>
+          );
+        if (tok.startsWith('"'))
+          return (
+            <span key={i} className="j-str">
+              {tok}
+            </span>
+          );
+        if (/^(true|false|null)$/.test(tok))
+          return (
+            <span key={i} className="j-lit">
+              {tok}
+            </span>
+          );
+        if (/^-?\d/.test(tok))
+          return (
+            <span key={i} className="j-num">
+              {tok}
+            </span>
+          );
+        return tok;
+      })}
+    </pre>
+  );
+}
 export function Terminal({ cn }) {
   const [tab, setTab] = useState("Agents");
   const [notice, setNotice] = useState("Copy");
-  const [hint, ...commands] = examples[tab];
+  const bodyRef = useRef(null);
+  const { hint, entries } = examples[tab];
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [tab]);
   const labels = {
     Agents: "智能体",
     Tasks: "任务",
@@ -48,7 +174,7 @@ export function Terminal({ cn }) {
     Tasks: "按状态统计任务，再列出五项编码任务。",
     Diagnostics: "检查后台服务状态，查看最近五次失败的运行。",
   };
-  const lines = commands.map((c) => "rein " + c);
+  const lines = entries.map((e) => "rein " + e.cmd);
   async function copy() {
     try {
       await navigator.clipboard.writeText(lines.join("\n"));
@@ -59,7 +185,7 @@ export function Terminal({ cn }) {
   }
   return (
     <div className="terminal">
-      <div className="flex flex-wrap gap-x-5">
+      <div className="panel-tabs flex flex-wrap gap-x-5 text-sm">
         {Object.keys(examples).map((key) => (
           <button
             key={cn ? labels[key] : key}
@@ -85,16 +211,19 @@ export function Terminal({ cn }) {
             {cn ? labels[notice] : notice}
           </button>
         </div>
-        <div aria-live="polite">
+        <div ref={bodyRef} className="shellBody" aria-live="polite">
           <div className="comment"># {cn ? hints[tab] : hint}</div>
-          {lines.map((line) => (
-            <code key={line}>
-              <span>~/rein % </span>
-              {line}
-            </code>
+          {entries.map((entry) => (
+            <div key={entry.cmd} className="entry">
+              <code>
+                <span>~ % </span>
+                {"rein " + entry.cmd}
+              </code>
+              <ShellOutput data={entry.out} />
+            </div>
           ))}
           <code aria-hidden="true">
-            <span>~/rein % </span>
+            <span>~ % </span>
             <i className="caret" />
           </code>
         </div>
@@ -313,10 +442,10 @@ export function Direction({ cn }) {
   return (
     <section className={"wrap direction" + (done || reduced ? " settled" : "")}>
       <div className="brandCopy">
-        <h2>Don't swarm. Just Rein.</h2>
-        <p>
-          {cn ? "只需要一个" : "Just one."}
-        </p>
+        <p>Don't swarm,</p>
+        <h2>
+          Just Rein<span className="brandDot">.</span>
+        </h2>
       </div>
       <div>
         {!reduced && (

@@ -135,7 +135,7 @@ function Panel({ cn, data, index }) {
         </div>
         <div className="min-w-0">
           {labels.length > 1 && (
-            <div className="flex gap-5 mb-4 text-sm">
+            <div className="panel-tabs flex gap-5 mb-4 text-sm">
               {labels.map((l) => (
                 <button
                   key={cn ? zh[l] : l}
@@ -238,19 +238,54 @@ function App() {
           <Panel cn={cn} key={data[0]} data={data} index={index} />
         ))}
         <Direction cn={cn} />
-        <section id="start" className="wrap py-24">
-          <h2>{cn ? "从源码开始。" : "Build from source."}</h2>
+        <section id="start" className="wrap py-24 border-t border-black/15">
+          <small>{cn ? "开放共建" : "Open source"}</small>
+          <h2>{cn ? "一起创造 Rein" : "Build Rein with us"}</h2>
           <p>
             {cn
-              ? "在 macOS 或 Linux 上准备 Rust 1.89+、Node.js 22.12+ 和 npm，然后运行以下命令。"
-              : "Install Rust 1.89+, Node.js 22.12+ and npm on macOS or Linux."}
+              ? "Rein 是一个开源的本地多智能体工作台。无论你想适配新的智能体、打磨协作体验，还是分享真实的使用场景，都欢迎加入一起构建。"
+              : "Rein is an open-source local multi-agent workspace. Whether you want to connect new agents, refine the workflow, or share real-world ideas, join us in building it."}
           </p>
-          <pre className="overflow-auto bg-[#edece6] p-6 my-6 text-sm">
-            {"git clone " + repo + ".git\ncd rein\n./build.sh\n./run.sh"}
-          </pre>
-          <a className="pill" href={repo + "#readme"}>
-            {cn ? "接入第一个智能体" : "Connect your first agent"}
-          </a>
+          <div className="contributeGrid">
+            <a className="contributeCard" href={repo + "/issues"}>
+              <strong>{cn ? "提出想法与反馈" : "Share ideas & feedback"}</strong>
+              <span>
+                {cn
+                  ? "提交 Issue、反馈体验细节，或讨论你期待的多智能体协作方式。"
+                  : "Open an issue, report rough edges, or propose new multi-agent workflows."}
+              </span>
+              <em>{cn ? "前往 Issues →" : "Open Issues →"}</em>
+            </a>
+            <a className="contributeCard" href={repo + "/pulls"}>
+              <strong>{cn ? "贡献代码与适配" : "Contribute code"}</strong>
+              <span>
+                {cn
+                  ? "一起完善 Rust 核心、交互界面或新的 ACP 智能体接入，随时欢迎 PR。"
+                  : "Improve the Rust core, workspace UI, or ACP agent adapters via pull requests."}
+              </span>
+              <em>{cn ? "提交 Pull Request →" : "Submit a PR →"}</em>
+            </a>
+            <a
+              className="contributeCard"
+              href={repo + "/blob/main/docs/development.md"}
+            >
+              <strong>{cn ? "本地源码开发" : "Build locally"}</strong>
+              <span>
+                {cn
+                  ? "准备 Rust 1.89+ 与 Node.js 22.12+，克隆仓库即可运行与调试。"
+                  : "Clone the repo with Rust 1.89+ and Node.js 22.12+ to run and hack locally."}
+              </span>
+              <em>{cn ? "阅读开发指南 →" : "Development guide →"}</em>
+            </a>
+          </div>
+          <div className="mt-8 flex flex-wrap items-center gap-y-3">
+            <a className="pill" href={repo}>
+              {cn ? "前往 GitHub 一起创造" : "Join on GitHub"}
+            </a>
+            <a className="download" href={repo + "#readme"}>
+              {cn ? "查看项目说明" : "Read the README"}
+            </a>
+          </div>
         </section>
       </main>
       <footer className="wrap border-t border-black/15 py-8 flex justify-between">
