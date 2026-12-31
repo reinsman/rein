@@ -1,5 +1,6 @@
 import Memory from "./Memory";
 import { Terminal, Direction } from "./Showcase";
+import { TopHub, HubPreview } from "./TopHub";
 import logo from "./rein.svg";
 import { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
@@ -17,6 +18,7 @@ const zh = {
   "Group chat": "群聊",
   "Side chat": "侧边对话",
   "Task session": "任务会话",
+  Observe: "观察",
   Workflow: "工作流",
   "New Spec": "新建 Spec",
   Memory: "记忆",
@@ -33,6 +35,10 @@ const stories = [
   [
     "一场讨论，多方协作。",
     "在主对话里推进需求，在侧边对话里追问细节。点名一位智能体，或邀请全组一起讨论。",
+  ],
+  [
+    "抬头可见。",
+    "无需切回窗口，屏幕顶部的状态条实时呈现每个智能体的运行流光、订阅额度、交互提醒与异常预警。",
   ],
   [
     "从需求到验收。",
@@ -57,6 +63,14 @@ const panels = [
       "Group chat": "group",
       "Side chat": "side-chat",
       "Task session": "task-session",
+    },
+  ],
+  [
+    "Observe",
+    "Always in sight.",
+    "Track every agent's live run sheen, quota rings, pending prompts and alerts from a glanceable bar at the top of your screen.",
+    {
+      Hub: "hub",
     },
   ],
   [
@@ -115,7 +129,7 @@ function Panel({ cn, data, index }) {
   return (
     <section
       id={topic.toLowerCase().replace(" ", "-")}
-      className={index === 4 ? "dark" : ""}
+      className={topic === "CLI" ? "dark" : ""}
     >
       <div className={"wrap panel " + (index % 2 ? "reverse" : "")}>
         <div>
@@ -147,8 +161,10 @@ function Panel({ cn, data, index }) {
               ))}
             </div>
           )}
-          {index === 4 ? (
+          {topic === "CLI" ? (
             <Terminal cn={cn} />
+          ) : topic === "Observe" ? (
+            <HubPreview cn={cn} />
           ) : ["Graph", "Stick"].includes(label) ? (
             <Memory key={label + cn} cn={cn} stick={label === "Stick"} />
           ) : (
@@ -182,6 +198,7 @@ function App() {
 
   return (
     <MotionConfig reducedMotion="user">
+      <TopHub cn={cn} />
       <header>
         <div className="wrap flex items-center justify-between h-18">
           <Mark />

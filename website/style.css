@@ -307,13 +307,28 @@ h1:lang(zh) {
   max-width: 640px;
   margin: 0 auto 20px;
 }
+#group-chat .shot {
+  aspect-ratio: auto;
+  height: clamp(360px, 42vw, 460px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+#group-chat .shot::-webkit-scrollbar {
+  display: none;
+}
+#group-chat .shot:after {
+  display: none;
+}
+#group-chat .shot img {
+  height: auto;
+}
 .panel .shot[data-shot="group"] {
-  aspect-ratio: 712/1314;
   max-width: 390px;
   margin: auto;
 }
 .panel .shot[data-shot="task-session"] {
-  aspect-ratio: 1260/1314;
   max-width: 640px;
   margin: auto;
 }
@@ -532,5 +547,662 @@ h1:lang(zh) {
   .direction.settled .brandCopy,
   .settled .drawing {
     transition: none;
+  }
+}
+.topHub {
+  position: fixed;
+  left: 0;
+  top: 50%;
+  transform: translate(-10px, -50%);
+  z-index: 40;
+  padding: 12px 10px 12px 0;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.35s ease,
+    transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.topHub.is-visible {
+  opacity: 1;
+  transform: translate(0, -50%);
+  pointer-events: auto;
+}
+.topHubShell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 116px;
+  background: #141412;
+  border: 1px solid #ffffff1a;
+  border-left: 0;
+  border-radius: 0 10px 10px 0;
+  box-shadow: 6px 0 18px -6px #00000055;
+  overflow: visible;
+  transition:
+    width 0.32s cubic-bezier(0.22, 1.12, 0.36, 1),
+    height 0.32s cubic-bezier(0.22, 1.12, 0.36, 1),
+    border-radius 0.26s ease,
+    box-shadow 0.26s ease;
+}
+.topHub.is-expanded .topHubShell {
+  width: 64px;
+  height: 224px;
+  border-radius: 0 22px 22px 0;
+  box-shadow:
+    16px 0 36px -10px #00000070,
+    2px 0 8px -2px #00000038;
+}
+.topHubDots {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition:
+    opacity 0.16s ease,
+    transform 0.2s ease;
+}
+.topHubDots.is-vertical {
+  flex-direction: column;
+}
+.topHub.is-expanded .topHubDots {
+  opacity: 0;
+  transform: scale(0.7);
+  pointer-events: none;
+}
+.topHubDotWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 4px;
+}
+.topHubDots.is-vertical .topHubDotWrap {
+  width: 4px;
+  height: 14px;
+}
+.topHubDotHalo {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 1px solid;
+  pointer-events: none;
+}
+.topHubDotPill {
+  position: relative;
+  display: block;
+  width: 14px;
+  height: 4px;
+  border-radius: 999px;
+}
+.topHubDots.is-vertical .topHubDotPill {
+  width: 4px;
+  height: 14px;
+}
+.topHubDotIdle {
+  display: block;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  opacity: 0.85;
+}
+.topHubDotError {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+}
+.topHubTrack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  padding: 16px 0;
+  opacity: 0;
+  transform: translateX(-8px) scale(0.86);
+  pointer-events: none;
+  transition:
+    opacity 0.14s ease,
+    transform 0.2s ease;
+}
+.topHub.is-expanded .topHubTrack {
+  opacity: 1;
+  transform: translateX(0) scale(1);
+  pointer-events: auto;
+  transition:
+    opacity 0.22s ease 0.08s,
+    transform 0.3s cubic-bezier(0.22, 1.12, 0.36, 1) 0.04s;
+}
+.topHubItem {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  transition: opacity 0.15s ease;
+}
+.topHubItem.is-dimmed {
+  opacity: 0.58;
+}
+.topHubSlot {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  user-select: none;
+}
+.topHubAura {
+  position: absolute;
+  inset: -4px;
+  border-radius: 999px;
+  pointer-events: none;
+}
+.topHubWaitRing {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 2px solid;
+  pointer-events: none;
+}
+.topHubBackdrop {
+  position: absolute;
+  inset: 3px;
+  border-radius: 999px;
+  pointer-events: none;
+  transition: background 0.2s ease;
+}
+.topHubGauge {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+.topHubIconWrap {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.topHubIcon {
+  position: relative;
+  width: 19px;
+  height: 19px;
+  object-fit: contain;
+  pointer-events: none;
+}
+.topHubRipple {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 2px solid;
+  pointer-events: none;
+  z-index: 3;
+}
+.hubPlaneLayer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 30;
+}
+.topHubTip {
+  position: absolute;
+  top: calc(100% + 14px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 11px;
+  border-radius: 10px;
+  background: #141412f5;
+  border: 1px solid #ffffff1f;
+  box-shadow: 0 12px 28px -8px #00000080;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 50;
+  animation: hubTipIn 0.14s ease-out both;
+}
+.topHubTipHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+.topHubTipHead strong {
+  color: #faf9f3;
+  font-weight: 560;
+}
+.topHubTipDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+}
+.topHubTipStatus {
+  font-size: 11px;
+  font-weight: 500;
+}
+.topHubTipQuota {
+  margin-top: 3px;
+  padding-left: 12px;
+  font: 11px/1.3 ui-monospace, Menlo, monospace;
+  color: #b8b6ad;
+}
+.hubShowcase {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 320px;
+  padding: 0 24px 22px;
+  border-radius: 10px;
+  border: 1px solid #25251c12;
+  background: linear-gradient(155deg, #e7eae8, #f2f0e8 58%, #e4ddd1);
+  box-shadow:
+    0 3px 8px -2px #29231210,
+    0 18px 36px -12px #2923121c;
+}
+.hubShowcaseBezel {
+  display: flex;
+  justify-content: center;
+}
+.hubShowcasePeek {
+  position: relative;
+  width: 116px;
+  height: 16px;
+  background: #141412;
+  border: 1px solid #ffffff1a;
+  border-top: 0;
+  border-radius: 0 0 10px 10px;
+  box-shadow: 0 6px 16px -6px #00000055;
+}
+.hubShowcaseCenter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 68px 0 56px;
+}
+.hubShowcaseDock {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 248px;
+  height: 70px;
+  border-radius: 24px;
+  background: #141412;
+  border: 1px solid #ffffff1c;
+  box-shadow:
+    0 20px 44px -12px #00000066,
+    0 4px 12px -4px #00000038;
+}
+.hubShowcaseTrack {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  padding: 0 18px;
+}
+.hubShowcaseLegend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px 20px;
+  font-size: 12px;
+  color: #24241fcc;
+}
+.hubLegendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.hubLegendItem i {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+}
+.topHub .topHubTip {
+  top: 50%;
+  left: calc(100% + 14px);
+  transform: translateY(-50%);
+  animation: hubTipInRight 0.14s ease-out both;
+}
+@keyframes hubTipIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -4px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+@keyframes hubTipInRight {
+  from {
+    opacity: 0;
+    transform: translate(-4px, -50%);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, -50%);
+  }
+}
+
+@keyframes hubRingSheenOrbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes hubActiveSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes hubFloatBreath {
+  0%,
+  100% {
+    transform: translateY(1.5px) scale(0.95);
+  }
+  50% {
+    transform: translateY(-3px) scale(1.1);
+  }
+}
+@keyframes hubPendulum {
+  0%,
+  100% {
+    transform: rotate(-16deg);
+  }
+  50% {
+    transform: rotate(16deg);
+  }
+}
+@keyframes hubWorkAura {
+  0%,
+  100% {
+    opacity: 0.36;
+    transform: scale(0.94);
+  }
+  50% {
+    opacity: 0.92;
+    transform: scale(1.16);
+  }
+}
+@keyframes hubWaitRingPing {
+  0% {
+    transform: scale(0.86);
+    opacity: 0.9;
+  }
+  70% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+@keyframes hubPeekSheenX {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+@keyframes hubPeekHaloH {
+  0% {
+    transform: scale(1, 1);
+    opacity: 0.94;
+  }
+  76% {
+    transform: scale(1.65, 2.35);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.65, 2.35);
+    opacity: 0;
+  }
+}
+@keyframes hubErrorSosHop {
+  0%,
+  18%,
+  36%,
+  55%,
+  66%,
+  76%,
+  87%,
+  100% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+  9%,
+  27%,
+  45% {
+    transform: translateY(-5.5px) rotate(0deg) scale(1.1);
+  }
+  16%,
+  34%,
+  52% {
+    transform: translateY(0.8px) rotate(0deg) scale(0.95);
+  }
+  61% {
+    transform: translateY(-3.8px) rotate(-6deg) scale(1.07);
+  }
+  71% {
+    transform: translateY(-3.8px) rotate(6deg) scale(1.07);
+  }
+  81% {
+    transform: translateY(-3.8px) rotate(-4deg) scale(1.07);
+  }
+}
+@keyframes hubPeekErrorHopY {
+  0%,
+  18%,
+  36%,
+  55%,
+  66%,
+  76%,
+  87%,
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 0.88;
+  }
+  9%,
+  27%,
+  45% {
+    transform: translateY(-3.2px) scale(1.18);
+    opacity: 1;
+  }
+  16%,
+  34%,
+  52% {
+    transform: translateY(0.8px) scale(0.92);
+    opacity: 0.82;
+  }
+  61%,
+  71%,
+  81% {
+    transform: translateY(-2.4px) scale(1.14);
+    opacity: 1;
+  }
+}
+.hub-anim-ring-sheen {
+  transform-origin: 18px 18px;
+  animation: hubRingSheenOrbit 1.35s linear infinite;
+  will-change: transform;
+}
+.hub-anim-float {
+  animation: hubFloatBreath 1.15s ease-in-out infinite;
+}
+.hub-anim-bob {
+  transform-origin: 50% 12%;
+  animation: hubPendulum 1.2s ease-in-out infinite;
+}
+.hub-anim-error-sos {
+  animation: hubErrorSosHop 1.65s ease-in-out infinite;
+}
+.hub-anim-work-aura {
+  animation: hubWorkAura 1.35s ease-in-out infinite;
+}
+.hub-anim-wait-ring {
+  animation: hubWaitRingPing 1.35s cubic-bezier(0, 0.2, 0.2, 1) infinite;
+}
+.hub-anim-peek-sheen-x {
+  background-image: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 32%,
+    rgba(255, 255, 255, 0.92) 50%,
+    rgba(255, 255, 255, 0) 68%
+  );
+  background-size: 250% 100%;
+  background-repeat: no-repeat;
+  animation: hubPeekSheenX 1.15s ease-in-out infinite;
+}
+.hub-anim-peek-halo-h {
+  animation: hubPeekHaloH 1.25s cubic-bezier(0, 0.2, 0.2, 1) infinite;
+}
+.hub-anim-peek-error-hop-y {
+  animation: hubPeekErrorHopY 1.65s ease-in-out infinite;
+}
+
+@keyframes hubPeekSheenY {
+  0% {
+    background-position: 50% 100%;
+  }
+  100% {
+    background-position: 50% 0%;
+  }
+}
+@keyframes hubPeekHaloV {
+  0% {
+    transform: scale(1, 1);
+    opacity: 0.94;
+  }
+  76% {
+    transform: scale(2.35, 1.65);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.35, 1.65);
+    opacity: 0;
+  }
+}
+@keyframes hubPeekErrorHopX {
+  0%,
+  18%,
+  36%,
+  55%,
+  66%,
+  76%,
+  87%,
+  100% {
+    transform: translateX(0) scale(1);
+    opacity: 0.88;
+  }
+  9%,
+  27%,
+  45% {
+    transform: translateX(3px) scale(1.18);
+    opacity: 1;
+  }
+  16%,
+  34%,
+  52% {
+    transform: translateX(-0.8px) scale(0.92);
+    opacity: 0.82;
+  }
+  61%,
+  71%,
+  81% {
+    transform: translateX(2.2px) scale(1.14);
+    opacity: 1;
+  }
+}
+.hub-anim-peek-sheen-y {
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0) 32%,
+    rgba(255, 255, 255, 0.92) 50%,
+    rgba(255, 255, 255, 0) 68%
+  );
+  background-size: 100% 250%;
+  background-repeat: no-repeat;
+  animation: hubPeekSheenY 1.15s ease-in-out infinite;
+}
+.hub-anim-peek-halo-v {
+  animation: hubPeekHaloV 1.25s cubic-bezier(0, 0.2, 0.2, 1) infinite;
+}
+.hub-anim-peek-error-hop-x {
+  animation: hubPeekErrorHopX 1.65s ease-in-out infinite;
+}
+@keyframes hubReceivePop {
+  0% {
+    transform: scale(1);
+  }
+  32% {
+    transform: scale(1.28);
+  }
+  68% {
+    transform: scale(0.9);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes hubRippleOut {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+.hub-anim-pop {
+  animation: hubReceivePop 0.48s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.hub-anim-ripple {
+  animation: hubRippleOut 0.72s ease-out forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hub-anim-ring-sheen,
+  .hub-anim-float,
+  .hub-anim-bob,
+  .hub-anim-error-sos,
+  .hub-anim-work-aura,
+  .hub-anim-wait-ring,
+  .hub-anim-pop,
+  .hub-anim-ripple,
+  .hub-anim-peek-sheen-x,
+  .hub-anim-peek-sheen-y,
+  .hub-anim-peek-halo-h,
+  .hub-anim-peek-halo-v,
+  .hub-anim-peek-error-hop-y,
+  .hub-anim-peek-error-hop-x {
+    animation: none;
   }
 }

@@ -115,6 +115,7 @@ export default function Memory({ cn, stick }) {
           <MemoryGraph
             agent="Peter"
             ready
+            zoomable={false}
             branches={branches}
             onBranch={(id) =>
               setDetail(
@@ -128,7 +129,7 @@ export default function Memory({ cn, stick }) {
           />
           {detail && (
             <div
-              className="absolute bottom-3 left-3 right-32 text-xs bg-white"
+              className="absolute bottom-3 left-3 right-3 text-xs bg-white"
               aria-live="polite"
             >
               {detail}

@@ -141,12 +141,14 @@ export function MemoryGraph({
   agent,
   branches,
   ready,
+  zoomable = true,
   onBranch,
   onItem,
 }: {
   agent: string
   branches: MemoryBranch[]
   ready: boolean
+  zoomable?: boolean
   onBranch: (id?: string) => void
   onItem: (branch: string, id: string) => void
 }) {
@@ -191,6 +193,7 @@ export function MemoryGraph({
           if (!instance) {
             const current = new ForceGraph<GraphNode>(host)
               .nodeId('id')
+              .enableZoomInteraction(zoomable)
               .linkColor(() => 'rgba(0, 0, 0, 0.15)')
               .nodeCanvasObject(drawNode)
               .nodePointerAreaPaint((node, color, ctx) => {
@@ -238,7 +241,7 @@ export function MemoryGraph({
       onPointerMoveCapture={(event) => {
         if (event.buttons) releaseCamera()
       }}
-      onWheelCapture={releaseCamera}
+      onWheelCapture={zoomable ? releaseCamera : undefined}
     >
       <div
         className="memory-canvas-host"
@@ -251,7 +254,7 @@ export function MemoryGraph({
           图谱加载失败，可通过下方分类查看记录。
         </p>
       )}
-      {graph && (
+      {graph && zoomable && (
         <div className="memory-zoom" role="group" aria-label="图谱视图">
           <Action
             label="放大图谱"
