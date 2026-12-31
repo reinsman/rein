@@ -1,3 +1,66 @@
+import codex from "../console/public/providers/codex.svg?inline";
+import pi from "../console/public/providers/pi.svg?inline";
+import claude from "../console/public/providers/claude.svg?inline";
+import antigravity from "../console/public/providers/antigravity.svg?inline";
+import deepseek from "./marks/deepseek-color.svg?inline";
+import opencode from "./marks/opencode.svg?inline";
+import gemini from "./marks/gemini-color.svg?inline";
+import qwen from "./marks/qwen-color.svg?inline";
+
+const agents = [
+  codex,
+  antigravity,
+  pi,
+  deepseek,
+  opencode,
+  claude,
+  gemini,
+  qwen,
+];
+const periods = [1.18, 0.81, 1.34, 0.93, 1.09, 1.27, 0.74, 1.03];
+
+function gather(nodes, t, surface, halfStroke) {
+  nodes.forEach((node, i) => {
+    const lane = (i - 3.5) * 157;
+    const ring = Math.abs(i - 3.5) - 0.5;
+    const arrival = 5.42 + 0.64 * ring + (i % 2) * 0.12;
+    const merge = smooth(
+      (t - arrival + 1.5 + 0.24 * ring) / (1.5 + 0.24 * ring),
+    );
+    const color = smooth((t - arrival + 1.12) / 0.85);
+    const radius = 53 - 17 * color;
+    // Bound the whole disk against the surface, including steep shoulders.
+    const clearance = radius + halfStroke + 0.1 + 1.5 * (1 - color);
+    const period = periods[i];
+    const phase = (t / period + i * 0.381 + 0.13) % 1;
+    const jump =
+      830 *
+      period *
+      period *
+      phase *
+      (1 - phase) *
+      (1 - smooth((t - 2.7) / 2.2));
+    const drift = 57 * Math.sin(3 * t + i * 4) * (1 - smooth((t - 2) / 2));
+
+    const spread = lane * (1 - merge);
+    const x = 256 + spread + drift;
+    let y = Infinity;
+    for (let dx = -Math.floor(clearance); dx <= clearance; dx++) {
+      y = Math.min(y, surface(x + dx) - Math.sqrt(clearance ** 2 - dx ** 2));
+    }
+    node.setAttribute(
+      "transform",
+      `translate(${x} ${y - jump}) scale(${radius / 53})`,
+    );
+    const [disk, mark] = node.children;
+    disk.setAttribute(
+      "fill",
+      `rgb(${255 - 18 * color},${255 - 146 * color},${255 - 182 * color})`,
+    );
+    disk.setAttribute("stroke-opacity", 1 - color);
+    mark.setAttribute("opacity", 1 - color);
+  });
+}
 import { useState, useRef, useEffect } from "react";
 import { useReducedMotion, useInView } from "motion/react";
 import logo from "./rein.svg?raw";
@@ -86,58 +149,49 @@ const track = new DOMParser()
   .getAttribute("d");
 const clamp = (x) => Math.min(1, Math.max(0, x));
 const smooth = (x) => clamp(x) ** 2 * (3 - 2 * clamp(x));
-// Move the minimum ahead of the dot. Its horizontal speed always points
-// downhill, even as the well reverses direction and loses amplitude.
-function descent(p) {
-  const phase = 4 * Math.PI * p;
-  const envelope = (1 - p) ** 2;
-  const x = 256 + 374 * envelope * Math.cos(phase);
-  const velocity =
-    -374 *
-    (1 - p) *
-    (2 * Math.cos(phase) + 4 * Math.PI * (1 - p) * Math.sin(phase));
-  const center = x + 115 * Math.tanh(velocity / 1400);
-  const depth = 225 + 55 * Math.cos(phase);
-  const span = 195 + 30 * Math.sin(phase);
-  const profile = (u) => depth * Math.exp(-(((u - center) / span) ** 2));
-  const slope = (profile(x + 0.1) - profile(x - 0.1)) * 5;
-  return { x, profile, slope };
-}
 function play(line, dot, background) {
   const guide = document.createElementNS("http://www.w3.org/2000/svg", "path");
   guide.setAttribute("d", track);
   const length = guide.getTotalLength();
   // Trace the well from right to left so both paths wind clockwise.
   // Unwrap each angle across ±π before blending around the stationary dot.
-  const settled = descent(1);
+
   let lastAngle = 0;
   const samples = Array.from({ length: 401 }, (_, i) => {
     const u = 922 - (i * 1332) / 400;
-    const v = 40.1 + settled.profile(u) - settled.profile(256);
-    const startAngle = Math.atan2(v, u - 256) + (u < 256 && v < 0 ? 2 * Math.PI : 0);
+    const v = 40.1 + 280 * (Math.exp(-(((u - 256) / 195) ** 2)) - 1);
+    const startAngle =
+      Math.atan2(v, u - 256) + (u < 256 && v < 0 ? 2 * Math.PI : 0);
     const end = guide.getPointAtLength((length * i) / 400);
     const angle = Math.atan2(end.y - 217, end.x - 256);
-    lastAngle = angle + 2 * Math.PI * Math.round((lastAngle - angle) / (2 * Math.PI));
+    lastAngle =
+      angle + 2 * Math.PI * Math.round((lastAngle - angle) / (2 * Math.PI));
     const radius = Math.hypot(u - 256, v);
     const endRadius = Math.hypot(end.x - 256, end.y - 217);
     return { u, startAngle, endAngle: lastAngle, radius, endRadius };
   });
+  const swarm = dot.previousElementSibling;
+  const nodes = Array.from(swarm.children);
   const start = performance.now();
   let frame;
   function draw(now) {
     const t = (now - start) / 1000;
-    const lift = smooth((t - 2.2) / 1.8);
-    const bend = smooth((t - 3) / 1.3);
-    const p = smooth((t - 4.3) / 4.7);
-    const morph = smooth((t - 9.6) / 2.2);
-    const fade = smooth((t - 11.8) / 1);
-    const { x, profile, slope } = descent(p);
-    const contact = t < 2.2 ? -275 + 905 * (1 - (1 - t / 2.2) ** 1.5) : x;
-    const normal = Math.hypot(1, slope * bend);
-    const offset = 37.1 + 3 * lift;
-    const height = 388 - 315 * lift + 144 * (1 - (1 - p) ** 2);
-    const base = height + offset / normal - profile(contact) * bend;
-    const surface = (u) => base + profile(u) * bend;
+    const lift = smooth((t - 2.35) / 1.8);
+    const bend = smooth((t - 3.2) / 2.65);
+    const settle = smooth((t - 6.7) / 1.55);
+    const morph = smooth((t - 8.8) / 2.6);
+    const fade = smooth((t - 11.4) / 1.15);
+    const floor = 425 - 167.9 * lift;
+    const span = 375 - 180 * settle;
+    const surface = (u) =>
+      floor +
+      bend *
+        (280 * Math.exp(-(((u - 256) / span) ** 2)) - 280 + 105 * (1 - settle));
+    const merged = t >= 7.5;
+    swarm.setAttribute("opacity", merged ? 0 : 1);
+    dot.setAttribute("opacity", merged ? 1 : 0);
+    if (!merged) gather(nodes, t, surface, 1 + 3 * lift);
+    line.setAttribute("opacity", smooth((t - 2) / 0.6));
     line.setAttribute(
       "d",
       morph === 1
@@ -149,7 +203,12 @@ function play(line, dot, background) {
               // Interpolating radii keeps the full stroke outside the dot.
               const r = radius + (endRadius - radius) * morph;
               const angle = startAngle + (endAngle - startAngle) * morph;
-              return command + (256 + r * Math.cos(angle)) + " " + (217 + r * Math.sin(angle));
+              return (
+                command +
+                (256 + r * Math.cos(angle)) +
+                " " +
+                (217 + r * Math.sin(angle))
+              );
             })
             .join(""),
     );
@@ -158,24 +217,7 @@ function play(line, dot, background) {
       "stroke",
       `rgb(${50 + 205 * fade},${34 + 130 * fade},${54 + 78 * fade})`,
     );
-    // All flights share the same acceleration. Each impact reduces flight time.
-    const gravity = (2 * 270) / 0.55 ** 2;
-    let bounce = 270 - 0.5 * gravity * t * t;
-    let elapsed = t - 0.55;
-    if (elapsed >= 0) {
-      bounce = 0;
-      for (const duration of [0.75, 0.45, 0.26, 0.14]) {
-        if (elapsed < duration) {
-          bounce = 0.5 * gravity * elapsed * (duration - elapsed);
-          break;
-        }
-        elapsed -= duration;
-      }
-    }
-    dot.setAttribute(
-      "transform",
-      `translate(${contact + (offset * slope * bend) / normal} ${height - bounce})`,
-    );
+    dot.setAttribute("transform", `translate(256 ${surface(256) - 40.1})`);
     dot.firstChild.setAttribute("r", 36 + 4 * morph);
     dot.firstChild.setAttribute(
       "fill",
@@ -229,8 +271,8 @@ export function Direction({ cn }) {
           role="img"
           aria-label={
             cn
-              ? "圆点沿引力曲线滑入势阱，曲线收拢成 R"
-              : "A dot settles in a potential well as the curve folds into an R"
+              ? "多个智能体沿曲线汇聚成一个圆点，曲线收拢成 R"
+              : "Agent icons converge into one dot as the curve folds into an R"
           }
         >
           <rect
@@ -246,9 +288,19 @@ export function Direction({ cn }) {
             d={reduced ? track : "M-410 425H922"}
             stroke={reduced ? "#ffa484" : "#322236"}
             strokeWidth={reduced ? 38 : 2}
-            fill="none" strokeLinejoin="round"
+            fill="none"
+            strokeLinejoin="round"
           />
+          <g opacity="0" aria-hidden="true">
+            {agents.map((src) => (
+              <g key={src}>
+                <circle r="53" stroke="#c6c2b9" strokeWidth="3" fill="white" />
+                <image x="-34" y="-34" width="68" height="68" href={src} />
+              </g>
+            ))}
+          </g>
           <g
+            opacity={reduced ? 1 : 0}
             ref={ball}
             transform={reduced ? "translate(256 217)" : "translate(-275 118)"}
           >
