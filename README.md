@@ -2,7 +2,9 @@
 
 Rein 是本机多 Agent 工作台。用浏览器 Console 或 `rein` 命令行管理项目和需求，在需求群里分派工作，或把 Spec 拆成可验收的 Todo。后台服务 `reind` 负责调度本机 ACP Agent、保存历史并跟踪交付结果。
 
-![todo](docs/images/todo-list.png)
+<p align="center">
+  <img src="website/rein.svg" alt="Rein 产品图标" width="128" height="128">
+</p>
 
 ## 快速开始
 
