@@ -15,7 +15,12 @@ Rein 是本机多 Agent 工作台。用浏览器 Console 或 `rein` 命令行管
 ./run.sh
 ```
 
-打开命令输出的 Console 地址，默认是 `http://127.0.0.1:8920`。服务使用 `~/.rein` 保存本机状态。若要更换目录，请在启动服务和运行 CLI 前设置同一个 `REIND_HOME`。
+打开命令输出的 Console 地址，默认是 `http://127.0.0.1:8920`。若默认端口或 `REIND_HTTP_ADDR` 指定的端口已被占用，`reind` 会自动换用空闲端口。运行 `./rein.sh daemon status` 可查看实际地址。服务使用 `~/.rein` 保存本机状态。若要更换目录，请在启动服务和运行 CLI 前设置同一个 `REIND_HOME`。
+
+在 macOS 上可以直接启动[桌面开发版](desktop/README.md)，无需先运行 `./run.sh`。开发窗口通过 Vite 加载前端，修改界面后自动更新。浏览器也可打开终端输出的 Vite 地址。
+
+- `./run-app.sh` 默认复用浏览器模式的后台服务（`~/.rein`，端口 `8920`），未运行时自动启动。Vite 地址为 `http://127.0.0.1:5180`。原来的 `--shared` 参数仍可用。
+- `./run-app.sh --isolated` 使用独立的开发数据目录 `~/.rein-dev` 和端口 `8921`。Vite 地址为 `http://127.0.0.1:5181`。
 
 以下示例使用已安装并完成认证的 `codex-acp`。请在可信的工作目录中运行，Agent 可以按自身权限访问本机文件。
 
@@ -36,4 +41,6 @@ Rein 是本机多 Agent 工作台。用浏览器 Console 或 `rein` 命令行管
 - [记忆](docs/memory.md) · OpenViking 配置、记录与检索
 - [Spec 工作流](docs/spec-workflow.md) · 规划、构建、验收与返修
 - [开发说明](docs/development.md) · 构建、调试与真实 Agent 验收
+- [桌面发版](desktop/README.md#一键发布到-github) · 自动提交、更新日志、打包与 GitHub Release
+- [官网部署](website/README.md) · 部署顺序、下载链接自动更新与验证
 - [测试说明](tests/README.md) · Rust 集成测试、模拟 Agent 与 Console 端到端测试

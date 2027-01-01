@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-sync-shortcuts"
+description = "Update the main Console window's workspace shortcuts."
+commands.allow = ["sync_shortcuts"]

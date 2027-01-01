@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-cli-link"
+description = "Manage the installed Rein app's fixed /usr/local/bin/rein link."
+commands.allow = ["cli_link"]

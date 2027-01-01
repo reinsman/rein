@@ -11,7 +11,9 @@
 ./stop.sh
 ```
 
-`./build.sh` 执行 `cargo build --bins --locked`。[build.rs](../build.rs) 检查依赖和锁文件，运行 Console 构建，将 `console/dist` 编入二进制。部署时把 `rein` 和 `reind` 放在同一目录。仅修改后端且已有 `console/dist/index.html` 时，可用 `REIN_SKIP_CONSOLE_BUILD=1 cargo build --bins --locked`。前端变更后重新执行正常构建并重启服务。
+`./build.sh` 执行 `cargo build --bins --locked`。[build.rs](../build.rs) 检查依赖和锁文件，运行 Console 构建，将 `console/dist` 编入二进制。部署时把 `rein` 和 `reind` 放在同一目录。仅修改后端且已有 `console/dist/index.html` 时，可用 `REIN_SKIP_CONSOLE_BUILD=1 cargo build --bins --locked`。更新内嵌页面时需重新执行正常构建并重启服务。
+
+在 macOS 上运行 `./run-app.sh` 可用 Vite 调试桌面端和浏览器端。浏览器打开 `http://127.0.0.1:5180`，两端共用后台，首选端口为 8920。使用 `--isolated` 时，Vite 使用 5181，后台首选 8921。若后台端口已占用，`reind` 自动换用空闲端口，并将实际地址写入数据目录的 `daemon-http.json`。仅修改前端时直接保存即可。
 
 开发时可设置独立的数据目录和回环端口。以下示例在同一终端中使用独立实例。
 
@@ -19,7 +21,8 @@
 export REIND_HOME="$(mktemp -d)"
 export REIND_HTTP_ADDR=127.0.0.1:18921
 ./run.sh
-(cd console && REIND_URL="http://$REIND_HTTP_ADDR" npm run dev)
+export REIND_URL="$(./rein.sh daemon status --json | node -p 'JSON.parse(require("fs").readFileSync(0)).console_url')"
+(cd console && npm run dev)
 # 退出 Vite 后停止这个实例
 ./stop.sh
 ```

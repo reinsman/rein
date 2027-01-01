@@ -9,15 +9,32 @@ npm run preview
 open target/debug/bundle/macos/Rein.app
 ```
 
-- `npm run dev` 直接启动开发窗口。Console 由 reind 内嵌，修改 Console 或后端后需停止开发服务并重新构建。
-- `npm run preview` 打包调试版。两种开发方式默认使用 `~/.rein-dev` 和 `127.0.0.1:8921`。
+- `npm run dev` 启动 Vite 和开发窗口。修改 Console 源码后自动更新，无需重启 reind。
+- `npm run preview` 打包使用内嵌 Console 的调试版。两种开发方式默认复用浏览器模式的后台（`~/.rein`，`127.0.0.1:8920`），未运行时自动启动。
 - `npm run build` 打包本地 release 版到 `target/release/bundle/macos/Rein.app`，默认使用 `~/.rein` 和 `127.0.0.1:8920`。公开分发前还需要配置签名和公证。
 
-启动时由同目录的 `rein daemon start --json` 复用或启动独立的 reind。显式设置的 `REIND_HOME`、`REIN_HOME` 和 `REIND_HTTP_ADDR` 优先于开发默认值。窗口只允许在返回的回环地址内导航，仅向主窗口的 Console 地址授予拖动窗口和双击切换最大化的权限。macOS 通过初始化标记启用 React 标题栏，普通浏览器保持原布局。连接旧版服务时需要先更新内嵌 Console。
+内测版和正式版共用一个桌面实例。重复打开会显示并聚焦已有窗口，包括已最小化或隐藏的窗口。开发版与发布版可同时运行。共享开发和隔离开发各允许一个实例，调试预览版默认与共享开发版共用实例。退出 App 不会停止 `reind`。
 
-退出窗口后服务继续运行。在 desktop 目录下可以检查和停止默认开发服务，停止前请确认没有正在运行的任务。
+开发脚本先调用 `rein daemon start --json`，再将 Vite 的 `/api` 请求代理到返回的后台地址。共享模式使用 `http://127.0.0.1:5180`，在仓库根目录执行 `./run-app.sh --isolated` 则使用 `http://127.0.0.1:5181` 和独立后台（`~/.rein-dev`，`127.0.0.1:8921`）。Vite 端口已占用时会尝试其他端口，以终端输出为准。退出开发窗口后，对应的 Vite 服务也会关闭。直接打开后台地址仍会看到编译时内嵌的页面。
+
+内测版和正式版通过 App 内置的 `rein` 连接后台，不启动 Vite。首次启动或版本号改变时执行 `rein daemon restart --json`，以加载随 App 分发的后台和 Console。**重启会中断正在运行的任务**，覆盖安装前请先等待任务完成并退出旧版 App。版本号相同时执行 `rein daemon start --json`，后台仍在运行就复用，否则启动。开发模式和调试预览版不参与版本检查。
+
+后台返回有效地址后，桌面端将版本号保存到 `~/Library/Application Support/com.reinsman.rein/last-app-version`。显式指定后台数据目录时，版本记录保存在该目录下，避免安装验证影响日常使用。默认情况下，显式设置的 `REIND_HOME`、`REIN_HOME` 和 `REIND_HTTP_ADDR` 优先，`--isolated` 会指定独立目录和地址。
+
+窗口只允许在返回的回环地址内导航，仅向主窗口的 Console 地址授予拖动窗口、双击切换最大化、同步快捷键和打开系统目录选择框的权限。macOS 通过初始化标记启用 React 标题栏，普通浏览器保持原布局。新建或编辑项目时，点击“添加工作目录”可选择本机文件夹，点击路径旁的文件夹图标可重新选择。连接旧版服务时需要先更新内嵌 Console。
+
+macOS 菜单栏和系统目录选择框在启动时读取系统语言偏好。菜单支持简体中文、繁体中文、英语、日语、韩语、法语、德语和西班牙语，未匹配时使用英语。系统目录选择框由 macOS 本地化。
+
+首次启动窗口居中，默认尺寸为 1520 × 980，较小屏幕按可用区域的 95% 缩小，最小尺寸为 900 × 600。正常退出时，窗口尺寸、位置和最大化状态保存在 `~/Library/Application Support/com.reinsman.rein/.window-state.json`。下次启动时会根据当前显示器的可用区域调整窗口。开发版和隔离开发版分别在应用标识后追加 `.dev` 和 `.dev.isolated`，各自保留窗口偏好。
+
+退出窗口后服务继续运行。在 desktop 目录下可以检查和停止共享服务或隔离服务，停止前请确认没有正在运行的任务。
 
 ```sh
+# 共享服务
+../rein.sh daemon status
+../stop.sh
+
+# 隔离服务
 REIND_HOME="$HOME/.rein-dev" ../rein.sh daemon status
 REIND_HOME="$HOME/.rein-dev" ../rein.sh daemon stop
 ```
@@ -28,6 +45,12 @@ REIND_HOME="$HOME/.rein-dev" ../rein.sh daemon stop
 bash prepare.sh
 cargo test --locked
 ```
+
+## 命令行工具
+
+首次从 `/Applications/Rein.app` 启动时，桌面端尝试创建 `/usr/local/bin/rein`，指向应用内的 `Contents/MacOS/rein`。系统可能要求管理员授权。取消后可在「配置 → 命令行工具」手动安装、重新安装或卸载。不会覆盖其他文件或链接，也不会修改 Shell 配置。若 PATH 不包含 `/usr/local/bin`，可使用完整路径。移除 App 前可先在配置中卸载命令。
+
+启动新后台时，若默认端口或 `REIND_HTTP_ADDR` 指定的端口已被占用，`reind` 会在同一回环地址上请求系统分配空闲端口。桌面端和 CLI 自动使用实际地址，可用 `rein daemon status` 查看。
 
 ## 一键发布到 GitHub
 
@@ -46,11 +69,16 @@ cargo test --locked
 
 Beta 序号逐次加一。发布正式版时去掉 Beta 后缀。当前为正式版时，下一次发布递增补丁号，内测从 beta.1 开始。
 
-脚本同步 Rust、Console 和 Desktop 的版本与锁文件，安装依赖，打包并执行安装验证。成功后提交版本文件及校验摘要，一次推送 main 和带注释的标签，再将 DMG 和 SHA-256 文件上传到 GitHub Release。脚本不等待 GitHub CI，自动验证也不覆盖在另一台干净 Mac 上从浏览器下载首次启动的场景。
+安装验证会启动本次打包的发布版。验证前请退出已打开的内测版或正式版窗口，开发版和后台服务可保持运行。脚本同步 Rust、Console 和 Desktop 的版本与锁文件，安装依赖，打包并执行安装验证。成功后提交版本文件及校验摘要，一次推送 main 和带注释的标签，再将 DMG 和 SHA-256 文件上传到 GitHub Release。脚本不等待 GitHub CI，自动验证也不覆盖在另一台干净 Mac 上从浏览器下载首次启动的场景。
 
 - 提交前构建或验证失败时，脚本恢复版本文件。解决问题后重新运行。
 - 提交后推送或上传失败时，保留本地提交和原始安装包。先检查 GitHub 是否已发布或留下草稿，处理冲突草稿后用 `./release.sh beta --resume` 或 `./release.sh stable --resume` 重试。恢复时核对提交和文件摘要，不再增加版本号。
-- 官网部署这次改动后，会在访问时从 GitHub Releases 读取最新可用的 Apple Silicon 版（含 Beta）。请求失败时链接到发布列表。设置 `VITE_MAC_ARM64_URL` 可固定下载地址。脚本不部署官网。
+
+### 官网与桌面版的发布顺序
+
+可以先发布 GitHub Release，再部署官网。旧官网在更新前仍指向原版本。启用自动查询后，刷新官网即可获取符合条件的 Apple Silicon 安装包（含 Beta），日常发版无需修改下载地址或重新部署官网。若构建时设置了 `VITE_MAC_ARM64_URL`，固定地址会覆盖自动查询。
+
+发布脚本不会部署官网。首次部署、下载验证和异常排查见[官网部署说明](../website/README.md)。
 
 ## 手动构建 macOS DMG
 

@@ -2,9 +2,9 @@
   "name": "rein-desktop",
   "private": true,
   "scripts": {
-    "dev": "bash prepare.sh && tauri dev --no-watch",
+    "dev": "bash prepare.sh dev && node ../console/scripts/desktop-dev.mjs",
     "build": "bash prepare.sh release && tauri build --bundles app",
-    "preview": "bash prepare.sh && tauri build --debug --bundles app",
+    "preview": "bash prepare.sh && tauri build --debug --bundles app --config tauri.preview.json",
     "dmg": "bash package-macos.sh local",
     "release": "bash package-macos.sh distribution",
     "beta": "bash package-macos.sh beta"

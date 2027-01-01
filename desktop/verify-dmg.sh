@@ -33,7 +33,10 @@ cd "$tmp"
 PATH=/usr/bin:/bin:/usr/sbin:/sbin "$bin/rein-desktop" &
 pid=$!
 for ((i=0; i<100; i++)); do
-  kill -0 "$pid"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    echo "Rein exited before verification. If a Beta or release app is running, quit it first. Development windows and reind can stay running." >&2
+    exit 1
+  fi
   [[ -f "$REIND_HOME/daemon-http.json" ]] && break
   sleep 0.1
 done

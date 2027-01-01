@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-pick-project-directory"
+description = "Let the user select a project directory in the macOS open panel."
+commands.allow = ["pick_project_directory"]
