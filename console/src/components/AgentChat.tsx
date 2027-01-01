@@ -591,6 +591,9 @@ export function AgentChat({
       }
     }
     document.addEventListener('visibilitychange', visibility)
+    // The main pane already receives this agent's events. Attach the fork listener
+    // before fetching history so a fast first reply cannot fall between the two.
+    if (branchSession) connect(branchSession)
     void loadHistory.current(branchSession ?? sessionRef.current, false)
     return () => {
       disposed = true

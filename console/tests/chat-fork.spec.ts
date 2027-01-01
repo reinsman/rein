@@ -113,9 +113,27 @@ test('a side chat forks one Agent reply and keeps its first message as the title
   await expect(origin).toBeFocused()
 
   const title = '把无备用目录和配置目录失效这两种情况都单独验证，并把结果总结给我'
-  await sideComposer.fill(title)
-  await sideComposer.press('Enter')
-  await expect(side.locator('.hub-final-answer').last()).toHaveText('Hello 1', { timeout: 15000 })
+  // A fast reply must reach the side chat even if its first history request stalls.
+  const history = Promise.withResolvers<void>()
+  const branchHistory = (url: URL) =>
+    url.pathname === '/api/agents/fork-codex/history' &&
+    !!url.searchParams.get('session_id') &&
+    url.searchParams.get('session_id') !== session_id
+  await page.route(
+    branchHistory,
+    async (route) => {
+      await history.promise
+      await route.continue()
+    },
+    { times: 1 },
+  )
+  try {
+    await sideComposer.fill(title)
+    await sideComposer.press('Enter')
+    await expect(side.locator('.hub-final-answer').last()).toHaveText('Hello 1', { timeout: 15000 })
+  } finally {
+    history.resolve()
+  }
   const abbreviated = Array.from(title).slice(0, 28).join('') + '…'
   await expect(side.getByRole('heading')).toHaveText(abbreviated)
   await expect(side.getByRole('heading')).toHaveAttribute('title', title)
