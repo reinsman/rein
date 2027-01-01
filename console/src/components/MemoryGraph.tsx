@@ -193,7 +193,6 @@ export function MemoryGraph({
           if (!instance) {
             const current = new ForceGraph<GraphNode>(host)
               .nodeId('id')
-              .enableZoomInteraction(zoomable)
               .linkColor(() => 'rgba(0, 0, 0, 0.15)')
               .nodeCanvasObject(drawNode)
               .nodePointerAreaPaint((node, color, ctx) => {
@@ -234,6 +233,10 @@ export function MemoryGraph({
       updateCamera(graph)
     }
   }, [graph, model, ready])
+
+  useEffect(() => {
+    graph?.enableZoomInteraction(zoomable)
+  }, [graph, zoomable])
 
   return (
     <div
