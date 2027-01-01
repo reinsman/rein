@@ -76,7 +76,9 @@ for (const provider of ['pi', 'codex']) {
     await expect(detail.getByRole('combobox', { name: '负责人', exact: true })).toHaveText(provider)
     const state = await (await request.get('/api/tasks')).json()
     const running = state.tasks.find((item: { id: string }) => item.id === task.id)
-    const original = await (await request.get(`/api/runs/${running.run_id}`)).json()
+    const readRun = async () => (await request.get(`/api/runs/${running.run_id}`)).json()
+    await expect.poll(async () => (await readRun()).run.state).toBe('running')
+    const original = await readRun()
     await input.fill('先补齐空目录的测试，再修改回退逻辑。')
     await detail.getByRole('tab', { name: '任务说明', exact: true }).click()
     await expect(detail.getByRole('button', { name: '编辑说明', exact: true })).toHaveCount(0)
@@ -108,6 +110,7 @@ for (const provider of ['pi', 'codex']) {
         await submit()
         await detail.getByRole('button', { name: '关闭任务详情', exact: true }).click()
         await taskCard.click()
+        await expect(detail.getByRole('button', { name: '排队发送', exact: true })).toBeVisible()
         await expect(detail.getByText('正在发送…', { exact: true })).toBeVisible()
         await expect(send).toBeDisabled()
       } finally {
@@ -126,7 +129,7 @@ for (const provider of ['pi', 'codex']) {
       detail.getByText('先补齐空目录的测试，再修改回退逻辑。', { exact: true }),
     ).toBeVisible()
     await expect(detail.getByText('已排队，本轮执行结束后发送')).toBeVisible()
-    const after = await (await request.get(`/api/runs/${running.run_id}`)).json()
+    const after = await readRun()
     expect(after.run.session_id).toBe(original.run.session_id)
     expect(after.run.attempt_id).toBe(original.run.attempt_id)
     expect(after.run.state).toBe('running')

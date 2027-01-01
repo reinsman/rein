@@ -395,7 +395,7 @@ export function TaskRun({
                 onDraft={() => {}}
               />
             ) : (
-              <span className="hub-connection-note">{sending ? '正在发送…' : '当前任务会话'}</span>
+              <span className="hub-connection-note">当前任务会话</span>
             )}
             <span className="spacer" />
             <SessionUsageBadge
@@ -434,7 +434,7 @@ export function TaskRun({
             />
           </div>
         </Paper>
-        <p className="task-session-note">{note}</p>
+        <p className="task-session-note">{sending ? '正在发送…' : note}</p>
       </div>
     </section>
   )
