@@ -1,4 +1,4 @@
-import { createProject } from './resources'
+import { createProject, expandProject } from './resources'
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 
@@ -30,7 +30,7 @@ async function projectWithTask(request: APIRequestContext, name: string) {
 }
 async function selectRequirement(page: Page, project: string, requirement: string) {
   await page.goto('/')
-  await page.getByRole('button', { name: `展开项目 ${project}`, exact: true }).click()
+  await expandProject(page, project)
   await page.getByRole('button', { name: requirement, exact: true }).click()
 }
 
