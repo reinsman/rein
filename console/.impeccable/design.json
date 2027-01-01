@@ -417,6 +417,21 @@
     ],
     "rules": [
       {
+        "name": "Tabs for small, fixed category sets",
+        "body": "Prefer MUI Tabs and Tab for a small, stable set of categories that switch or filter a view. Keep choices visible, highlight the active tab in primary blue with a 2 px underline, and preserve keyboard navigation. On narrow screens, allow horizontal tab scrolling and give search its own row. Use Select for form values or long, dynamic option lists.",
+        "section": "components"
+      },
+      {
+        "name": "Full-width sidebar tree rows",
+        "body": "Use the themed MUI ListItemButton across the full sidebar list width at every depth. Indent content with internal padding so hover, selection, keyboard focus and the click target share the same edges. Use indentation and icons to show hierarchy without vertical guide lines. Show trailing edit, delete and create Spec actions on whole-row hover or when an action receives keyboard focus. Show the full project, requirement or Spec title in a MUI Tooltip only when the rendered text overflows after actions appear. Reclaim their space for titles while hidden. Keep actions available on touch screens.",
+        "section": "components"
+      },
+      {
+        "name": "Consistent dropdowns",
+        "body": "Use the themed MUI Select and MenuItem for dropdown fields and long or dynamic filters on desktop and web, including narrow screens. Use MUI Autocomplete with freeSolo for editable suggestion lists so users can still enter custom values. Settings use the setting-select class with a 32 px height, 12 px text and 6 px corners. Adjust width to fit the layout. Keep the theme's arrow, popup, selection and keyboard focus styles. Provide an accessible name and verify keyboard navigation and dismissal.",
+        "section": "components"
+      },
+      {
         "name": "The Status Meaning Rule",
         "body": "Keep waiting, execution and completion colors tied to their existing meanings. Accompany status colors with labels or icons.",
         "section": "colors"
@@ -431,6 +446,7 @@
       "**Do** retain visible keyboard focus, labeled controls, status text and reduced-motion behavior."
     ],
     "donts": [
+      "**Don't** use a browser <select>, <datalist>, NativeSelect or the native prop for visible dropdowns. Styling only the closed field still leaves the system popup.",
       "**Don't** replace the pinned visual system with a new metaphor, decorative palette or oversized typography.",
       "**Don't** dim the workspace behind the account menu's invisible dismiss backdrop.",
       "**Don't** force equal viewport-distributed heights onto the stacked task groups.",

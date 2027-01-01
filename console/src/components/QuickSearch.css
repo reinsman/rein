@@ -1,0 +1,253 @@
+.quick-search .MuiDialog-paper {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin: 16px;
+  width: min(640px, calc(100vw - 32px));
+  height: min(516px, calc(100dvh - 32px));
+  min-width: 340px;
+  min-height: 260px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 32px);
+  box-shadow:
+    0 12px 32px rgb(23 38 64 / 16%),
+    0 2px 6px rgb(23 38 64 / 8%);
+  overflow: hidden;
+}
+.quick-search-input {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 12px 12px 10px 16px;
+  gap: 8px;
+}
+.quick-search-input:not(:has(+ .quick-search-filters)) {
+  border-bottom: 1px solid var(--border);
+}
+.quick-search-lead-icon,
+.quick-search-glyph {
+  flex: none;
+  color: #8c93a0;
+}
+.quick-search-chevron {
+  flex: none;
+  color: #a1a8b3;
+}
+.quick-search-scope.MuiChip-root {
+  flex: none;
+  max-width: 160px;
+  height: 24px;
+  border-radius: 6px;
+  background: #eaf2ff;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 500;
+}
+.quick-search-scope .MuiChip-deleteIcon {
+  color: var(--primary);
+  font-size: 15px;
+}
+.quick-search-scope .MuiChip-deleteIcon:hover {
+  color: #0547b2;
+}
+.quick-search-input .MuiInputBase-root {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: inherit;
+}
+.quick-search-input .MuiInputBase-input {
+  padding: 2px 0;
+}
+.quick-search-input .MuiInputBase-input::placeholder {
+  color: #9aa1ad;
+  opacity: 1;
+}
+.quick-search-clear.MuiButton-root {
+  flex: none;
+  color: #8c93a0;
+  padding: 2px 8px;
+  min-height: 26px;
+}
+.quick-search-filters {
+  flex: none;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.quick-search-filters::-webkit-scrollbar {
+  display: none;
+}
+.quick-search-filters .MuiTabs-root {
+  min-height: 36px;
+}
+.quick-search-filters .MuiTabs-indicator {
+  height: 2px;
+  transition: none;
+}
+.quick-search-filters .MuiTab-root {
+  min-width: 44px;
+  min-height: 36px;
+  padding: 6px 10px;
+  white-space: nowrap;
+  color: var(--secondary);
+}
+.quick-search-filters .MuiTab-root.Mui-selected {
+  color: var(--primary);
+  font-weight: 500;
+}
+.quick-search-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.quick-search-list.MuiList-root {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 6px 8px 12px;
+  scroll-padding: 6px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.quick-search-list.MuiList-root::-webkit-scrollbar {
+  display: none;
+}
+.quick-search-list.MuiList-root:empty {
+  display: none;
+}
+.quick-search-group + .quick-search-group {
+  margin-top: 6px;
+}
+.quick-search-group-header {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  color: #9aa1ad;
+  user-select: none;
+}
+.quick-search-option.MuiListItemButton-root {
+  min-height: 36px;
+  padding: 6px 10px;
+  gap: 10px;
+  border-radius: 6px;
+  transition: none;
+}
+.quick-search-option.Mui-selected .quick-search-glyph,
+.quick-search-option.Mui-selected .quick-search-chevron {
+  color: var(--primary);
+}
+.quick-search-title,
+.quick-search-context {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.quick-search-title {
+  font-size: 13px;
+  line-height: 20px;
+  color: #202632;
+}
+.quick-search-context {
+  color: #9aa1ad;
+  max-width: 40%;
+  font-size: 12px;
+  line-height: 18px;
+}
+.quick-search-kind {
+  color: #a1a8b3;
+  font-size: 11px;
+  line-height: 16px;
+  flex: none;
+  margin-left: auto;
+}
+.quick-search-keys {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  flex: none;
+  margin-left: auto;
+}
+.quick-search-key {
+  font:
+    500 12px/20px Inter,
+    sans-serif;
+  color: #6b7280;
+  min-width: 22px;
+  text-align: center;
+  padding: 0 5px;
+  background: #fafbfc;
+  border: 1px solid #dce0e7;
+  box-shadow: 0 1px #dce0e7;
+  border-radius: 5px;
+}
+.quick-search-option.Mui-selected .quick-search-key {
+  background: #fff;
+  border-color: #c8d9f8;
+  box-shadow: 0 1px #c8d9f8;
+  color: #4b6ea8;
+}
+.quick-search-resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 4px;
+  cursor: nwse-resize;
+  color: #c4cbd6;
+  user-select: none;
+  touch-action: none;
+  z-index: 2;
+}
+.quick-search-resize:hover {
+  color: #7a8190;
+}
+.quick-search-mark {
+  background: #dbeafe;
+  color: var(--primary);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+.quick-search-empty {
+  flex: 1;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  padding: 24px 16px;
+  gap: 10px;
+  color: #9aa1ad;
+}
+@media (max-width: 520px) {
+  .quick-search .MuiDialog-paper {
+    min-width: 0;
+  }
+  .quick-search-resize {
+    display: none;
+  }
+  .quick-search-input {
+    gap: 6px;
+    padding: 10px 10px 8px 12px;
+  }
+  .quick-search-filters {
+    padding: 0 8px;
+  }
+  .quick-search-filters .MuiTab-root {
+    padding: 6px 8px;
+  }
+  .quick-search-option.MuiListItemButton-root {
+    gap: 8px;
+    padding: 6px 8px;
+  }
+}

@@ -571,7 +571,7 @@ export function AgentChat({
         }
         publishRecords()
         if (!reconnect) setPollError('')
-        if (!document.hidden) connect(sessionRef.current)
+        connect(sessionRef.current)
       } catch (failure) {
         if (!disposed && !controller.signal.aborted)
           setPollError(failure instanceof Error ? failure.message : '读取对话记录失败')
@@ -584,12 +584,8 @@ export function AgentChat({
       }
     }
     function visibility() {
-      if (document.hidden) {
-        unsubscribeStream?.()
-        recovery?.abort()
-        unsubscribeStream = undefined
-        reconnect = true
-      } else {
+      if (document.hidden) return
+      if (reconnect || !unsubscribeStream) {
         reconnect = false
         void loadHistory.current(sessionRef.current, false, true)
       }

@@ -27,16 +27,26 @@
   display: flex;
   align-items: center;
   height: var(--titlebar-height);
-  padding: 0 16px 0 80px;
-  gap: 2px;
+  gap: 16px;
+  padding-right: 16px;
   user-select: none;
   -webkit-user-select: none;
+}
+.desktop-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 var(--sidebar-width);
+  padding: 0 16px 0 80px;
+  height: 100%;
 }
 .desktop-titlebar button {
   display: grid;
   place-items: center;
   width: 30px;
   height: 28px;
+  padding: 0;
+  appearance: none;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -54,10 +64,11 @@
   height: 16px;
   stroke-width: 1.75;
 }
+.desktop-back {
+  margin-left: auto;
+}
 .desktop-location {
-  position: absolute;
-  left: calc(var(--sidebar-width) + 16px);
-  right: 24px;
+  min-width: 0;
   display: flex;
   gap: 8px;
   font-size: 13px;
@@ -73,6 +84,7 @@
   color: #969ca7;
   flex: none;
 }
-.desktop-mac:has(> .sidebar-rail) .desktop-location {
-  left: 226px;
+.desktop-mac:has(> .sidebar-rail) .desktop-controls {
+  flex-basis: auto;
+  padding-right: 0;
 }

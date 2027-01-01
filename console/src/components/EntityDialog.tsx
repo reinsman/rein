@@ -16,7 +16,13 @@ import { reinService } from '../services/reinService'
 import { Action, Icon } from './shared'
 import { workflowService } from '../services/workflow'
 import type { SpecKind, SpecNode } from '../services/workflow'
-import { Sparkles, Wrench } from 'lucide-react'
+import { FolderOpen, Sparkles, Wrench } from 'lucide-react'
+
+declare global {
+  interface Window {
+    __REIN_PICK_DIRECTORY__?: () => Promise<string | null>
+  }
+}
 
 export interface EntityEditor {
   kind: 'project' | 'requirement' | 'spec'
@@ -55,6 +61,36 @@ export function EntityDialog({
     editor.project?.custom_instructions ?? '',
   )
   const [directories, setDirectories] = useState(editor.project?.directories ?? [])
+  const [picking, setPicking] = useState(false)
+  const pickDirectory = window.__REIN_PICK_DIRECTORY__
+
+  async function chooseDirectory(index?: number) {
+    if (!pickDirectory) {
+      setDirectories((previous) => [...previous, ''])
+      return
+    }
+    setPicking(true)
+    try {
+      const path = await pickDirectory()
+      if (path === null) return
+      if (directories.some((value, i) => i !== index && value === path)) {
+        setError('该工作目录已添加。')
+        return
+      }
+      setError('')
+      setDirectories((previous) =>
+        index === undefined
+          ? [...previous, path]
+          : previous.map((value, i) => (i === index ? path : value)),
+      )
+    } catch {
+      setError('无法打开系统目录选择框，请手动填写路径。')
+      if (index === undefined) setDirectories((previous) => [...previous, ''])
+    } finally {
+      setPicking(false)
+    }
+  }
+
   const [preferred, setPreferred] = useState(() =>
     Math.max(
       0,
@@ -69,7 +105,8 @@ export function EntityDialog({
   const project = editor.kind === 'project'
   const editingSpec = editor.kind === 'spec' && !!editor.spec
   const creatingSpec = editor.kind === 'spec' && !editor.spec
-  const editing = editingSpec || (editor.kind !== 'spec' && !!(editor.project || editor.requirement))
+  const editing =
+    editingSpec || (editor.kind !== 'spec' && !!(editor.project || editor.requirement))
   const title = editingSpec
     ? '重命名 Spec'
     : `${editing ? '编辑' : '新建'}${project ? '项目' : editor.kind === 'spec' ? 'Spec' : '需求'}`
@@ -317,15 +354,16 @@ export function EntityDialog({
                 <div className="project-directory-heading">
                   <label id={`${fieldId}-directories`}>工作目录</label>
                   <Button
-                    disabled={saving}
+                    disabled={saving || picking}
                     startIcon={<Icon name="plus" />}
-                    onClick={() => setDirectories((previous) => [...previous, ''])}
+                    onClick={() => void chooseDirectory()}
                   >
                     添加工作目录
                   </Button>
                 </div>
                 <p className="project-directory-note">
-                  可选：填写本机绝对路径作为项目目录，第一个目录默认为首选，可点击圆点切换；留空则使用下方默认托管工作区。
+                  可选：{pickDirectory ? '选择本机文件夹' : '填写本机绝对路径'}
+                  作为项目目录，第一个目录默认为首选，可点击圆点切换；留空则使用下方默认托管工作区。
                 </p>
                 {directories.length === 0 && (
                   <div className="project-managed-workspace">
@@ -352,13 +390,13 @@ export function EntityDialog({
                         name={`${fieldId}-preferred`}
                         checked={preferred === index}
                         onChange={() => setPreferred(index)}
-                        disabled={saving}
+                        disabled={saving || picking}
                         slotProps={{ input: { 'aria-label': `首选工作目录 ${index + 1}` } }}
                       />
                       <TextField
                         required
                         fullWidth
-                        disabled={saving}
+                        disabled={saving || picking}
                         placeholder="/Users/you/project"
                         value={directory}
                         onChange={(e) =>
@@ -368,9 +406,19 @@ export function EntityDialog({
                         }
                         slotProps={{ htmlInput: { 'aria-label': `工作目录 ${index + 1}` } }}
                       />
+                      {pickDirectory && (
+                        <IconButton
+                          aria-label={`选择工作目录 ${index + 1}`}
+                          title="选择文件夹"
+                          disabled={saving || picking}
+                          onClick={() => void chooseDirectory(index)}
+                        >
+                          <FolderOpen size={16} />
+                        </IconButton>
+                      )}
                       <IconButton
                         aria-label={`移除工作目录 ${index + 1}`}
-                        disabled={saving}
+                        disabled={saving || picking}
                         onClick={() => {
                           setDirectories((previous) => previous.filter((_, i) => i !== index))
                           setPreferred((previous) =>
@@ -456,7 +504,7 @@ export function EntityDialog({
           <Button
             type="submit"
             variant="contained"
-            disabled={saving || !name.trim() || (creatingSpec && !description.trim())}
+            disabled={saving || picking || !name.trim() || (creatingSpec && !description.trim())}
           >
             {saving
               ? creatingSpec

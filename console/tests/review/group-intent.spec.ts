@@ -1,4 +1,4 @@
-import { createProject } from '../resources'
+import { createProject, expandProject } from '../resources'
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 
@@ -22,7 +22,7 @@ async function projectWithSpec(request: APIRequestContext, name: string) {
 }
 async function select(page: Page, project: string, requirement: string) {
   await page.goto('/')
-  await page.getByRole('textbox', { name: '搜索项目和需求', exact: true }).fill(project)
+  await expandProject(page, project)
   await page.getByRole('button', { name: requirement, exact: true }).click()
 }
 import { promptCount } from './fixtures'
@@ -51,7 +51,6 @@ for (const reload of [false, true])
     await send.click()
     await expect.poll(() => promptCount(request, text)).toBe(1)
     await expect(btn('重试原消息')).toBeVisible()
-    await page.getByRole('textbox', { name: '搜索项目和需求', exact: true }).clear()
     if (reload) await page.reload()
     else {
       await btn('与codex对话').click()

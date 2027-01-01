@@ -1,10 +1,15 @@
-import { createProject } from './resources'
+import { createProject, expandProject } from './resources'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
+
+async function chooseSetting(page: Page, name: string, option: string) {
+  await page.getByRole('combobox', { name, exact: true }).click()
+  await page.getByRole('option', { name: option, exact: true }).click()
+}
 
 async function projectWithSpec(request: APIRequestContext, name: string) {
   const { agents } = await (await request.get('/api/agents')).json()
@@ -26,7 +31,7 @@ async function projectWithSpec(request: APIRequestContext, name: string) {
 }
 async function select(page: Page, project: string, requirement: string) {
   await page.goto('/')
-  await page.getByRole('textbox', { name: '搜索项目和需求', exact: true }).fill(project)
+  await expandProject(page, project)
   await page.getByRole('button', { name: requirement, exact: true }).click()
 }
 async function replaceMarkdown(page: Page, editor: Locator, content: string) {
@@ -62,7 +67,6 @@ test('chat previews workspace files and clears an at-mention only after it is vi
   writeFileSync(outside, 'outside content')
   symlinkSync(outside, join(directory, 'linked.txt'))
   await select(page, project.name, requirement.title)
-  await page.getByRole('textbox', { name: '搜索项目和需求', exact: true }).fill('')
   await page.getByRole('button', { name: '与codex对话', exact: true }).click()
   const node = page.getByRole('button', { name: requirement.title, exact: true })
   const unread = node.locator('.node-mention')
@@ -91,7 +95,7 @@ test('chat previews workspace files and clears an at-mention only after it is vi
   const observerContext = await browser.newContext({ baseURL: new URL(page.url()).origin })
   const observer = await observerContext.newPage()
   await observer.goto('/')
-  await observer.getByRole('textbox', { name: '搜索项目和需求', exact: true }).fill(project.name)
+  await expandProject(observer, project.name)
   const observerUnread = observer
     .getByRole('button', { name: requirement.title, exact: true })
     .locator('.node-mention')
@@ -202,6 +206,7 @@ test('Spec build and verification use the shared queue and real handoff artifact
   await expect(todoPanel.getByRole('heading', { name: 'Todo', exact: true })).toBeVisible()
   await expect(todoPanel.getByRole('button', { name: '知识库', exact: true })).toHaveCount(0)
   await expect(page.locator('.task-card')).toHaveCount(0)
+  await page.getByRole('button', { name: `新建 Spec ${requirement.title}`, exact: true }).locator('..').hover()
   await page.getByRole('button', { name: `新建 Spec ${requirement.title}`, exact: true }).click()
   await page.getByRole('textbox', { name: 'Spec 名称', exact: true }).fill('首选目录回退')
   await page
@@ -586,7 +591,7 @@ test('Spec conversations stay isolated and requirement chat creates direct tasks
   await expect(page.getByRole('checkbox', { name: 'pi Coding角色', exact: true })).toBeChecked()
   await expect(page.getByRole('checkbox', { name: 'codex Review角色', exact: true })).toBeChecked()
   expect(eventStreams).toBe(1)
-  await page.getByLabel('主 Agent', { exact: true }).selectOption('codex')
+  await chooseSetting(page, '主 Agent', 'codex')
   await expect(page.getByRole('dialog', { name: '为 codex 安装 rein-spec？' })).toHaveCount(0)
   await page.getByRole('button', { name: '保存角色配置', exact: true }).click()
   await expect
@@ -947,6 +952,7 @@ test('Spec Builder starts a typed conversation and chat approval matches the pan
 }) => {
   const { project, requirement } = await projectWithSpec(request, '创建 Spec')
   await select(page, project.name, requirement.title)
+  await page.getByRole('button', { name: `新建 Spec ${requirement.title}`, exact: true }).locator('..').hover()
   await page.getByRole('button', { name: `新建 Spec ${requirement.title}`, exact: true }).click()
   const builder = page.getByRole('dialog', { name: '新建Spec', exact: true })
   await expect(builder.getByRole('radio', { name: '构建新东西', exact: true })).toBeChecked()
@@ -1074,7 +1080,7 @@ test('Spec Builder starts a typed conversation and chat approval matches the pan
     )
     .toBe(1)
   await page.reload()
-  await page.getByRole('textbox', { name: '搜索项目和需求', exact: true }).fill(project.name)
+  await expandProject(page, project.name)
   await page.getByRole('button', { name: '打开 Spec 修复导出崩溃', exact: true }).click()
   await expect(log).toContainText('导出大文件时崩溃，需要保留现有格式。')
   await expect(page.locator('.spec-phase-status')).toContainText('构建中')
@@ -1088,6 +1094,7 @@ test('a failed initial Spec conversation can retry after the main Agent comes on
   await request.post('/api/agents/pi/availability', { data: { enabled: false } })
   try {
     await select(page, project.name, requirement.title)
+    await page.getByRole('button', { name: `新建 Spec ${requirement.title}`, exact: true }).locator('..').hover()
     await page.getByRole('button', { name: `新建 Spec ${requirement.title}`, exact: true }).click()
     await page.getByRole('textbox', { name: 'Spec 名称', exact: true }).fill('离线后恢复')
     await page
@@ -1126,7 +1133,7 @@ test('main Agent uses bundled rein-spec and supports all three roles', async ({
   await page.getByRole('button', { name: '个人菜单', exact: true }).click()
   await page.getByRole('menuitem', { name: '设置', exact: true }).click()
   await page.getByRole('button', { name: 'Agent 角色', exact: true }).click()
-  await page.getByLabel('主 Agent', { exact: true }).selectOption('pi')
+  await chooseSetting(page, '主 Agent', 'pi')
   await expect(page.getByRole('dialog', { name: '为 pi 安装 rein-spec？' })).toHaveCount(0)
   expect((await (await request.get('/api/agents/pi/skills')).json()).rein_spec_installed).toBe(true)
   await page.getByRole('checkbox', { name: 'pi Coding角色', exact: true }).check()
@@ -1325,7 +1332,6 @@ test('sidebar follows Spec generation, interaction and failure away from the Spe
   ).json()
   await expect(specStatus).toHaveAttribute('data-state', 'waiting')
   await expect(requirementStatus).toHaveCount(0)
-  await page.getByRole('textbox', { name: '搜索项目和需求', exact: true }).fill('')
   await page.getByRole('button', { name: '与codex对话', exact: true }).click()
   await expect(specStatus).toHaveAttribute('data-state', 'waiting')
   await page.screenshot({
@@ -2181,6 +2187,18 @@ test('Chinese Spec titles use ASCII OpenViking sessions for new and historical c
   expect(await ovSession(newRun)).toMatch(pattern)
 })
 
+test('settings menus work in roles and data privacy', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: '个人菜单', exact: true }).click()
+  await page.getByRole('menuitem', { name: '设置', exact: true }).click()
+  await page.getByRole('button', { name: 'Agent 角色', exact: true }).click()
+  await chooseSetting(page, '自动返修熔断上限', '连续未通过 5 轮后暂停')
+  await expect(page.getByRole('combobox', { name: '自动返修熔断上限' })).toContainText('5 轮')
+  await page.getByRole('button', { name: '数据与隐私' }).click()
+  await chooseSetting(page, '操作日志保留时间', '90 天')
+  await expect(page.getByRole('combobox', { name: '操作日志保留时间' })).toHaveText('90 天')
+})
+
 test('one main Agent handles planning and system management', async ({ page, request }) => {
   const before = (await (await request.get('/api/agents/roles')).json()).settings
   try {
@@ -2189,9 +2207,9 @@ test('one main Agent handles planning and system management', async ({ page, req
     await page.getByRole('menuitem', { name: '设置', exact: true }).click()
     await page.getByRole('button', { name: 'Agent 角色', exact: true }).click()
     await expect(page.getByLabel('系统主 Agent', { exact: true })).toHaveCount(0)
-    await page.getByLabel('主 Agent', { exact: true }).selectOption('codex')
+    await chooseSetting(page, '主 Agent', 'codex')
     await expect(page.getByLabel('允许主 Agent 管理系统')).toHaveCount(0)
-    await page.getByLabel('讨论人数上限', { exact: true }).selectOption('5')
+    await chooseSetting(page, '讨论人数上限', '5 人')
     await expect(page.getByText(/主 Agent 在私聊中管理项目/)).toBeVisible()
     await page.getByRole('button', { name: '保存角色配置', exact: true }).click()
     await expect
@@ -2227,7 +2245,7 @@ test('sidebar uses summaries and reloads only the changed resource in the open r
       reads.push(url.pathname + url.search)
   })
   await page.goto('/')
-  await page.getByRole('textbox', { name: '搜索项目和需求', exact: true }).fill(project.name)
+  await expandProject(page, project.name)
   await expect(page.getByRole('button', { name: '打开 Spec 其他需求规划' })).toBeVisible()
   expect(reads).toEqual([])
   await page.getByRole('button', { name: requirement.title, exact: true }).click()

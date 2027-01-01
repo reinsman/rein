@@ -1,6 +1,7 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { ReinLogo } from './ReinLogo'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { sseHub } from '../services/sseHub'
-import { Divider, IconButton, ListItemButton, OutlinedInput, Tooltip } from '@mui/material'
+import { Divider, IconButton, ListItemButton, Tooltip } from '@mui/material'
 import type { Agent, AppData, ChatScope, Project, Requirement } from '../types'
 import type { SpecNode } from '../services/workflow'
 import { Action, AgentAvatar, Icon, StatusDot } from './shared'
@@ -17,6 +18,7 @@ interface Props {
   onScope: (scope: ChatScope) => void
   onTask: (id: string) => void
   onHide: () => void
+  onSearch: () => void
   onAccount: (el: HTMLElement) => void
   onProject: (project?: Project) => void
   onRequirement: (projectId: string, requirement?: Requirement) => void
@@ -33,6 +35,29 @@ const connections = [
   { title: 'GitHub', icon: '/icons/connector-github.svg' },
   { title: 'ONES', icon: '/icons/connector-ones.png' },
 ]
+
+function TreeTitle({ text }: { text: string }) {
+  const label = useRef<HTMLSpanElement>(null)
+  const [open, setOpen] = useState(false)
+
+  return (
+    <Tooltip
+      placement="right"
+      disableInteractive
+      title={text}
+      open={open}
+      onOpen={() => {
+        // Measure after the row has made space for its hover actions.
+        const el = label.current
+        setOpen(!!el && el.scrollWidth > el.clientWidth)
+      }}
+      onClose={() => setOpen(false)}
+      slotProps={{ tooltip: { sx: { overflowWrap: 'anywhere' } } }}
+    >
+      <span ref={label} className="nav-text">{text}</span>
+    </Tooltip>
+  )
+}
 
 function SidebarRoster({
   title,
@@ -145,6 +170,7 @@ export function Sidebar({
   onScope,
   onTask,
   onHide,
+  onSearch,
   onAccount,
   onProject,
   onRequirement,
@@ -156,39 +182,23 @@ export function Sidebar({
   notify,
   userName,
 }: Props) {
-  const [search, setSearch] = useState('')
   const [expanded, setExpanded] = useState<Record<string, boolean>>({ gatewaykit: true })
   const [visibleCount, setVisibleCount] = useState(5)
-  const matches = (text: string) => text.toLowerCase().includes(search.trim().toLowerCase())
-  const projects = data.projects.filter(
-    (project) =>
-      matches(project.name) ||
-      data.requirements.some((r) => r.projectId === project.id && matches(r.title)),
+  const visibleProjects = data.projects.filter(
+    (project, index) => index < visibleCount || project.id === currentProjectId,
   )
-  const visibleProjects = search
-    ? projects
-    : projects.filter((project, index) => index < visibleCount || project.id === currentProjectId)
   const showConnectionNotice = () => notify('正在设计')
   return (
     <aside className="sidebar" aria-label="项目导航">
       <div className="workspace-header">
         <div className="workspace-select">
-          <Icon name="layers" size={20} />
+          <ReinLogo />
           <span>Rein</span>
         </div>
         <Action label="收起侧栏" icon="collapse" className="sidebar-toggle" onClick={onHide} />
+        <Action label="快速搜索" icon="search" className="quiet-action" onClick={onSearch} />
       </div>
       <div className="sidebar-scroll">
-        <OutlinedInput
-          className="sidebar-search"
-          fullWidth
-          placeholder="搜索"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          startAdornment={<Icon name="search" />}
-          endAdornment={<span className="shortcut">⌘ K</span>}
-          inputProps={{ 'aria-label': '搜索项目和需求' }}
-        />
         <nav className="navigation" aria-label="项目与对话">
           <PendingActions data={data} onScope={onScope} onTask={onTask} />
           <section className="project-section" aria-label="项目">
@@ -210,12 +220,10 @@ export function Sidebar({
             <div className="project-list" role="region" aria-label="项目列表" tabIndex={0}>
               {visibleProjects.map((project) => {
                 const requirements = data.requirements.filter((r) => r.projectId === project.id)
-                const open = search
-                  ? true
-                  : (expanded[project.id] ?? project.id === currentProjectId)
+                const open = expanded[project.id] ?? project.id === currentProjectId
                 return (
                   <div className="project-tree" key={project.id} data-project-id={project.id}>
-                    <div className="project-row">
+                    <div className="tree-row project-row">
                       <ListItemButton
                         component="button"
                         className="project-toggle"
@@ -227,7 +235,7 @@ export function Sidebar({
                           <Icon name="down" />
                         </span>
                         <Icon name="project" />
-                        <span className="nav-text">{project.name}</span>
+                        <TreeTitle text={project.name} />
                       </ListItemButton>
                       <Action
                         label={`编辑项目 ${project.name}`}
@@ -247,84 +255,84 @@ export function Sidebar({
                             onClick={() => onRequirement(project.id)}
                           />
                         </div>
-                        {requirements
-                          .filter((r) => matches(r.title) || matches(project.name))
-                          .map((requirement) => (
-                            <div className="requirement-with-specs" key={requirement.id}>
-                              <div className="requirement-row">
-                                <ListItemButton
-                                  component="button"
-                                  className="tree-child"
-                                  aria-label={requirement.title}
-                                  selected={scope.id === requirement.id}
-                                  onClick={() =>
-                                    onScope({
-                                      id: requirement.id,
-                                      title: requirement.title,
-                                      label: '当前需求',
-                                      projectId: project.id,
-                                      requirementId: requirement.id,
-                                    })
-                                  }
-                                >
-                                  <Icon name="requirement" />
-                                  <span className="nav-text">{requirement.title}</span>
-                                  <NodeStatus requirementId={requirement.id} />
-                                  <NodeMention id={requirement.id} />
-                                </ListItemButton>
-                                <Action
-                                  label={`编辑需求 ${requirement.title}`}
-                                  icon="edit"
-                                  className="requirement-edit quiet-action"
-                                  onClick={() => onRequirement(project.id, requirement)}
-                                />
-                                <Action
-                                  label={`新建 Spec ${requirement.title}`}
-                                  icon="specAdd"
-                                  className="requirement-new-spec quiet-action"
-                                  onClick={() => onSpec(requirement)}
-                                />
-                              </div>
-                              <div className="spec-tree">
-                                {data.workflow?.spec_index
-                                  ?.filter((spec) => spec.requirement_id === requirement.id)
-                                  .map((spec) => (
-                                    <div className="spec-row" key={spec.id}>
-                                      <ListItemButton
-                                        component="button"
-                                        className="spec-item"
-                                        selected={scope.specId === spec.id}
-                                        aria-label={`打开 Spec ${spec.title}`}
-                                        onClick={() =>
-                                          onScope({
-                                            id: spec.id,
-                                            title: `${requirement.title} - ${spec.title}`,
-                                            label: 'Spec',
-                                            projectId: project.id,
-                                            requirementId: requirement.id,
-                                            specId: spec.id,
-                                          })
-                                        }
-                                      >
-                                        <Icon name="spec" />
-                                        <span className="nav-text">{spec.title}</span>
-                                        <NodeStatus specId={spec.id} />
-                                        <NodeMention id={spec.id} />
-                                      </ListItemButton>
-                                      <Action
-                                        label={`重命名 Spec ${spec.title}`}
-                                        icon="edit"
-                                        className="spec-edit quiet-action"
-                                        onClick={() => onEditSpec(requirement, spec)}
-                                      />
-                                      <Action
-                                        label={`删除 Spec ${spec.title}`}
-                                        icon="delete"
-                                        className="spec-delete quiet-action"
-                                        onClick={() => onDeleteSpec(requirement, spec)}
-                                      />
-                                    </div>
-                                  ))}
+                        {requirements.map((requirement) => (
+                          <div className="requirement-with-specs" key={requirement.id}>
+                            <div className="tree-row requirement-row">
+                              <ListItemButton
+                                component="button"
+                                className="tree-child"
+                                aria-label={requirement.title}
+                                aria-pressed={scope.id === requirement.id}
+                                selected={scope.id === requirement.id}
+                                onClick={() =>
+                                  onScope({
+                                    id: requirement.id,
+                                    title: requirement.title,
+                                    label: '当前需求',
+                                    projectId: project.id,
+                                    requirementId: requirement.id,
+                                  })
+                                }
+                              >
+                                <Icon name="requirement" />
+                                <TreeTitle text={requirement.title} />
+                                <NodeStatus requirementId={requirement.id} />
+                                <NodeMention id={requirement.id} />
+                              </ListItemButton>
+                              <Action
+                                label={`编辑需求 ${requirement.title}`}
+                                icon="edit"
+                                className="requirement-edit quiet-action"
+                                onClick={() => onRequirement(project.id, requirement)}
+                              />
+                              <Action
+                                label={`新建 Spec ${requirement.title}`}
+                                icon="specAdd"
+                                className="requirement-new-spec quiet-action"
+                                onClick={() => onSpec(requirement)}
+                              />
+                            </div>
+                            <div className="spec-tree">
+                              {data.workflow?.spec_index
+                                ?.filter((spec) => spec.requirement_id === requirement.id)
+                                .map((spec) => (
+                                  <div className="tree-row spec-row" key={spec.id}>
+                                    <ListItemButton
+                                      component="button"
+                                      className="spec-item"
+                                      aria-pressed={scope.specId === spec.id}
+                                      selected={scope.specId === spec.id}
+                                      aria-label={`打开 Spec ${spec.title}`}
+                                      onClick={() =>
+                                        onScope({
+                                          id: spec.id,
+                                          title: `${requirement.title} - ${spec.title}`,
+                                          label: 'Spec',
+                                          projectId: project.id,
+                                          requirementId: requirement.id,
+                                          specId: spec.id,
+                                        })
+                                      }
+                                    >
+                                      <Icon name="spec" />
+                                      <TreeTitle text={spec.title} />
+                                      <NodeStatus specId={spec.id} />
+                                      <NodeMention id={spec.id} />
+                                    </ListItemButton>
+                                    <Action
+                                      label={`重命名 Spec ${spec.title}`}
+                                      icon="edit"
+                                      className="spec-edit quiet-action"
+                                      onClick={() => onEditSpec(requirement, spec)}
+                                    />
+                                    <Action
+                                      label={`删除 Spec ${spec.title}`}
+                                      icon="delete"
+                                      className="spec-delete quiet-action"
+                                      onClick={() => onDeleteSpec(requirement, spec)}
+                                    />
+                                  </div>
+                                ))}
                               </div>
                             </div>
                           ))}
@@ -333,7 +341,7 @@ export function Sidebar({
                   </div>
                 )
               })}
-              {!search && projects.length > visibleCount && (
+              {data.projects.length > visibleCount && (
                 <button
                   className="show-more-projects"
                   onClick={() => setVisibleCount((count) => count + 3)}
@@ -342,11 +350,11 @@ export function Sidebar({
                   <Icon name="down" />
                 </button>
               )}
-              {projects.length === 0 && <p className="search-empty">没有匹配的项目或需求</p>}
+              {data.projects.length === 0 && <p className="projects-empty">暂无项目</p>}
             </div>
           </section>
         </nav>
-        <div className="sidebar-rosters" hidden={!!search}>
+        <div className="sidebar-rosters">
           <SidebarRoster title="连接" addLabel="新建连接" onAdd={showConnectionNotice}>
             <ul className="connection-list" aria-label="连接器">
               {connections.map(({ title, icon }) => (
@@ -443,6 +451,7 @@ export function SidebarRail({
   currentRequirementId,
   onScope,
   onHide,
+  onSearch,
   onAccount,
 }: Props) {
   const requirement = data.requirements.find((r) => r.id === currentRequirementId)
@@ -468,6 +477,9 @@ export function SidebarRail({
     <aside className="sidebar-rail" aria-label="窄侧栏">
       <Action label="展开侧栏" icon="collapse" className="sidebar-toggle" onClick={onHide} />
       <nav aria-label="快捷对话">
+        {!('__REIN_MACOS__' in window) && (
+          <Action label="快速搜索" icon="search" className="quiet-action" onClick={onSearch} />
+        )}
         {actions.map((item) => (
           <Tooltip key={item.label} title={`${item.label} · ${item.title}`} placement="right">
             <span>

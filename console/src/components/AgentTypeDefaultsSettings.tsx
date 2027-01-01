@@ -1,10 +1,11 @@
 import { useEffect, useId, useMemo, useState } from 'react'
-import { Alert, Button, ButtonBase, MenuItem, Select, TextField } from '@mui/material'
+import { Alert, Autocomplete, Button, ButtonBase, MenuItem, Select, TextField, createFilterOptions } from '@mui/material'
 import { Bot, ChevronDown, Plus, RotateCcw } from 'lucide-react'
 import type { AgentPermissions } from '../localTypes'
 import { permissionLabels } from '../services/agentConfigService'
 import {
   agentTypeDefaultsService,
+  type DiscoveredChoice,
   type AgentTypeDefault,
   type AgentTypeDefaultsResponse,
 } from '../services/agentTypeDefaults'
@@ -150,6 +151,71 @@ function hasAnyValue(entry?: AgentTypeDefault): boolean {
       clean.permissions ||
       clean.bypass_sandbox ||
       (clean.bypass_sandbox_args && clean.bypass_sandbox_args.length > 0),
+  )
+}
+
+function ProviderChoice({
+  label, choices = [], value, placeholder, maxLength, disabled, onChange,
+}: {
+  label: string
+  choices?: DiscoveredChoice[]
+  value?: string | null
+  placeholder: string
+  maxLength: number
+  disabled: boolean
+  onChange: (value: string | null) => void
+}) {
+  const inputProps = { 'aria-label': label, maxLength }
+  if (!choices.length) {
+    return (
+      <TextField
+        fullWidth
+        value={value ?? ''}
+        placeholder={placeholder}
+        disabled={disabled}
+        slotProps={{ htmlInput: inputProps }}
+        onChange={(event) => onChange(event.target.value || null)}
+      />
+    )
+  }
+  return (
+    <Autocomplete
+      freeSolo
+      fullWidth
+      size="small"
+      openOnFocus
+      forcePopupIcon
+      openText="展开选项"
+      closeText="收起选项"
+      clearText="清空"
+      disabled={disabled}
+      options={choices}
+      getOptionKey={(choice) => typeof choice === 'string' ? choice : choice.value}
+      getOptionLabel={(choice) => typeof choice === 'string' ? choice : choice.value}
+      filterOptions={createFilterOptions<DiscoveredChoice>({
+        stringify: (choice) => choice.name + ' ' + choice.value,
+      })}
+      value={choices.find((choice) => choice.value === value) ?? value ?? null}
+      inputValue={value ?? ''}
+      onInputChange={(_, text, reason) => {
+        if (reason !== 'reset') onChange(text || null)
+      }}
+      renderOption={({ key, ...props }, choice) => (
+        <li key={key} {...props}>
+          {choice.name === choice.value ? choice.value : choice.name + ' · ' + choice.value}
+        </li>
+      )}
+      renderInput={(params) => (
+        <TextField
+          {...params}
+          placeholder={placeholder}
+          slotProps={{
+            ...params.slotProps,
+            htmlInput: { ...params.slotProps.htmlInput, ...inputProps },
+          }}
+        />
+      )}
+    />
   )
 }
 
@@ -340,8 +406,6 @@ export function AgentTypeDefaultsSettings({
           const isConfigured = hasAnyValue(entry)
           const isModified = !entryEqual(entry, data.defaults[provider])
           const panelId = `${baseId}-panel-${provider}`
-          const modelListId = `${baseId}-models-${provider}`
-          const effortListId = `${baseId}-efforts-${provider}`
 
           return (
             <section
@@ -404,31 +468,15 @@ export function AgentTypeDefaultsSettings({
                         : '直接输入该类型新会话使用的模型 ID，留空则使用 CLI 默认。'
                     }
                   >
-                    <TextField
-                      fullWidth
-                      value={entry.model ?? ''}
+                    <ProviderChoice
+                      label={`${meta?.label ?? provider} 默认模型`}
+                      choices={discovered?.models}
+                      value={entry.model}
                       placeholder={meta?.modelPlaceholder ?? '输入模型 ID（留空使用 CLI 默认）'}
+                      maxLength={512}
                       disabled={saving}
-                      slotProps={{
-                        htmlInput: {
-                          'aria-label': `${meta?.label ?? provider} 默认模型`,
-                          maxLength: 512,
-                          list: discovered?.models.length ? modelListId : undefined,
-                        },
-                      }}
-                      onChange={(event) =>
-                        updateProvider(provider, { model: event.target.value || null })
-                      }
+                      onChange={(model) => updateProvider(provider, { model })}
                     />
-                    {discovered && discovered.models.length > 0 && (
-                      <datalist id={modelListId}>
-                        {discovered.models.map((choice) => (
-                          <option key={choice.value} value={choice.value}>
-                            {choice.name}
-                          </option>
-                        ))}
-                      </datalist>
-                    )}
                   </Row>
 
                   <Row
@@ -439,33 +487,15 @@ export function AgentTypeDefaultsSettings({
                         : '可选，使用 ACP 协商的思考强度 ID（如 low / medium / high）。'
                     }
                   >
-                    <TextField
-                      fullWidth
-                      value={entry.reasoning_effort ?? ''}
+                    <ProviderChoice
+                      label={`${meta?.label ?? provider} 默认思考强度`}
+                      choices={discovered?.thought_levels}
+                      value={entry.reasoning_effort}
                       placeholder="例如 medium / high（留空使用 CLI 默认）"
+                      maxLength={128}
                       disabled={saving}
-                      slotProps={{
-                        htmlInput: {
-                          'aria-label': `${meta?.label ?? provider} 默认思考强度`,
-                          maxLength: 128,
-                          list: discovered?.thought_levels.length ? effortListId : undefined,
-                        },
-                      }}
-                      onChange={(event) =>
-                        updateProvider(provider, {
-                          reasoning_effort: event.target.value || null,
-                        })
-                      }
+                      onChange={(reasoning_effort) => updateProvider(provider, { reasoning_effort })}
                     />
-                    {discovered && discovered.thought_levels.length > 0 && (
-                      <datalist id={effortListId}>
-                        {discovered.thought_levels.map((choice) => (
-                          <option key={choice.value} value={choice.value}>
-                            {choice.name}
-                          </option>
-                        ))}
-                      </datalist>
-                    )}
                   </Row>
 
                   <Row

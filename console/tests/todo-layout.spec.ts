@@ -1,4 +1,4 @@
-import { createProject } from './resources'
+import { createProject, expandProject } from './resources'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 
@@ -27,7 +27,7 @@ test('Todo settles after resizing across stacked layout breakpoints', async ({ p
       ).ok(),
     ).toBeTruthy()
   await page.goto('/')
-  await page.getByRole('textbox', { name: '搜索项目和需求', exact: true }).fill(project.name)
+  await expandProject(page, project.name)
   await page.getByRole('button', { name: project.requirements[0].title, exact: true }).click()
   await expect(page.locator('.task-card')).toHaveCount(6)
   for (const width of [1600, 1400, 1200, 1199, 1100, 1000, 900, 899, 600, 390, 1600]) {
@@ -96,7 +96,7 @@ test('Task card supports hover-only actions, copy-ID on type icon, inline expand
 
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/')
-  await page.getByRole('textbox', { name: '搜索项目和需求', exact: true }).fill(project.name)
+  await expandProject(page, project.name)
   await page.getByRole('button', { name: project.requirements[0].title, exact: true }).click()
 
   const cards = page.locator('.task-group-todo .task-card')

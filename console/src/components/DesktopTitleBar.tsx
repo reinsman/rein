@@ -27,18 +27,28 @@ export function DesktopTitleBar({
   const toggle = sidebarOpen ? '收起侧栏' : '展开侧栏'
   return (
     <header className="desktop-titlebar" data-tauri-drag-region>
-      <button aria-label={toggle} title={toggle} onClick={toggleSidebar}>
-        <PanelLeft />
-      </button>
-      <button aria-label="后退" title="后退" disabled={!back} onClick={back}>
-        <ArrowLeft />
-      </button>
-      <button aria-label="前进" title="前进" disabled={!forward} onClick={forward}>
-        <ArrowRight />
-      </button>
-      <button aria-label="搜索项目和需求" title="搜索项目和需求 (⌘K)" onClick={search}>
-        <Search />
-      </button>
+      <div className="desktop-controls" data-tauri-drag-region>
+        <button aria-label={toggle} title={toggle} onClick={toggleSidebar}>
+          <PanelLeft />
+        </button>
+        {!sidebarOpen && (
+          <button className="quiet-action" aria-label="快速搜索" title="快速搜索" onClick={search}>
+            <Search />
+          </button>
+        )}
+        <button
+          className="desktop-back"
+          aria-label="后退"
+          title="后退"
+          disabled={!back}
+          onClick={back}
+        >
+          <ArrowLeft />
+        </button>
+        <button aria-label="前进" title="前进" disabled={!forward} onClick={forward}>
+          <ArrowRight />
+        </button>
+      </div>
       <div className="desktop-location">
         {parent && (
           <>

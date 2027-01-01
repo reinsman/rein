@@ -143,7 +143,13 @@ window.addEventListener('online', () => {
   void sendSubscriptions(true)
 })
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) void sendSubscriptions(true)
+  if (document.hidden) return
+  if (!source || source.readyState === EventSource.CLOSED) {
+    source = undefined
+    ensureConnected()
+  } else if (!lastPayload) {
+    void sendSubscriptions(true)
+  }
 })
 
 function ensureConnected() {

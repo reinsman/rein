@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button, IconButton, Popover, Stack, Tooltip } from '@mui/material'
+import { Button, IconButton, ListSubheader, MenuItem, Popover, Select, Stack, Tooltip } from '@mui/material'
 import { Check, ChevronDown, ChevronRight, Clock, Cpu, RefreshCw, Shield, Sparkles } from 'lucide-react'
 import type { AgentPermissions } from '../localTypes'
 import { permissionLabels } from '../services/agentConfigService'
@@ -348,7 +348,7 @@ export function ComposerConfig({
     desired.permissions != null && desired.permissions !== agentPermissions
   const disabled = busy || loading || (!!session && !state && !uncreated)
 
-  function renderNativePill(option: ConfigOption) {
+  function renderOptionPill(option: ConfigOption) {
     const label = optionLabel(option)
     const currentValue = String(selected(option, desired))
     const choices = flatChoices(option)
@@ -366,66 +366,59 @@ export function ComposerConfig({
 
     return (
       <Tooltip key={option.id} title={tooltipText} enterDelay={350}>
-        <label
+        <Select
+          variant="standard"
+          disableUnderline
+          displayEmpty
           className={`composer-pill composer-pill-${option.category ?? 'other'}${disabled ? ' is-disabled' : ''}${invalid ? ' is-invalid' : ''}`}
-        >
-          <span className="composer-pill-icon">
-            {option.category === 'thought_level' ? (
-              <Sparkles size={13} aria-hidden="true" />
-            ) : (
-              <Shield size={13} aria-hidden="true" />
-            )}
-          </span>
-          <span className="composer-pill-label">{displayText}</span>
-          <ChevronDown size={12} className="composer-pill-chevron" aria-hidden="true" />
-          <select
-            className="composer-pill-select"
-            aria-label={label}
-            value={currentValue}
-            disabled={disabled}
-            onChange={(event) =>
-              void update(
-                patch(
-                  option,
-                  option.type === 'boolean' ? event.target.value === 'true' : event.target.value,
-                ),
-              )
-            }
-          >
-            {option.type === 'boolean' ? (
-              <>
-                <option value="true">{label} · 开</option>
-                <option value="false">{label} · 关</option>
-              </>
-            ) : (
-              <>
-                {invalid && <option value={currentValue}>{currentValue}（已失效）</option>}
-                {option.options.map((item) =>
-                  'options' in item ? (
-                    <optgroup label={item.name} key={item.group}>
-                      {item.options.map((choice) => (
-                        <option key={choice.value} value={choice.value}>
-                          {cleanChoiceName(option, choice.name)}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ) : (
-                    <option key={item.value} value={item.value}>
-                      {cleanChoiceName(option, item.name)}
-                    </option>
-                  ),
+          inputProps={{ 'aria-label': label }}
+          value={currentValue}
+          disabled={disabled}
+          IconComponent={ChevronDown}
+          renderValue={() => (
+            <>
+              <span className="composer-pill-icon">
+                {option.category === 'thought_level' ? (
+                  <Sparkles size={13} aria-hidden="true" />
+                ) : (
+                  <Shield size={13} aria-hidden="true" />
                 )}
-              </>
-            )}
-          </select>
-        </label>
+              </span>
+              <span className="composer-pill-label">{displayText}</span>
+            </>
+          )}
+          onChange={(event) =>
+            void update(
+              patch(option, option.type === 'boolean' ? event.target.value === 'true' : event.target.value),
+            )
+          }
+        >
+          {invalid && <MenuItem value={currentValue}>{displayText}</MenuItem>}
+          {option.type === 'boolean'
+            ? ['true', 'false'].map((value) => (
+                <MenuItem key={value} value={value}>
+                  {label} · {value === 'true' ? '开' : '关'}
+                </MenuItem>
+              ))
+            : option.options.flatMap((item) => {
+                const grouped = 'options' in item
+                const items = (grouped ? item.options : [item]).map((choice) => (
+                  <MenuItem key={choice.value} value={choice.value}>
+                    {cleanChoiceName(option, choice.name)}
+                  </MenuItem>
+                ))
+                return grouped
+                  ? [<ListSubheader key={item.group}>{item.name}</ListSubheader>, ...items]
+                  : items
+              })}
+        </Select>
       </Tooltip>
     )
   }
 
   function renderModelThoughtControl() {
     if (!modelOption || modelOption.type !== 'select') {
-      return thoughtOption ? renderNativePill(thoughtOption) : null
+      return thoughtOption ? renderOptionPill(thoughtOption) : null
     }
     const modelValue = String(selected(modelOption, desired))
     const modelChoices = flatChoices(modelOption)

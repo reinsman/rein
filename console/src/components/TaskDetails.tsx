@@ -10,6 +10,8 @@ import {
   DialogContent,
   DialogTitle,
   Drawer,
+  MenuItem,
+  Select,
   Tab,
   Tabs,
 } from '@mui/material'
@@ -221,6 +223,9 @@ export function TaskDetails({
   const blocked = blockedReason(task, related)
   const completion = completionError({ ...task, ...draft }, related)
   const readOnly = task.status === 'done'
+  const eligibleAgents = task.queue?.role === 'coding'
+    ? data.workflow?.settings.coding_agents
+    : data.workflow?.settings.review_agents
   const assignedAgent = task.queue ? (task.queue.agent_id ?? '') : draft.agent_id
   const info = task.type ? taskTypeInfo[task.type] : undefined
   const canRepair =
@@ -396,48 +401,50 @@ export function TaskDetails({
               {statusLabels[task.status]}
             </span>
             <span className="spacer" />
-            <label htmlFor={`task-agent-${task.id}`}>负责人</label>
-            <select
-              id={`task-agent-${task.id}`}
+            <span>负责人</span>
+            <Select
+              inputProps={{ 'aria-label': '负责人' }}
+              displayEmpty
               value={assignedAgent}
               disabled={readOnly || saving || !!task.queue}
               onChange={(event) => changeDraft({ agent_id: event.target.value })}
             >
-              <option value="">未分配</option>
+              <MenuItem value="">未分配</MenuItem>
               {assignedAgent && !data.agents.some((agent) => agent.id === assignedAgent) && (
-                <option value={assignedAgent}>{assignedAgent}（已移除）</option>
+                <MenuItem value={assignedAgent}>{assignedAgent}（已移除）</MenuItem>
               )}
               {data.agents.map((agent) => (
-                <option key={agent.id} value={agent.id}>
+                <MenuItem key={agent.id} value={agent.id}>
                   {agent.name}
-                </option>
+                </MenuItem>
               ))}
-            </select>
+            </Select>
           </div>
           {task.queue && task.status === 'todo' && (
             <section className="task-acp-config" aria-label="任务 ACP 配置">
               <div className="task-acp-config-row">
-                <label className="task-acp-agent-field">
+                <div className="task-acp-agent-field">
                   <span>执行 Agent</span>
-                  <select
-                    aria-label="任务执行 Agent"
+                  <Select
+                    displayEmpty
+                    inputProps={{ 'aria-label': '任务执行 Agent' }}
                     value={preferredAgent}
                     onChange={(event) => {
                       setPreferredAgent(event.target.value)
                       setTaskConfig({})
                     }}
                   >
-                    <option value="">按角色自动分配</option>
-                    {(task.queue.role === 'coding'
-                      ? data.workflow?.settings.coding_agents
-                      : data.workflow?.settings.review_agents
-                    )?.map((name) => (
-                      <option key={name} value={name}>
+                    <MenuItem value="">按角色自动分配</MenuItem>
+                    {preferredAgent && !eligibleAgents?.includes(preferredAgent) && (
+                      <MenuItem value={preferredAgent} disabled>{preferredAgent}（不可用）</MenuItem>
+                    )}
+                    {eligibleAgents?.map((name) => (
+                      <MenuItem key={name} value={name}>
                         {name}
-                      </option>
+                      </MenuItem>
                     ))}
-                  </select>
-                </label>
+                  </Select>
+                </div>
                 <Button
                   size="small"
                   variant="outlined"

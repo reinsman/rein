@@ -57,7 +57,7 @@ const paths: Record<string, string> = {
   computer: 'settings-MaterialComputer',
   notify: 'settings-MaterialNotify',
   shield: 'settings-MaterialShield',
-  brand: 'login-MaterialLayers',
+  brand: 'rein',
   save: 'settings-MaterialCheck',
   edit: 'material-edit',
   requirement: 'material-requirement',

@@ -1,4 +1,4 @@
-import { createProject } from './resources'
+import { createProject, expandProject } from './resources'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -39,10 +39,8 @@ for (const provider of ['pi', 'codex']) {
     ).json()
     writeFileSync(join(dirname(directory), 'tasks', task.directory, 'hold-running'), '')
     await page.goto('/')
-    const search = page.getByRole('textbox', { name: '搜索项目和需求', exact: true })
-    await search.fill(project.name)
+    await expandProject(page, project.name)
     await page.getByRole('button', { name: requirement.title, exact: true }).click()
-    await search.clear()
     await page.getByRole('button', { name: '打开任务 修复配置回退', exact: true }).click()
     const detail = page.getByRole('region', { name: '任务详情', exact: true })
     await expect(detail.getByRole('heading', { name: '目标', exact: true })).toBeVisible()
@@ -75,7 +73,7 @@ for (const provider of ['pi', 'codex']) {
     await expect(input).toBeDisabled()
     await detail.getByRole('button', { name: '开始任务', exact: true }).click()
     await expect(input).toBeEnabled()
-    await expect(detail.getByLabel('负责人', { exact: true })).toHaveValue(provider)
+    await expect(detail.getByRole('combobox', { name: '负责人', exact: true })).toHaveText(provider)
     const state = await (await request.get('/api/tasks')).json()
     const running = state.tasks.find((item: { id: string }) => item.id === task.id)
     const original = await (await request.get(`/api/runs/${running.run_id}`)).json()
@@ -250,7 +248,7 @@ for (const terminal of ['completed', 'failed']) {
     if (terminal === 'failed')
       writeFileSync(join(dirname(directory), 'tasks', task.directory, 'crash-execution'), '')
     await page.goto('/')
-    await page.getByRole('textbox', { name: '搜索项目和需求', exact: true }).fill(project.name)
+    await expandProject(page, project.name)
     await page.getByRole('button', { name: requirement.title, exact: true }).click()
     await page.getByRole('button', { name: `打开任务 ${title}`, exact: true }).click()
     const detail = page.getByRole('region', { name: '任务详情', exact: true })

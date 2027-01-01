@@ -94,6 +94,7 @@ test('original shell, project tree and task board persist without workspace or p
   })
   const [item] = (await (await request.get(`/api/requirements?project_id=${stored.id}`)).json())
     .requirements
+  await page.getByRole('button', { name: '编辑需求 单机控制台', exact: true }).locator('..').hover()
   await page.getByRole('button', { name: '编辑需求 单机控制台', exact: true }).click()
   const resource = `/api/requirements/${item.id}`
   expect((await request.patch(resource, { data: { title: '并发更新' } })).ok()).toBeTruthy()
@@ -104,6 +105,7 @@ test('original shell, project tree and task board persist without workspace or p
   await page.getByRole('button', { name: '保存', exact: true }).click()
   expect((await editRequest).postDataJSON()).toEqual({ description: '只改描述' })
   await expect(page.getByRole('heading', { name: '并发更新', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '编辑需求 并发更新', exact: true }).locator('..').hover()
   await page.getByRole('button', { name: '编辑需求 并发更新', exact: true }).click()
   await page.getByRole('textbox', { name: '需求名称', exact: true }).fill('单机控制台')
   await page.getByRole('button', { name: '保存', exact: true }).click()
@@ -111,6 +113,7 @@ test('original shell, project tree and task board persist without workspace or p
   const projectRequest = page.waitForRequest(
     (r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/projects',
   )
+  await page.getByRole('button', { name: '编辑项目 本地重构', exact: true }).locator('..').hover()
   await page.getByRole('button', { name: '编辑项目 本地重构', exact: true }).click()
   await page.getByRole('textbox', { name: '描述', exact: true }).fill('编辑项目后仍停留当前需求')
   await page.getByRole('button', { name: '工作目录', exact: true }).click()
@@ -143,6 +146,7 @@ test('original shell, project tree and task board persist without workspace or p
   )
   expect(stored.preferred_directory).toBe(secondDirectory)
   expect(stored.custom_instructions).toBe(projectInstructions)
+  await page.getByRole('button', { name: '编辑项目 本地重构', exact: true }).locator('..').hover()
   await page.getByRole('button', { name: '编辑项目 本地重构', exact: true }).click()
   await page.getByRole('button', { name: '自定义指令', exact: true }).click()
   await expect(instructions).toHaveValue(projectInstructions)
@@ -168,6 +172,7 @@ test('original shell, project tree and task board persist without workspace or p
   await expect(page.getByRole('heading', { name: '单机控制台', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '收起项目 本地重构', exact: true })).toBeVisible()
   expect(projectReads).toBe(4)
+  await page.getByRole('button', { name: '编辑项目 本地重构', exact: true }).locator('..').hover()
   await page.getByRole('button', { name: '编辑项目 本地重构', exact: true }).click()
   await page.getByRole('button', { name: '工作目录', exact: true }).click()
   await expect(page.getByRole('radio', { name: '首选工作目录 2', exact: true })).toBeChecked()
@@ -1189,3 +1194,63 @@ for (const [agent, option, optionId] of [
     await expect(card).toHaveCount(0)
   })
 }
+
+test('desktop project directory picker adds, cancels and replaces paths', async ({
+  page,
+  request,
+}) => {
+  const { agents } = await (await request.get('/api/agents')).json()
+  const first = agents.find((agent: { name: string }) => agent.name === 'pi').directory
+  const second = agents.find((agent: { name: string }) => agent.name === 'codex').directory
+  await page.addInitScript(
+    (paths) => {
+      Object.assign(window, {
+        __REIN_MACOS__: true,
+        __REIN_PICK_DIRECTORY__: async () => paths.shift(),
+      })
+    },
+    [null, first, null, second],
+  )
+  await page.goto('/')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const directory = page.getByRole('textbox', { name: '工作目录 1', exact: true })
+  await button('新建项目').click()
+  await page.getByRole('textbox', { name: '项目名称', exact: true }).fill('系统选目录')
+  await button('工作目录').click()
+  await button('添加工作目录').click()
+  await expect(directory).toHaveCount(0)
+  await button('添加工作目录').click()
+  await expect(directory).toHaveValue(first)
+  await button('创建').click()
+  await button('编辑项目 系统选目录').locator('..').hover()
+  await button('编辑项目 系统选目录').click()
+  await button('工作目录').click()
+  await button('选择工作目录 1').click()
+  await expect(directory).toHaveValue(first)
+  await button('选择工作目录 1').click()
+  await expect(directory).toHaveValue(second)
+  await button('保存').click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const { projects } = await (await request.get('/api/projects')).json()
+  expect(projects.find((p: { name: string }) => p.name === '系统选目录')).toMatchObject({
+    directories: [second],
+    preferred_directory: second,
+  })
+})
+
+test('Rein logo animates on hover and respects reduced motion', async ({ page }) => {
+  await page.goto('/')
+  const logo = page.locator('.workspace-select .rein-logo')
+  const dot = logo.locator('.rein-dot')
+  const glint = logo.locator('.rein-glint')
+  await expect(dot).toHaveCSS('animation-name', 'none')
+  await logo.hover()
+  await expect(dot).toHaveCSS('animation-name', 'rein-breathe')
+  await expect(glint).toHaveCSS('animation-name', 'rein-flow')
+  await expect(logo.locator('.rein-halo')).toHaveCSS('opacity', '0.8')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(dot).toHaveCSS('animation-name', 'none')
+  await expect(glint).toHaveCSS('opacity', '0')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.locator('.compact-toolbar .rein-logo')).toBeVisible()
+})

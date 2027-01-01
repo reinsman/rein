@@ -1,0 +1,257 @@
+.shortcut-settings {
+  container-type: inline-size;
+  font-size: 12px;
+}
+.shortcut-heading,
+.shortcut-filters,
+.shortcut-row,
+.shortcut-edit,
+.shortcut-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.shortcut-heading,
+.shortcut-name {
+  justify-content: space-between;
+}
+.shortcut-heading .MuiButton-root {
+  color: inherit;
+  border-color: var(--border);
+}
+.shortcut-filters {
+  flex: none;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 10px;
+}
+.shortcut-filters .MuiTabs-root {
+  flex: 1;
+  min-width: 0;
+}
+.shortcut-filters .MuiTabs-indicator {
+  height: 2px;
+}
+.shortcut-filters .MuiTab-root {
+  padding-inline: 12px;
+  white-space: nowrap;
+}
+.shortcut-filters .MuiTab-root.Mui-selected {
+  color: var(--primary);
+}
+.shortcut-tab-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.shortcut-tab-label .MuiTypography-root {
+  font-size: 11px;
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+.shortcut-filters .shortcut-search {
+  width: 180px;
+  flex: none;
+}
+.shortcut-search .MuiOutlinedInput-root {
+  height: 32px;
+  padding-inline: 10px 3px;
+}
+.shortcut-search input.MuiOutlinedInput-input {
+  padding-inline: 0;
+}
+.shortcut-search input::-webkit-search-cancel-button {
+  appearance: none;
+}
+.shortcut-search .MuiInputAdornment-root {
+  color: var(--secondary);
+}
+@container (max-width: 650px) {
+  .shortcut-filters {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .shortcut-filters .shortcut-search {
+    order: -1;
+    width: 100%;
+  }
+  .shortcut-filters .MuiTabs-root {
+    flex: none;
+  }
+  .shortcut-filters .MuiTab-root {
+    padding-inline: 8px;
+  }
+}
+.shortcut-list {
+  overflow: auto;
+  flex: 1;
+  min-height: 100px;
+  scroll-padding: 42px 0 8px;
+}
+.shortcut-list h3 {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #f6f7f9;
+  font-size: 12px;
+  padding: 11px 10px;
+  border-radius: 5px;
+}
+.shortcut-list h3 span {
+  margin-left: 8px;
+  color: var(--secondary);
+  font-weight: 400;
+}
+.shortcut-item {
+  border-bottom: 1px solid #edf0f4;
+}
+.shortcut-row {
+  min-height: 50px;
+  padding: 5px 10px;
+}
+.shortcut-name {
+  flex: 1;
+  font-size: 13px;
+}
+.shortcut-name small {
+  width: 48%;
+  font-size: 12px;
+  color: #687181;
+}
+.shortcut-binding {
+  text-align: right;
+  color: #687181;
+}
+.shortcut-keys {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  vertical-align: middle;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.shortcut-keys kbd {
+  font:
+    500 13px/22px Inter,
+    sans-serif;
+  color: #303946;
+  min-width: 26px;
+  text-align: center;
+  padding: 0 6px;
+  background: #fafbfc;
+  border: 1px solid #dce0e7;
+  box-shadow: 0 1px #dce0e7;
+  border-radius: 5px;
+}
+.shortcut-action {
+  width: 84px;
+  text-align: right;
+  color: #687181;
+}
+.shortcut-action button:not(.MuiButton-root) {
+  background: transparent;
+  border: 0;
+  display: inline-grid;
+  place-items: center;
+  min-width: 30px;
+  height: 30px;
+  border-radius: 5px;
+}
+.shortcut-action button:hover {
+  color: var(--primary);
+  background: var(--muted);
+}
+.shortcut-item.recording {
+  background: #f6f9ff;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px #c7dbff;
+}
+.shortcut-record {
+  border: 1px solid var(--primary);
+  border-radius: 5px;
+  background: white;
+  padding: 4px 12px;
+}
+.shortcut-edit {
+  padding: 4px 12px 12px;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.shortcut-edit [role='status'] {
+  flex: 1;
+  min-width: 155px;
+  color: #687181;
+}
+.shortcut-edit .shortcut-error[role='status'] {
+  color: #be262b;
+}
+.shortcut-empty {
+  padding: 32px 0;
+  text-align: center;
+}
+.shortcut-settings .settings-status {
+  padding-top: 10px;
+  min-height: 32px;
+}
+@media (max-width: 700px) {
+  .shortcut-name {
+    flex-direction: column;
+    align-items: start;
+    gap: 2px;
+  }
+  .shortcut-name small {
+    font-size: 11px;
+    width: auto;
+  }
+  .shortcut-row {
+    padding: 6px 2px;
+    gap: 5px;
+  }
+  .shortcut-action {
+    width: auto;
+    min-width: 30px;
+  }
+  .shortcut-action .MuiButton-root {
+    font-size: 11px;
+    padding: 2px;
+  }
+  .shortcut-binding {
+    max-width: 42%;
+  }
+  .shortcut-edit [role='status'] {
+    flex-basis: 100%;
+  }
+  .shortcut-edit .MuiButton-root {
+    min-width: 0;
+    padding: 4px 7px;
+  }
+}
+
+@media (min-width: 701px) {
+  .shortcut-name {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    flex: 0 1 72%;
+  }
+  .shortcut-name small {
+    width: auto;
+  }
+  .shortcut-binding {
+    flex: 1;
+  }
+  .shortcut-action {
+    flex-shrink: 0;
+  }
+}
+.shortcut-name .shortcut-warning {
+  display: inline-flex;
+  padding: 3px;
+  margin-left: 4px;
+  vertical-align: middle;
+  cursor: help;
+}
+.shortcut-name .shortcut-warning,
+.shortcut-edit .shortcut-warning[role='status'] {
+  color: #a35a00;
+}

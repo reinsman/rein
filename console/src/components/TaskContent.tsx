@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button, Checkbox, TextField } from '@mui/material'
+import { Button, Checkbox, MenuItem, Select, TextField } from '@mui/material'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Task } from '../types'
@@ -295,8 +295,8 @@ export function TaskContent({
                 <div className="sdd-verification-heading">
                   <span className="sdd-item-id">AC-{String(index + 1).padStart(2, '0')}</span>
                   <p>{criterion.text}</p>
-                  <select
-                    aria-label={`验收结果 AC-${String(index + 1).padStart(2, '0')}`}
+                  <Select
+                    inputProps={{ 'aria-label': `验收结果 AC-${String(index + 1).padStart(2, '0')}` }}
                     value={check.status}
                     disabled={readOnly || task.status !== 'running'}
                     onChange={(event) =>
@@ -304,10 +304,10 @@ export function TaskContent({
                     }
                     className={`sdd-check-status ${check.status}`}
                   >
-                    <option value="pending">待验证</option>
-                    <option value="passed">已通过</option>
-                    <option value="failed">未通过</option>
-                  </select>
+                    <MenuItem value="pending">待验证</MenuItem>
+                    <MenuItem value="passed">已通过</MenuItem>
+                    <MenuItem value="failed">未通过</MenuItem>
+                  </Select>
                 </div>
                 {readOnly ? (
                   <p className="sdd-check-evidence">{check.evidence}</p>

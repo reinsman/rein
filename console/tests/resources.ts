@@ -1,4 +1,4 @@
-import type { APIRequestContext } from '@playwright/test'
+import type { APIRequestContext, Page } from '@playwright/test'
 
 export async function createProject(
   request: APIRequestContext,
@@ -15,4 +15,15 @@ export async function createProject(
     Object.assign(item, (await saved.json()).requirement)
   }
   return response
+}
+
+export async function expandProject(page: Page, name: string) {
+  const list = page.getByRole('region', { name: '项目列表' })
+  await list.waitFor()
+  const collapsed = list.getByRole('button', { name: `展开项目 ${name}`, exact: true })
+  const expanded = list.getByRole('button', { name: `收起项目 ${name}`, exact: true })
+  const more = list.getByRole('button', { name: '展示更多' })
+  while (!(await expanded.or(collapsed).count()) && (await more.isVisible())) await more.click()
+  await expanded.or(collapsed).waitFor()
+  if (await collapsed.isVisible()) await collapsed.click()
 }

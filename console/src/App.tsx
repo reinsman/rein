@@ -1,3 +1,5 @@
+import { QuickSearch } from './components/QuickSearch'
+import { ReinLogo } from './components/ReinLogo'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { ChevronRight, CircleUserRound, LifeBuoy, Settings as SettingsIcon } from 'lucide-react'
@@ -11,6 +13,7 @@ import {
   Drawer,
   MenuItem,
   MenuList,
+  Select,
   Popover,
   Snackbar,
   TextField,
@@ -38,7 +41,8 @@ import { statusColors } from './theme'
 import './App.css'
 import { DesktopTitleBar } from './components/DesktopTitleBar'
 
-const desktop = '__REIN_MACOS__' in window
+import { desktop, focusComposer, primary } from './shortcuts'
+import { WorkspaceShortcuts } from './components/WorkspaceShortcuts'
 
 export default function App() {
   const [initialNavigation] = useState(preferencesService.navigation)
@@ -56,6 +60,8 @@ export default function App() {
   const [entityEditor, setEntityEditor] = useState<EntityEditor | null>(null)
   const [trail, setTrail] = useState<{ past: ChatScope[]; future: ChatScope[] }>({ past: [], future: [] })
   const [sidebarVisible, setSidebarVisible] = useState(preferencesService.sidebar)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [recent, setRecent] = useState<string[]>(() => [scope.id])
   const [mobileNav, setMobileNav] = useState(false)
   const [mobilePanel, setMobilePanel] = useState<'chat' | 'tasks'>(
     initialNavigation?.mobilePanel ?? 'chat',
@@ -70,7 +76,9 @@ export default function App() {
   const [detailDefaultWidth, setDetailDefaultWidth] = useState(640)
   const [detailWidthRatio, setDetailWidthRatio] = useState(preferencesService.detailRatio)
   const [accountAnchor, setAccountAnchor] = useState<HTMLElement | null>(null)
-  const [settings, setSettings] = useState(false)
+  const [settings, setSettings] = useState<boolean | 'shortcuts' | 'general'>(false)
+  const [bindings, setBindings] = useState(preferencesService.shortcuts)
+  const [bindingsSaved, setBindingsSaved] = useState(true)
   const [configuredAgent, setConfiguredAgent] = useState<Agent | 'new' | null>(null)
   const [preferences, setPreferences] = useState(preferencesService.load)
   const [notice, setNotice] = useState('')
@@ -197,24 +205,7 @@ export default function App() {
     expanded,
     mobilePanel,
   ])
-  const focusSearch = useCallback(() => {
-    if (compact) setMobileNav(true)
-    else setSidebarVisible(true)
-    window.setTimeout(
-      () => document.querySelector<HTMLInputElement>('input[aria-label="搜索项目和需求"]')?.focus(),
-      80,
-    )
-  }, [compact])
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-        e.preventDefault()
-        focusSearch()
-      }
-    }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
-  }, [focusSearch])
+  const openSearch = () => setSearchOpen(true)
   function toggleSidebar() {
     if (compact) setMobileNav((v) => !v)
     else {
@@ -224,7 +215,7 @@ export default function App() {
   }
   function changeScope(next: ChatScope, direction?: "back" | "forward") {
     if (dirtySpec.current && !window.confirm('Spec 文档尚未保存，放弃更改并切换？')) return
-    if (desktop && (next.id !== scope.id || next.sessionId !== scope.sessionId)) {
+    if (next.id !== scope.id || next.sessionId !== scope.sessionId) {
       if (direction === 'back') {
         setTrail({ past: trail.past.slice(0, -1), future: [scope, ...trail.future] })
       } else if (direction === 'forward') {
@@ -246,6 +237,9 @@ export default function App() {
       )
     }
     setMobilePanel('chat')
+    if (next.id !== 'overview') {
+      setRecent((ids) => [next.id, ...ids.filter((id) => id !== next.id)].slice(0, 12))
+    }
     setScope(next)
     setSelectedTask(null)
     setMobileNav(false)
@@ -308,6 +302,7 @@ export default function App() {
     onScope: changeScope,
     onTask: showTask,
     onHide: toggleSidebar,
+    onSearch: openSearch,
     onAccount: setAccountAnchor,
     userName,
     onProject: (project?: Project) => setEntityEditor({ kind: 'project', project }),
@@ -340,10 +335,13 @@ export default function App() {
     onCreateAgent: () => setConfiguredAgent('new'),
     notify,
   }
+  const activeRequirement = data.requirements.find((item) => item.id === scope.requirementId)
   const selectedAgent = data.agents.find((agent) => agent.id === scope.agentId)
   const selectedSpec = data.workflow?.specs.find((spec) => spec.id === scope.specId)
   const mainAgent = data.agents.find((agent) => agent.id === data.workflow?.settings.main_agent)
   const sidebar = <Sidebar {...sidebarProps} />
+  const back = trail.past.length ? () => changeScope(trail.past.at(-1)!, 'back') : undefined
+  const forward = trail.future.length ? () => changeScope(trail.future[0], 'forward') : undefined
   const workspace = (
     <div
       className={`app-shell ${desktop ? "desktop-mac" : ""} ${dragging ? 'is-resizing' : ''} ${preferences.fontSize.startsWith('14') ? 'font-standard' : ''}`}
@@ -365,9 +363,9 @@ export default function App() {
           scope={scope}
           sidebarOpen={compact ? mobileNav : sidebarVisible}
           toggleSidebar={toggleSidebar}
-          search={focusSearch}
-          back={trail.past.length ? () => changeScope(trail.past.at(-1)!, 'back') : undefined}
-          forward={trail.future.length ? () => changeScope(trail.future[0], 'forward') : undefined}
+          search={openSearch}
+          back={back}
+          forward={forward}
         />
       )}
       {!compact && sidebarVisible ? sidebar : <SidebarRail {...sidebarProps} />}
@@ -381,7 +379,7 @@ export default function App() {
       <main className="main-workspace">
         {mobile && (
           <div className="compact-toolbar">
-            <Icon name="layers" size={20} />
+            <ReinLogo />
             <span>Rein</span>
             <span className="spacer" />
             {mobile && (
@@ -655,6 +653,15 @@ export default function App() {
               aria-hidden="true"
             />
             <span>设置</span>
+            {desktop && bindings.settings && (
+              <span className="account-menu-keys" aria-hidden="true">
+                {bindings.settings.split('+').map((k) => (
+                  <span key={k} className="account-menu-key">
+                    {k === 'Mod' ? primary : k === 'Shift' ? '⇧' : k === 'Alt' && primary === '⌘' ? '⌥' : k}
+                  </span>
+                ))}
+              </span>
+            )}
           </MenuItem>
           <li className="account-menu-divider account-menu-divider-inner" role="separator" />
           <MenuItem
@@ -680,8 +687,32 @@ export default function App() {
           </MenuItem>
         </MenuList>
       </Popover>
+      <WorkspaceShortcuts
+        bindings={bindings}
+        searchOpen={searchOpen}
+        actions={{
+          search: () => setSearchOpen((open) => !open),
+          sidebar: toggleSidebar,
+          back,
+          forward,
+          settings: () => setSettings('general'),
+          shortcuts: () => setSettings('shortcuts'),
+          requirement: scope.projectId && data.projects.some((item) => item.id === scope.projectId)
+            ? () => sidebarProps.onRequirement(scope.projectId!)
+            : undefined,
+          spec: activeRequirement ? () => sidebarProps.onSpec(activeRequirement) : undefined,
+          focus: focusComposer,
+        }}
+      />
       <Settings
-        open={settings}
+        open={!!settings}
+        destination={typeof settings === 'string' ? settings : undefined}
+        bindings={bindings}
+        bindingsSaved={bindingsSaved}
+        onBindingsChange={(next) => {
+          setBindings(next)
+          setBindingsSaved(preferencesService.saveShortcuts(next))
+        }}
         onClose={() => setSettings(false)}
         value={preferences}
         onChange={(next) => {
@@ -785,17 +816,17 @@ export default function App() {
             <p className="muted">
               {scope.title} · {createStatus && statusLabels[createStatus]}
             </p>
-            <label className="create-task-type">
+            <div className="create-task-type">
               任务类型
-              <select
-                aria-label="任务类型"
+              <Select
+                inputProps={{ 'aria-label': '任务类型' }}
                 value={taskRole}
                 onChange={(event) => setTaskRole(event.target.value as QueueRole)}
               >
-                <option value="coding">Coding · 开发任务</option>
-                <option value="review">Review · 验证任务</option>
-              </select>
-            </label>
+                <MenuItem value="coding">Coding · 开发任务</MenuItem>
+                <MenuItem value="review">Review · 验证任务</MenuItem>
+              </Select>
+            </div>
             <TextField
               label="任务名称"
               autoFocus
@@ -895,6 +926,18 @@ export default function App() {
       notifications={preferences}
     >
       {workspace}
+      {searchOpen && (
+        <QuickSearch
+          data={data}
+          recent={recent}
+          bindings={bindings}
+          onOpen={changeScope}
+          onClose={() => setSearchOpen(false)}
+          onCreateProject={() => setEntityEditor({ kind: 'project' })}
+          onCreate={(projectId) => setEntityEditor({ kind: 'requirement', projectId })}
+          onCreateAgent={() => setConfiguredAgent('new')}
+        />
+      )}
     </NodeStatusProvider>
   )
 }

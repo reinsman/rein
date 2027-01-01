@@ -18,8 +18,7 @@ body {
 }
 button,
 input,
-textarea,
-select {
+textarea {
   font: inherit;
 }
 button {
@@ -144,14 +143,19 @@ textarea {
 .workspace-select {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   min-width: 0;
   flex: 1;
   border: 0;
   background: none;
   padding: 0;
   text-align: left;
-  font-size: 13px;
+  font-family: Inter, 'Noto Sans SC', sans-serif;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 22px;
+  letter-spacing: -0.02em;
+  color: #202632;
 }
 .workspace-select > span:nth-child(2) {
   flex: 1;
@@ -163,20 +167,6 @@ textarea {
   flex-direction: column;
   overflow: hidden;
   padding-top: 8px;
-}
-.sidebar-search {
-  flex: none;
-  height: 32px;
-  background: #f3f4f6;
-  gap: 6px;
-}
-.sidebar-search input {
-  padding-left: 0 !important;
-}
-.shortcut {
-  white-space: nowrap;
-  font-size: 11px;
-  color: #a1a7b3;
 }
 .navigation {
   display: flex;
@@ -225,10 +215,7 @@ textarea {
 .project-tree {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-.project-tree .tree-child {
-  padding-left: 32px;
+  gap: 4px;
 }
 .project-tree .tree-status {
   padding-left: 56px;
@@ -308,7 +295,6 @@ textarea {
 .sidebar-roster-list > * {
   flex: none;
 }
-.sidebar-rosters[hidden],
 .sidebar-roster-list[hidden] {
   display: none;
 }
@@ -404,7 +390,7 @@ textarea {
   line-height: 14px;
   color: var(--secondary);
 }
-.search-empty {
+.projects-empty {
   font-size: 12px;
   color: var(--secondary);
   padding: 16px 8px;
@@ -1879,7 +1865,7 @@ textarea {
   flex-wrap: nowrap;
 }
 .setting-control .MuiSelect-select,
-.setting-control .MuiNativeSelect-select {
+.setting-select .MuiSelect-select {
   appearance: none;
   -webkit-appearance: none;
   -moz-appearance: none;
@@ -2473,17 +2459,56 @@ textarea {
 .quiet-action:focus-visible {
   opacity: 1;
 }
-.project-tree {
-  gap: 4px;
-}
-.project-row,
-.requirement-row {
+.tree-row {
   position: relative;
   min-width: 0;
 }
-.project-toggle {
+.tree-row > .MuiListItemButton-root {
   width: 100%;
-  padding-right: 36px !important;
+  padding-right: 8px;
+}
+.tree-row > .MuiIconButton-root {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  right: 2px;
+  opacity: 0;
+  pointer-events: none;
+}
+.tree-row > .MuiIconButton-root:not(:last-child) {
+  right: 30px;
+}
+.tree-row:is(:hover, :has(> :where(.MuiIconButton-root):focus-visible)) > .MuiListItemButton-root {
+  padding-right: var(--tree-actions-width, 60px);
+}
+.project-row {
+  --tree-actions-width: 36px;
+}
+.tree-row:is(:hover, :has(> :where(.MuiIconButton-root):focus-visible)) > .MuiIconButton-root {
+  opacity: 0.6;
+  pointer-events: auto;
+}
+@media (hover: none) and (pointer: coarse) {
+  .tree-row > .MuiListItemButton-root {
+    padding-right: var(--tree-actions-width, 60px);
+  }
+  .tree-row > .MuiIconButton-root {
+    opacity: 0.6;
+    pointer-events: auto;
+  }
+}
+.tree-row > .MuiIconButton-root:is(:hover, :focus-visible) {
+  opacity: 1;
+}
+.project-tree .tree-child {
+  padding-left: 32px;
+}
+.project-tree .spec-item {
+  padding-left: 56px;
+}
+.project-tree .MuiListItemButton-root.Mui-focusVisible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
 }
 .tree-chevron {
   display: flex;
@@ -2493,28 +2518,18 @@ textarea {
 .tree-chevron.expanded {
   transform: none;
 }
-.project-edit,
-.requirement-edit,
 .agent-settings-action {
   position: absolute !important;
   right: 3px;
   top: 3px;
 }
-.project-edit,
-.requirement-edit,
 .agent-settings-action {
   opacity: 0;
 }
-.project-row:hover .project-edit,
-.project-row:focus-within .project-edit,
-.requirement-row:hover .requirement-edit,
-.requirement-row:focus-within .requirement-edit,
 .agent-roster-row:hover .agent-settings-action,
 .agent-roster-row:focus-within .agent-settings-action {
   opacity: 0.6;
 }
-.project-row .project-edit:focus-visible,
-.requirement-row .requirement-edit:focus-visible,
 .agent-roster-row .agent-settings-action:focus-visible {
   opacity: 1;
 }
@@ -2522,10 +2537,6 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 4px;
-}
-.requirement-row .tree-child {
-  width: 100%;
-  padding-right: 36px;
 }
 .requirements-heading {
   display: flex;
@@ -3670,10 +3681,6 @@ button.memory-card-title:hover {
   }
 }
 @media (hover: none) {
-  .project-edit,
-  .requirement-edit,
-  .spec-edit,
-  .spec-delete,
   .agent-settings-action {
     opacity: 0.5;
   }
@@ -5422,11 +5429,6 @@ button.memory-card-title:hover {
   cursor: pointer;
   color: #596273;
 }
-.hub-interaction select {
-  width: 100%;
-  font: inherit;
-  padding: 6px;
-}
 @media (max-width: 899px) {
   .hub-composer-dock {
     padding-inline: 16px;
@@ -5622,19 +5624,7 @@ button.memory-card-title:hover {
   align-items: center;
   gap: 6px;
 }
-.sdd-participants select,
-.sdd-check-status,
-.create-task-type select {
-  min-width: 0;
-  max-width: 100%;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: #fff;
-  padding: 5px 8px;
-  color: #202632;
-  font: inherit;
-}
-.sdd-participants select {
+.sdd-participants .MuiSelect-root {
   max-width: 160px;
 }
 .task-acp-config {
@@ -5662,17 +5652,9 @@ button.memory-card-title:hover {
   font-size: 12px;
   font-weight: 500;
 }
-.task-acp-agent-field select {
+.task-acp-agent-field .MuiSelect-root {
   min-width: 140px;
   max-width: 220px;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: #ffffff;
-  color: #202632;
-  font: inherit;
-  font-size: 12px;
 }
 .task-acp-save-btn {
   margin-inline-start: auto !important;
@@ -6006,68 +5988,14 @@ button.memory-card-title:hover {
   flex: 1;
   min-width: 0;
 }
-.requirement-row .requirement-edit {
-  right: 32px;
-}
-.requirement-new-spec {
-  position: absolute !important;
-  right: 2px;
-  top: 50%;
-  transform: translateY(-50%);
-}
-.requirement-row .tree-child {
-  padding-right: 60px;
-}
 .spec-tree {
-  margin: 3px 10px 8px 45px;
-  padding-left: 8px;
-  border-left: 1px solid var(--border);
+  margin: 3px 0 8px;
 }
 .spec-tree:empty {
   display: none;
 }
-.spec-row {
-  position: relative;
-  min-width: 0;
-}
-.spec-row .spec-edit,
-.spec-row .spec-delete {
-  position: absolute !important;
-  top: 50%;
-  transform: translateY(-50%);
-  opacity: 0;
-}
-.spec-row .spec-edit {
-  right: 30px;
-}
-.spec-row .spec-delete {
-  right: 2px;
-}
-.spec-row:hover .spec-edit,
-.spec-row:focus-within .spec-edit,
-.spec-row:hover .spec-delete,
-.spec-row:focus-within .spec-delete {
-  opacity: 0.6;
-}
-.spec-row .spec-edit:hover,
-.spec-row .spec-edit:focus-visible,
-.spec-row .spec-delete:hover,
-.spec-row .spec-delete:focus-visible {
-  opacity: 1;
-}
 .spec-row .spec-delete:hover {
   color: #d94a4e;
-}
-.spec-tree .MuiListItemButton-root {
-  gap: 8px;
-  font-size: 12px;
-  min-height: 34px;
-  border-radius: 6px;
-  width: 100%;
-  padding-right: 58px;
-}
-.spec-tree .Mui-selected {
-  color: #0866ff;
 }
 .spec-panel {
   min-height: 0;
@@ -6514,20 +6442,13 @@ button.memory-card-title:hover {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.workflow-select-row,
 .workflow-settings > label,
 .workflow-role-list label {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-}
-.workflow-settings select {
-  min-width: 180px;
-  max-width: 100%;
-  padding: 7px 10px;
-  border: 1px solid var(--border);
-  background: white;
-  border-radius: 6px;
 }
 .workflow-settings > p {
   font-size: 12px;
@@ -6560,13 +6481,11 @@ button.memory-card-title:hover {
   .spec-footer .detail-controls {
     gap: 4px;
   }
+  .workflow-select-row,
   .workflow-settings > label,
   .workflow-role-list label {
     flex-wrap: wrap;
     gap: 7px;
-  }
-  .workflow-settings select {
-    width: 100%;
   }
 }
 @media (max-width: 599px) {
@@ -6689,17 +6608,6 @@ button.memory-card-title:hover {
   color: var(--secondary);
 }
 .group-conversation-target label { flex: none; }
-.group-conversation-target select {
-  min-width: 0;
-  max-width: 100%;
-  flex: 1;
-  border: 1px solid var(--border-color, #b9bbc2);
-  border-radius: 5px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  padding: 5px 7px;
-}
 .group-target-reset { width: 24px; height: 24px; font-size: 18px; }
 .group-message-target, .group-target-hint {
   color: var(--secondary);
@@ -7646,16 +7554,34 @@ button.memory-card-title:hover {
   color: #7a8190;
   pointer-events: none;
 }
-.composer-pill-select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  opacity: 0;
-  cursor: inherit;
+.composer-pill.MuiSelect-root {
+  min-height: 0;
+  font-size: 12px;
+  color: inherit;
+}
+.composer-pill .MuiSelect-select.MuiInput-input {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 16px 0 0;
+  background: transparent;
+}
+.composer-pill .MuiSelect-icon {
+  top: calc(50% - 6px);
+  right: 6px;
+  width: 12px;
+  height: 12px;
+  color: var(--secondary);
+}
+@container (max-width: 250px) {
+  .composer-pill .MuiSelect-icon {
+    display: none;
+  }
+  .composer-pill .MuiSelect-select.MuiInput-input {
+    justify-content: center;
+    padding: 0;
+  }
 }
 .composer-config-note {
   color: #7a8190;
@@ -7889,8 +7815,28 @@ button.memory-card-title:hover {
   gap: 11px !important;
   transition: background-color 120ms ease;
 }
-.account-menu-item > span {
+.account-menu-item > span:first-of-type {
   flex: 1;
+}
+.account-menu-keys {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  flex: none;
+  margin-left: auto;
+}
+.account-menu-key {
+  font:
+    500 11px/18px Inter,
+    sans-serif;
+  color: #6b7280;
+  min-width: 20px;
+  text-align: center;
+  padding: 0 4px;
+  background: #fafbfc;
+  border: 1px solid #dce0e7;
+  box-shadow: 0 1px #dce0e7;
+  border-radius: 4px;
 }
 .account-menu-icon {
   flex: none;

@@ -1,3 +1,4 @@
+import { commands, defaults, type Bindings } from '../shortcuts'
 import type { ChatScope } from '../types'
 
 export interface NavigationState {
@@ -133,6 +134,30 @@ export const preferencesService = {
   },
   save(value: Preferences) {
     return storage.write('rein.preferences', value)
+  },
+  shortcuts(): Bindings {
+    const saved = storage.read('rein.shortcuts') as Partial<Bindings> | null
+    const result = { ...defaults }
+    if (!saved || typeof saved !== 'object') return result
+    // Older snapshots included every default. Preserve overrides and explicit unbindings.
+    const oldDefaults: Partial<Bindings> = { requirement: 'C', spec: 'S', focus: 'I' }
+    const legacy = !('back' in saved)
+    const overrides = new Set<string>()
+    for (const { id } of commands) {
+      const raw = saved[id]
+      if (typeof raw !== 'string') continue
+      const key = raw.replace(/[a-z]$/, (letter) => letter.toUpperCase())
+      if (legacy && oldDefaults[id] === key) continue
+      result[id] = key
+      if (key !== defaults[id]) overrides.add(key)
+    }
+    for (const { id } of commands) {
+      if (result[id] === defaults[id] && overrides.has(result[id])) result[id] = ''
+    }
+    return result
+  },
+  saveShortcuts(value: Bindings) {
+    return storage.write('rein.shortcuts', value)
   },
   sidebar(): boolean {
     return storage.read('rein.sidebar') !== false

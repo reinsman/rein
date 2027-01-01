@@ -1,5 +1,14 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material'
+import {
+  Alert,
+  Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  MenuItem,
+  Select,
+} from '@mui/material'
 import type { Agent } from '../types'
 import type { AgentSkills } from '../localTypes'
 import { workflowService, type WorkflowSettings as Configuration } from '../services/workflow'
@@ -88,10 +97,12 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
       {(error || connectionError) && <Alert severity="error">{error || connectionError}</Alert>}
       {value ? (
         <>
-          <label>
-            主 Agent
-            <select
-              aria-label="主 Agent"
+          <div className="workflow-select-row">
+            <span>主 Agent</span>
+            <Select
+              className="setting-select"
+              inputProps={{ 'aria-label': '主 Agent' }}
+              displayEmpty
               value={value.main_agent ?? ''}
               disabled={busy}
               onChange={(event) => {
@@ -100,15 +111,15 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
                 setValue({ ...value, main_agent: event.target.value || null })
               }}
             >
-              <option value="">未配置</option>
+              <MenuItem value="">未配置</MenuItem>
               {agents.map((agent) => (
-                <option key={agent.id} value={agent.id}>
+                <MenuItem key={agent.id} value={agent.id}>
                   {agent.name}
                   {agent.disabled ? '（已下线）' : ''}
-                </option>
+                </MenuItem>
               ))}
-            </select>
-          </label>
+            </Select>
+          </div>
           <p className="muted">
             主 Agent 在私聊中管理项目和系统配置，在需求群中被 @ 时安排和跟踪任务，在 Spec
             会话中负责需求分析、设计和任务拆解。
@@ -204,17 +215,18 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
             />
             空闲 Agent 自动领取待开始任务
           </label>
-          <label>
-            讨论人数上限
-            <select
-              aria-label="讨论人数上限"
+          <div className="workflow-select-row">
+            <span>讨论人数上限</span>
+            <Select
+              className="setting-select"
+              inputProps={{ 'aria-label': '讨论人数上限' }}
               disabled={busy}
               value={value.max_discussion_members ?? 0}
               onChange={(event) =>
                 setValue({ ...value, max_discussion_members: Number(event.target.value) })
               }
             >
-              <option value={0}>所有可用成员（默认）</option>
+              <MenuItem value={0}>所有可用成员（默认）</MenuItem>
               {Array.from({ length: Math.max(10, agents.length) - 1 }, (_, i) => i + 2)
                 .concat(
                   (value.max_discussion_members ?? 0) > Math.max(10, agents.length)
@@ -222,16 +234,17 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
                     : [],
                 )
                 .map((count) => (
-                  <option key={count} value={count}>
+                  <MenuItem key={count} value={count}>
                     {count} 人
-                  </option>
+                  </MenuItem>
                 ))}
-            </select>
-          </label>
-          <label>
-            自动返修熔断上限
-            <select
-              aria-label="自动返修熔断上限"
+            </Select>
+          </div>
+          <div className="workflow-select-row">
+            <span>自动返修熔断上限</span>
+            <Select
+              className="setting-select"
+              inputProps={{ 'aria-label': '自动返修熔断上限' }}
               value={String(value.max_repair_rounds ?? 3)}
               disabled={busy}
               onChange={(event) => {
@@ -242,13 +255,13 @@ export function WorkflowSettings({ notify }: { notify: (message: string) => void
                 setValue(next)
               }}
             >
-              <option value="1">连续未通过 1 轮后暂停</option>
-              <option value="2">连续未通过 2 轮后暂停</option>
-              <option value="3">连续未通过 3 轮后暂停（默认）</option>
-              <option value="5">连续未通过 5 轮后暂停</option>
-              <option value="10">连续未通过 10 轮后暂停</option>
-            </select>
-          </label>
+              <MenuItem value="1">连续未通过 1 轮后暂停</MenuItem>
+              <MenuItem value="2">连续未通过 2 轮后暂停</MenuItem>
+              <MenuItem value="3">连续未通过 3 轮后暂停（默认）</MenuItem>
+              <MenuItem value="5">连续未通过 5 轮后暂停</MenuItem>
+              <MenuItem value="10">连续未通过 10 轮后暂停</MenuItem>
+            </Select>
+          </div>
           <p className="muted">
             关闭自动领取后仍可手动开始任务。自动返修达到上限时会自动暂停并提醒你介入。仅显式设为只读权限策略的
             Agent 使用目录共享锁，其余任务（含 Review 与 Spec）均使用独占目录锁。

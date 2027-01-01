@@ -1,0 +1,54 @@
+.rein-logo {
+  display: block;
+  flex: none;
+}
+.rein-halo,
+.rein-glint {
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+.rein-halo {
+  filter: blur(26px);
+}
+.rein-glint {
+  stroke-dasharray: 14 114;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 12px #fff1ba);
+}
+.rein-dot {
+  transform-origin: 256px 217px;
+}
+@media (hover: hover) {
+  .rein-logo:hover .rein-halo {
+    opacity: 0.8;
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .rein-logo:hover .rein-dot {
+    animation: rein-breathe 1.8s ease-in-out infinite;
+  }
+  .rein-logo:hover .rein-glint {
+    opacity: 1;
+    animation: rein-flow 1.8s linear infinite;
+  }
+}
+@keyframes rein-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.8;
+  }
+  50% {
+    transform: scale(1.42);
+    opacity: 1;
+    filter: drop-shadow(0 0 14px #ffb696);
+  }
+}
+@keyframes rein-flow {
+  from {
+    stroke-dashoffset: 16;
+  }
+  to {
+    stroke-dashoffset: -112;
+  }
+}
