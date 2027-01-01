@@ -1801,7 +1801,7 @@ dependencies = [
 
 [[package]]
 name = "rein"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
