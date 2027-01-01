@@ -20,6 +20,11 @@ jobs:
           cache: npm
           cache-dependency-path: console/package-lock.json
       - run: npm ci --no-audit --no-fund
+      - name: Simulate release locally and test download selection
+        working-directory: .
+        run: |
+          bash scripts/test-release.sh
+          node --test scripts/release.test.mjs
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build

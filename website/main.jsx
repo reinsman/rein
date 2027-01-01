@@ -1,3 +1,4 @@
+import { macRelease } from "./release.mjs";
 import Memory from "./Memory";
 import { Terminal, Direction } from "./Showcase";
 import { TopHub, HubPreview } from "./TopHub";
@@ -223,9 +224,23 @@ function App() {
       ? "Rein · 本地多智能体工作台"
       : "Rein — Local multi-agent workspace";
   }, [cn]);
-  const download =
-    import.meta.env.VITE_MAC_ARM64_URL ||
-    repo + "/releases/download/v0.1.0-beta.1/Rein-0.1.0-beta.1-macos-arm64.dmg";
+  const override = import.meta.env.VITE_MAC_ARM64_URL;
+  const [release, setRelease] = useState(null);
+  useEffect(() => {
+    if (override) return;
+    const controller = new AbortController();
+    fetch("https://api.github.com/repos/reinsman/rein/releases", {
+      signal: controller.signal,
+    })
+      .then(response => response.ok ? response.json() : [])
+      .then(rows => setRelease(macRelease(rows)))
+      .catch(() => {}); // Keep the releases page accessible offline or at rate limits.
+    return () => controller.abort();
+  }, [override]);
+  const download = override || release?.url || repo + "/releases";
+  const label = release?.beta
+    ? (cn ? "下载 Mac 预览版" : "Download Mac Preview")
+    : (cn ? "下载 Mac 版" : "Download for Mac");
 
   return (
     <MotionConfig reducedMotion="user">
@@ -282,14 +297,12 @@ function App() {
                 <polyline points="7 10 12 15 17 10" />
                 <line x1="12" y1="15" x2="12" y2="3" />
               </svg>
-              {cn
-                ? "下载 Mac 预览版 v0.1.0-beta.1"
-                : "Download Mac Preview v0.1.0-beta.1"}
+              {release ? label + " " + release.tag : label}
             </a>
             <span className="text-xs text-stone-500">
-              {cn
-                ? "仅支持 Apple 芯片 · Beta 内测，未公证 · 发版于 2027-01-01"
-                : "Apple silicon only · Preview, not notarized · Released 2027-01-01"}
+              {cn ? "仅支持 Apple 芯片" : "Apple silicon only"}
+              {release?.beta && (cn ? " · Beta 内测，未公证" : " · Preview, not notarized")}
+              {release && (cn ? " · 发版于 " : " · Released ") + release.date}
             </span>
           </div>
           <div className="stage">
