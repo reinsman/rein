@@ -10563,3 +10563,34 @@ fn acp_detached_session_refreshes_models_without_rewriting_history() {
     assert_eq!(done["run"]["state"], "completed");
     assert_eq!(done["run"]["effective_config"][0]["currentValue"], "small");
 }
+
+#[test]
+fn daemon_falls_back_when_requested_port_is_busy() {
+    let h = Harness::new();
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let requested = occupied.local_addr().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rein"))
+        .env("HOME", h.0.path())
+        .env("REIND_HOME", h.0.path())
+        .env("REIND_HTTP_ADDR", requested.to_string())
+        .args(["daemon", "start", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let started: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let endpoint: rein::Endpoint =
+        serde_json::from_slice(&std::fs::read(h.0.path().join(rein::ENDPOINT_FILE)).unwrap())
+            .unwrap();
+    assert_eq!(endpoint.address.ip(), requested.ip());
+    assert_ne!(endpoint.address.port(), requested.port());
+    assert_ne!(endpoint.address.port(), 0);
+    assert_eq!(
+        started["console_url"],
+        format!("http://{}", endpoint.address)
+    );
+    for action in ["status", "start"] {
+        let status: Value = serde_json::from_str(&h.ok(&["daemon", action, "--json"])).unwrap();
+        assert_eq!(status["console_url"], started["console_url"]);
+        assert_eq!(status["pid"], started["pid"]);
+    }
+}

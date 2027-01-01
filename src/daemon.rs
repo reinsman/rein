@@ -37,7 +37,15 @@ async fn serve(dir: PathBuf, lock: std::fs::File) -> Result<()> {
     let store = crate::store::LocalStore::open(dir.join("reind.sqlite")).await?;
     let local = crate::local::LocalRuntime::new(dir.clone(), store).await?;
     let workflow = crate::workflow::Workflow::new(local.clone()).await?;
-    let http = tokio::net::TcpListener::bind(crate::web::listen_address()?).await?;
+    let mut preferred = crate::web::listen_address()?;
+    let http = match tokio::net::TcpListener::bind(preferred).await {
+        Err(error) if preferred.port() != 0 && error.kind() == std::io::ErrorKind::AddrInUse => {
+            eprintln!("reind: {preferred} is in use, requesting an available port");
+            preferred.set_port(0);
+            tokio::net::TcpListener::bind(preferred).await?
+        }
+        result => result?,
+    };
     let address = http.local_addr()?;
     let console_url = format!("http://{address}");
     let http_stop = tokio_util::sync::CancellationToken::new();

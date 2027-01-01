@@ -1011,7 +1011,10 @@ fn manage_daemon(command: DaemonCommand, json: bool, emit: bool) -> Result<()> {
                 )?;
                 return Ok(());
             }
-            let executable = std::env::current_exe()?.with_file_name("reind");
+            // On macOS current_exe can be the /usr/local/bin/rein symlink.
+            let executable = std::env::current_exe()?
+                .canonicalize()?
+                .with_file_name("reind");
             let dir = runtime_dir()?;
             let _ = rein::rotate_daemon_log(&dir);
             let log_path = dir.join("daemon.log");
