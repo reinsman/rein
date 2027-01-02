@@ -36,6 +36,7 @@ Rein 是本机多 Agent 工作台。用浏览器 Console 或 `rein` 命令行管
 ## 文档
 
 - [当前架构](docs/architecture.md) · 进程、消息、执行调度与数据存储
+- [界面设计规范](docs/design.md) · 浏览器和桌面端的主题、组件与交互
 - [CLI 命令](docs/cli.md) · Agent 接入、权限、资源操作与诊断
 - [群聊路由](docs/group-routing.md) · 点名、广播、讨论与确认
 - [记忆](docs/memory.md) · OpenViking 配置、记录与检索

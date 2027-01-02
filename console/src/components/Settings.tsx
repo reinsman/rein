@@ -1,3 +1,6 @@
+import { Palette } from 'lucide-react'
+import { AppearanceSettings } from './AppearanceSettings'
+import type { Appearance, Mode } from '../appearance'
 import { ShortcutSettings } from './ShortcutSettings'
 import type { Bindings } from '../shortcuts'
 import { useEffect, useState } from 'react'
@@ -207,8 +210,14 @@ function CliSettings() {
   )
 }
 
+const appearanceCategory = {
+  name: '外观',
+  icon: Palette,
+  description: '主题和明暗模式分别设置。复制内置主题后可以修改配色和侧栏装饰。',
+}
 const categories = [
   generalCategory,
+  appearanceCategory,
   shortcutsCategory,
   agentCategory,
   roleCategory,
@@ -238,6 +247,10 @@ export function Row({
   )
 }
 interface Props {
+  mode: Mode
+  themes: Record<string, Appearance>
+  onThemes: (themes: Record<string, Appearance>) => void
+  preview: (theme: Appearance | null) => void
   destination?: 'general' | 'shortcuts'
   bindings: Bindings
   bindingsSaved: boolean
@@ -249,6 +262,10 @@ interface Props {
   notify: (text: string) => void
 }
 export function Settings({
+  mode,
+  themes,
+  onThemes,
+  preview,
   destination,
   bindings,
   bindingsSaved,
@@ -259,7 +276,10 @@ export function Settings({
   onChange,
   notify,
 }: Props) {
-  const [activeCategory, setCategory] = useState(generalCategory)
+  const [activeCategory, setCategory] = useState<(typeof categories)[number]>(generalCategory)
+  useEffect(() => {
+    if (!open || activeCategory !== appearanceCategory) preview(null)
+  }, [open, activeCategory, preview])
   const [status, setStatus] = useState('更改自动保存')
   const [hasDraft, setHasDraft] = useState(false)
   const [showDraftWarning, setShowDraftWarning] = useState(false)
@@ -439,12 +459,22 @@ export function Settings({
               <p className="settings-description">{activeCategory.description}</p>
               {showDraftWarning && <Alert severity="warning">请先保存或放弃修改。</Alert>}
               <div className="settings-fields">
+                {open && activeCategory === appearanceCategory && (
+                  <AppearanceSettings
+                    mode={mode}
+                    value={value}
+                    update={onChange}
+                    themes={themes}
+                    onThemes={onThemes}
+                    preview={(theme) => {
+                      preview(theme)
+                      updateDraft(!!theme)
+                    }}
+                  />
+                )}
                 {activeCategory === cliCategory && <CliSettings />}
                 {activeCategory === generalCategory && (
                   <>
-                    <Row label="外观" description="选择界面配色。">
-                      {select('appearance', '外观', ['浅色'])}
-                    </Row>
                     <Row label="语言" description="界面显示语言。">
                       {select('language', '语言', ['简体中文'])}
                     </Row>
@@ -543,7 +573,8 @@ export function Settings({
               {!agentTypeSettings &&
                 !memorySettings &&
                 !decisionSettings &&
-                activeCategory !== cliCategory && (
+                activeCategory !== cliCategory &&
+                activeCategory !== appearanceCategory && (
                   <div className="settings-status" role="status">
                     <Icon name="save" size={14} />
                     <span>{activeCategory === roleCategory ? '角色配置需点击保存' : status}</span>

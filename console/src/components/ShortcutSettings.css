@@ -36,7 +36,7 @@
   white-space: nowrap;
 }
 .shortcut-filters .MuiTab-root.Mui-selected {
-  color: var(--primary);
+  color: var(--primary-text);
 }
 .shortcut-tab-label {
   display: inline-flex;
@@ -138,9 +138,9 @@
   min-width: 26px;
   text-align: center;
   padding: 0 6px;
-  background: #fafbfc;
-  border: 1px solid #dce0e7;
-  box-shadow: 0 1px #dce0e7;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px var(--border);
   border-radius: 5px;
 }
 .shortcut-action {
@@ -158,7 +158,7 @@
   border-radius: 5px;
 }
 .shortcut-action button:hover {
-  color: var(--primary);
+  color: var(--primary-text);
   background: var(--muted);
 }
 .shortcut-item.recording {
@@ -169,7 +169,7 @@
 .shortcut-record {
   border: 1px solid var(--primary);
   border-radius: 5px;
-  background: white;
+  background: var(--background);
   padding: 4px 12px;
 }
 .shortcut-edit {

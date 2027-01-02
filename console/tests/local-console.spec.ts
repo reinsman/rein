@@ -1,3 +1,4 @@
+import { themeColor } from './resources'
 import { test, expect } from '@playwright/test'
 
 async function openNavigation(page: import('@playwright/test').Page) {
@@ -352,7 +353,7 @@ test('original Agent chat supports streaming, history and approval', async ({ pa
   await expect(composer).toHaveValue('发送期间输入的草稿')
   await expect(page.locator('.message.own .message-bubble')).toHaveCSS(
     'background-color',
-    'rgb(234, 242, 255)',
+    await themeColor(page, 'selected'),
   )
   for (const viewport of [
     { width: 1440, height: 900 },
@@ -455,7 +456,7 @@ test('original Agent chat supports streaming, history and approval', async ({ pa
   await expect(page.getByRole('heading', { name: 'Agent 请求审批' })).toBeVisible()
   const approval = page.locator('.hub-interaction')
   await expect(approval.locator('pre').first()).toHaveText('echo fixture')
-  await expect(approval).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+  await expect(approval).toHaveCSS('background-color', await themeColor(page, 'card'))
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 })
     await expect

@@ -22,8 +22,8 @@ import { tags } from '@lezer/highlight'
 const sourceTheme = EditorView.theme({
   '&': {
     height: '100%',
-    color: '#27344a',
-    backgroundColor: '#fbfcfe',
+    color: 'var(--foreground)',
+    backgroundColor: 'var(--muted)',
   },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': {
@@ -32,32 +32,32 @@ const sourceTheme = EditorView.theme({
     lineHeight: '22px',
     overscrollBehavior: 'contain',
   },
-  '.cm-content': { padding: '14px 0', caretColor: '#0866ff' },
+  '.cm-content': { padding: '14px 0', caretColor: 'var(--primary)' },
   '.cm-line': { padding: '0 14px' },
   '.cm-gutters': {
-    color: '#5a6b82',
-    backgroundColor: '#f0f3f8',
-    borderRight: '1px solid #e5e8ef',
+    color: 'var(--secondary)',
+    backgroundColor: 'var(--muted)',
+    borderRight: '1px solid var(--border)',
     zIndex: '0',
   },
   '.cm-lineNumbers .cm-gutterElement': { minWidth: '38px', padding: '0 10px' },
   // CodeMirror draws selections behind the text, including the active line.
-  '.cm-activeLine': { backgroundColor: '#0866ff12' },
-  '.cm-activeLineGutter': { backgroundColor: '#eaf2ff' },
-  '.cm-cursor': { borderLeftColor: '#0866ff' },
+  '.cm-activeLine': { backgroundColor: 'var(--active-line)' },
+  '.cm-activeLineGutter': { backgroundColor: 'var(--selected)' },
+  '.cm-cursor': { borderLeftColor: 'var(--primary)' },
   '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': {
-    backgroundColor: '#cfe2ff',
+    backgroundColor: 'var(--selected)',
   },
 })
 
 const markdownHighlight = HighlightStyle.define([
   { tag: tags.heading, class: 'markdown-token-heading' },
-  { tag: tags.strong, color: '#38487c', fontWeight: '700' },
-  { tag: tags.emphasis, color: '#654083', fontStyle: 'italic' },
-  { tag: [tags.link, tags.url], color: '#0b5796', textDecoration: 'underline' },
-  { tag: [tags.quote, tags.list], color: '#246952' },
-  { tag: tags.monospace, color: '#963762' },
-  { tag: [tags.meta, tags.processingInstruction, tags.comment], color: '#5a6b82' },
+  { tag: tags.strong, color: 'var(--foreground)', fontWeight: '700' },
+  { tag: tags.emphasis, color: 'var(--primary-text)', fontStyle: 'italic' },
+  { tag: [tags.link, tags.url], color: 'var(--primary-text)', textDecoration: 'underline' },
+  { tag: [tags.quote, tags.list], color: 'var(--primary-text)' },
+  { tag: tags.monospace, color: 'var(--primary-text)' },
+  { tag: [tags.meta, tags.processingInstruction, tags.comment], color: 'var(--secondary)' },
   { tag: tags.strikethrough, textDecoration: 'line-through' },
 ])
 

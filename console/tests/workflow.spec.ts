@@ -1,4 +1,4 @@
-import { createProject, expandProject } from './resources'
+import { themeColor, createProject, expandProject } from './resources'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -1318,7 +1318,7 @@ test('sidebar follows Spec generation, interaction and failure away from the Spe
   await expect(stoppedDot).toHaveAttribute('aria-label', '已停止，未完成')
   expect(
     await stoppedDot.evaluate((dot) => getComputedStyle(dot, '::before').backgroundColor),
-  ).toBe('rgb(122, 129, 144)')
+  ).toBe(await themeColor(page, 'secondary'))
   await specWorkspace.getByRole('button', { name: '消除已停止或暂停提示' }).click()
   await expect(specStatus).toHaveCount(0)
   await requirementNode.click()

@@ -122,7 +122,14 @@ function MentionChip({
   }, [markRead, own, receipt, seen])
   return (
     <span ref={chip} className={own ? 'chat-mention chat-mention-user' : 'chat-mention'}>
-      {children}
+      {typeof children === 'string' && children.startsWith('@') ? (
+        <>
+          <span className="mention-prefix">@</span>
+          {children.slice(1)}
+        </>
+      ) : (
+        children
+      )}
     </span>
   )
 }

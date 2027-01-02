@@ -95,7 +95,7 @@ export function Icon({
         createElement(Glyph, {
           size,
           strokeWidth: 1.75,
-          color: name === 'project' ? '#202632' : undefined,
+          color: 'currentColor',
         })
       ) : (
         <img src={`/icons/${asset}.svg`} alt="" />
@@ -198,8 +198,8 @@ export function AgentAvatar({
       sx={{
         width: size,
         height: size,
-        bgcolor: agent ? (fallback ? '#e2e8f0' : 'transparent') : '#0866ff',
-        color: fallback ? '#1e293b' : undefined,
+        bgcolor: agent ? (fallback ? '#e2e8f0' : 'transparent') : 'var(--primary)',
+        color: agent ? (fallback ? '#1e293b' : undefined) : 'var(--primary-foreground)',
         fontWeight: fallback ? 600 : undefined,
         fontSize: size < 20 ? 10 : 12,
         '& img': { objectFit: 'contain', padding: '2px' },

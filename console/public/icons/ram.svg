@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" stroke="#f3c875" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true" viewBox="0 0 200 122">
+<g id="horn">
+<path d="M99 45C88 44 83 51 82 61C80 76 92 85 92 93Q92 100 100 101M84 54Q78 42 63 45Q70 58 82 59M87 67l5 3M100 95l-4-4h4"/>
+<path d="M84 51C81 12 34 17 34 48C34 74 68 78 70 56M76 45C62 16 30 48 50 60C56 64 63 60 61 54Q59 50 55 54M59 26l-1 6M44 32l5 5M36 44l7 2M36 57l7-3M44 66l5-6"/>
+<path d="M32 84H5M23 84Q16 73 30 73Q39 73 39 81Q55 74 55 89H76M100 52Q86 58 100 67"/>
+</g><use href="#horn" transform="translate(200 0) scale(-1 1)"/>
+<path d="M100 12q1 11 9 12-8 1-9 12-1-11-9-12 8-1 9-12Z" fill="#fff1d3" stroke="none"/>
+</svg>

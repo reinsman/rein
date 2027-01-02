@@ -1,9 +1,13 @@
+import { useAppearance, builtins, type Appearance } from './appearance'
+import { request } from './services/localService'
 import { QuickSearch } from './components/QuickSearch'
 import { ReinLogo } from './components/ReinLogo'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { ChevronRight, CircleUserRound, LifeBuoy, Settings as SettingsIcon } from 'lucide-react'
 import {
+  ThemeProvider,
+  CssBaseline,
   Alert,
   Button,
   CircularProgress,
@@ -82,6 +86,27 @@ export default function App() {
   const [configuredAgent, setConfiguredAgent] = useState<Agent | 'new' | null>(null)
   const [preferences, setPreferences] = useState(preferencesService.load)
   const [notice, setNotice] = useState('')
+  const [themes, setThemes] = useState<Record<string, Appearance>>({})
+  const [preview, setPreview] = useState<Appearance | null>(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    request<Record<string, Appearance>>('/api/themes', { signal: controller.signal })
+      .then(setThemes)
+      .catch(() => {
+        if (!controller.signal.aborted) setNotice('无法加载自定义主题')
+      })
+    return () => controller.abort()
+  }, [settings])
+  const activeTheme = Object.hasOwn(builtins, preferences.theme)
+    ? builtins[preferences.theme]
+    : Object.hasOwn(themes, preferences.theme)
+      ? themes[preferences.theme]
+      : builtins.rein
+  const { mode, mui, palette } = useAppearance(preferences.appearance, preview ?? activeTheme)
+  function savePreferences(next: typeof preferences) {
+    setPreferences(next)
+    return preferencesService.save(next)
+  }
   const [info, setInfo] = useState<'help' | 'profile' | 'members' | null>(null)
   const [userName, setUserName] = useState(preferencesService.userName)
   const [nameDraft, setNameDraft] = useState(preferencesService.userName)
@@ -304,6 +329,12 @@ export default function App() {
     onHide: toggleSidebar,
     onSearch: openSearch,
     onAccount: setAccountAnchor,
+    mode,
+    decoration: palette.decoration,
+    onToggleMode: () => {
+      if (!savePreferences({ ...preferences, appearance: mode === 'dark' ? '浅色' : '深色' }))
+        notify('外观仅在本次会话有效')
+    },
     userName,
     onProject: (project?: Project) => setEntityEditor({ kind: 'project', project }),
     onRequirement: (projectId: string, requirement?: Requirement) =>
@@ -715,10 +746,11 @@ export default function App() {
         }}
         onClose={() => setSettings(false)}
         value={preferences}
-        onChange={(next) => {
-          setPreferences(next)
-          return preferencesService.save(next)
-        }}
+        mode={mode}
+        themes={themes}
+        onThemes={setThemes}
+        preview={setPreview}
+        onChange={savePreferences}
         notify={notify}
       />
       <Dialog open={!!info} onClose={() => setInfo(null)} fullWidth maxWidth="sm">
@@ -918,26 +950,29 @@ export default function App() {
   const specVisible =
     !selectedTask && !(compact && mobileNav) && (!mobile || mobilePanel === 'tasks')
   return (
-    <NodeStatusProvider
-      data={data}
-      userName={userName}
-      viewedTaskId={selectedTask}
-      viewedSpecId={specVisible ? selectedSpec?.id : undefined}
-      notifications={preferences}
-    >
-      {workspace}
-      {searchOpen && (
-        <QuickSearch
-          data={data}
-          recent={recent}
-          bindings={bindings}
-          onOpen={changeScope}
-          onClose={() => setSearchOpen(false)}
-          onCreateProject={() => setEntityEditor({ kind: 'project' })}
-          onCreate={(projectId) => setEntityEditor({ kind: 'requirement', projectId })}
-          onCreateAgent={() => setConfiguredAgent('new')}
-        />
-      )}
-    </NodeStatusProvider>
+    <ThemeProvider theme={mui}>
+      <CssBaseline />
+      <NodeStatusProvider
+        data={data}
+        userName={userName}
+        viewedTaskId={selectedTask}
+        viewedSpecId={specVisible ? selectedSpec?.id : undefined}
+        notifications={preferences}
+      >
+        {workspace}
+        {searchOpen && (
+          <QuickSearch
+            data={data}
+            recent={recent}
+            bindings={bindings}
+            onOpen={changeScope}
+            onClose={() => setSearchOpen(false)}
+            onCreateProject={() => setEntityEditor({ kind: 'project' })}
+            onCreate={(projectId) => setEntityEditor({ kind: 'requirement', projectId })}
+            onCreateAgent={() => setConfiguredAgent('new')}
+          />
+        )}
+      </NodeStatusProvider>
+    </ThemeProvider>
   )
 }

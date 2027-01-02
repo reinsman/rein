@@ -11,7 +11,8 @@ export interface NavigationState {
 }
 
 export const defaultPreferences = {
-  appearance: '浅色',
+  appearance: '跟随系统',
+  theme: 'rein',
   language: '简体中文',
   fontSize: '13 px · 紧凑',
   sendMode: 'Enter 发送',

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { createProject, expandProject } from './resources'
+import { themeColor, createProject, expandProject } from './resources'
 
 test('sidebar tree keeps full-width MUI selection across requirement and Spec chats', async ({
   page,
@@ -37,13 +37,13 @@ test('sidebar tree keeps full-width MUI selection across requirement and Spec ch
     expect(box.height).toBe(32)
   }
   await page.mouse.move(600, 500)
-  await expect(row).toHaveCSS('background-color', 'rgb(234, 242, 255)')
+  await expect(row).toHaveCSS('background-color', await themeColor(page, 'sidebar-accent'))
   await spec.click({ position: { x: 8, y: 16 } })
   await page.mouse.move(600, 500)
   await expect(row).toHaveAttribute('aria-pressed', 'false')
   await expect(spec).toHaveAttribute('aria-pressed', 'true')
-  await expect(spec).toHaveCSS('background-color', 'rgb(234, 242, 255)')
-  await expect(spec).toHaveCSS('color', 'rgb(32, 38, 50)')
+  await expect(spec).toHaveCSS('background-color', await themeColor(page, 'sidebar-accent'))
+  await expect(spec).toHaveCSS('color', await themeColor(page, 'sidebar-active'))
   await page
     .locator('.sidebar')
     .screenshot({ path: 'test-results/sidebar-tree.png', animations: 'disabled' })

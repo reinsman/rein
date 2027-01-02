@@ -1,6 +1,7 @@
 //! Loopback-only Console and same-origin JSON API, served by reind itself.
 
 mod requests;
+mod themes;
 use crate::{
     agents::{AgentConfig, memory},
     decision,
@@ -218,6 +219,8 @@ pub fn router(
             post(update_event_subscriptions),
         )
         .route("/api/instance", get(instance_id))
+        .route("/api/themes", get(themes::list))
+        .route("/api/themes/{id}", put(themes::save).delete(themes::remove))
         .route(
             "/api/run-requests/{id}",
             get(requests::direct).delete(requests::direct),

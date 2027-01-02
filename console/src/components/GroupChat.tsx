@@ -654,8 +654,8 @@ export function GroupChat({
                                 return <Fragment key={index}>{part.text}</Fragment>
                               if (part.type === 'all')
                                 return (
-                                  <span key={index} className="group-mention group-mention-agent">
-                                    @所有人
+                                  <span key={index} className="group-mention group-mention-all">
+                                    <span className="mention-prefix">@</span>所有人
                                   </span>
                                 )
                               if (part.type === 'mention') {
@@ -667,7 +667,7 @@ export function GroupChat({
                                     className="group-mention group-mention-agent"
                                     aria-label={`已提及 ${displayName}`}
                                   >
-                                    @{displayName}
+                                    <span className="mention-prefix">@</span>{displayName}
                                   </span>
                                 )
                               }
@@ -697,7 +697,7 @@ export function GroupChat({
                                   className="group-mention group-mention-spec"
                                   aria-label={`已提及 ${part.label}`}
                                 >
-                                  @{part.label}
+                                  <span className="mention-prefix">@</span>{part.label}
                                 </span>
                               )
                             }) ?? <ChatText text={message.content} />)

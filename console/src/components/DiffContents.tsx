@@ -1,3 +1,4 @@
+import { useTheme } from '@mui/material/styles'
 import { Component, useMemo, type ReactNode } from 'react'
 import { MultiFileDiff, PatchDiff } from '@pierre/diffs/react'
 import type { TaskDiffFile } from './taskDiff'
@@ -35,15 +36,18 @@ export default function DiffContents({
   split: boolean
   wrap: boolean
 }) {
+  const {
+    palette: { mode },
+  } = useTheme()
   const options = useMemo(
     () => ({
-      themeType: 'light' as const,
-      theme: 'github-light' as const,
+      themeType: mode,
+      theme: mode === 'dark' ? ('github-dark' as const) : ('github-light' as const),
       disableFileHeader: true,
       diffStyle: split ? ('split' as const) : ('unified' as const),
       overflow: wrap ? ('wrap' as const) : ('scroll' as const),
     }),
-    [split, wrap],
+    [split, wrap, mode],
   )
   const { contents, path } = file
   const oldFile = useMemo(

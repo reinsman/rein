@@ -1,0 +1,279 @@
+.app-shell,
+.main-workspace,
+.chat-panel,
+.task-detail,
+.messages {
+  background: var(--background);
+}
+.sidebar,
+.sidebar-rail,
+.desktop-titlebar {
+  --secondary: var(--sidebar-muted);
+  --foreground: var(--sidebar-foreground);
+  --muted: var(--sidebar-hover);
+  --accent: var(--sidebar-hover);
+  --border: var(--sidebar-border);
+  --selected: var(--sidebar-accent);
+  color: var(--sidebar-foreground);
+  background: var(--sidebar);
+}
+.app-shell.desktop-mac {
+  background: var(--sidebar);
+}
+.sidebar {
+  position: relative;
+  isolation: isolate;
+}
+.sidebar-art {
+  position: absolute;
+  inset: 10px 0;
+  z-index: -1;
+  pointer-events: none;
+  background-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+.sidebar .MuiListItemButton-root,
+.sidebar .MuiIconButton-root,
+.sidebar-rail .MuiIconButton-root {
+  color: inherit;
+}
+.sidebar .MuiListItemButton-root:hover,
+.sidebar-rail .MuiIconButton-root:hover {
+  background: var(--sidebar-hover);
+}
+.sidebar .MuiListItemButton-root.Mui-selected,
+.sidebar .MuiListItemButton-root.Mui-selected:hover {
+  background: var(--sidebar-accent);
+  color: var(--sidebar-active);
+}
+.sidebar .agent-label {
+  background: transparent;
+  border-color: var(--sidebar-border);
+  color: var(--secondary);
+}
+.sidebar .MuiDivider-root {
+  border-color: var(--sidebar-border);
+}
+:root[data-mode='dark'] .icon img:not([src*='StatusDot']),
+:root[data-mode='dark'] img[src$='/codex.svg'] {
+  filter: brightness(0) invert(0.84);
+}
+:root[data-mode]
+  :is(.sidebar, .sidebar-rail)
+  :is(
+    .icon img:not([src*='StatusDot']),
+    img[src$='/codex.svg'],
+    img[src$='/connector-github.svg']
+  ) {
+  filter: var(--sidebar-filter);
+}
+.account-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 4px;
+  margin-top: 6px;
+}
+.account-row .account-button {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.account-row .mode-toggle {
+  color: color-mix(in srgb, var(--sidebar-foreground) 62%, transparent);
+}
+.account-row .mode-toggle:is(:hover, :focus-visible) {
+  color: var(--sidebar-foreground);
+}
+.account-row button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+[data-slot='button'] {
+  font-size: 13px;
+  line-height: 20px;
+}
+[data-slot='button']:disabled {
+  cursor: default;
+}
+[data-slot='button']:focus-visible {
+  outline-color: var(--primary-text);
+}
+.appearance-settings {
+  display: grid;
+  gap: 14px;
+}
+.appearance-settings summary {
+  cursor: pointer;
+  margin-bottom: 10px;
+}
+.appearance-settings label,
+.theme-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.appearance-settings input:not([type='range']) {
+  background: var(--card);
+  color: var(--foreground);
+  border: 1px solid var(--input);
+  border-radius: 6px;
+  padding: 5px;
+}
+.appearance-settings input[type='color'] {
+  width: 34px;
+  height: 30px;
+  padding: 2px;
+  cursor: pointer;
+}
+.appearance-settings input[type='file'] {
+  max-width: 100%;
+}
+.theme-grid,
+.theme-colors {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr));
+  gap: 9px;
+}
+.theme-grid:empty {
+  display: none;
+}
+.theme-grid button {
+  height: 52px;
+  justify-content: flex-start;
+  min-width: 0;
+  text-align: left;
+}
+.theme-grid button[aria-pressed='true'] {
+  border-color: var(--primary-text);
+  background: var(--selected);
+}
+.theme-grid button > span:last-child {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.theme-sample {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  flex: none;
+  width: 52px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-left-width: 13px;
+  border-radius: 5px;
+}
+.theme-sample i {
+  width: 10px;
+  height: 10px;
+  border-radius: 100%;
+}
+.theme-colors > div {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  justify-content: space-between;
+}
+.theme-colors input[type='color'] {
+  margin-left: auto;
+}
+.theme-colors input:not([type]) {
+  width: 84px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+}
+.agent-message:not([data-task-message]) .message-bubble {
+  background: transparent !important;
+  padding: 4px 0;
+}
+.message-bubble,
+.sdd-document {
+  font-size: 14px;
+  line-height: 23px;
+}
+.own .message-bubble {
+  background: var(--selected) !important;
+}
+.composer {
+  background: var(--card) !important;
+}
+:is(.hub-message-text, .sdd-document, .sdd-markdown, .markdown-preview-content) h2 {
+  border-inline-start: 3px solid var(--primary);
+  padding-inline-start: 9px;
+}
+:is(.hub-message-text, .sdd-document, .sdd-markdown, .markdown-preview-content) a {
+  color: var(--primary-text);
+}
+:is(.hub-message-text, .sdd-document, .sdd-markdown, .markdown-preview-content) li::marker {
+  color: var(--primary-text);
+}
+:is(.hub-message-text, .sdd-document, .sdd-markdown, .markdown-preview-content) :not(pre) > code {
+  background: var(--selected);
+  color: var(--primary-text);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+:is(.hub-message-text, .sdd-document, .sdd-markdown, .markdown-preview-content) pre {
+  border-inline-start: 2px solid var(--primary);
+}
+.group-mention,
+.chat-mention {
+  background: transparent;
+  color: var(--reference);
+  border: 1px solid color-mix(in srgb, currentColor 38%, transparent);
+  border-radius: 5px;
+  padding: 0 5px;
+  vertical-align: middle;
+  line-height: 19px;
+  gap: 0;
+}
+.group-mention:hover,
+.group-mention:focus-visible,
+.chat-mention:hover {
+  background: color-mix(in srgb, var(--rein-accent) 23%, var(--background));
+  border-color: var(--reference);
+}
+.mention-prefix {
+  font-size: 0;
+  line-height: 0;
+  width: 0;
+  overflow: hidden;
+}
+.group-mention-icon {
+  margin-right: 4px;
+}
+.chat-mention::before,
+.group-mention:not(:has(.group-mention-icon))::before {
+  content: '';
+  width: 13px;
+  height: 13px;
+  display: inline-block;
+  vertical-align: middle;
+  flex: none;
+  margin-right: 4px;
+  background: currentColor;
+  mask: var(--mention-icon, url('lucide-static/icons/bot.svg')) center/contain no-repeat;
+}
+.group-mention-all {
+  --mention-icon: url('lucide-static/icons/users.svg');
+}
+.group-mention-spec {
+  --mention-icon: url('lucide-static/icons/file-text.svg');
+}
+.group-mention-task {
+  --mention-icon: url('lucide-static/icons/list-todo.svg');
+}
+.chat-mention-user {
+  --mention-icon: url('lucide-static/icons/user.svg');
+}
+.theme-editor {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 14px;
+}

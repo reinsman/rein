@@ -82,11 +82,13 @@ const mentions = StateField.define<readonly Mention[]>({
   provide: (field) =>
     EditorView.decorations.from(field, (items) =>
       Decoration.set(
-        items.map(({ from, to, part }) =>
+        items.flatMap(({ from, to, part }) => [
           Decoration.mark({
-            class: `group-mention group-mention-${part.type === 'reference' ? part.kind : 'agent'}`,
+            class: `group-mention group-mention-${part.type === 'reference' ? part.kind : part.type === 'all' ? 'all' : 'agent'}`,
           }).range(from, to),
-        ),
+          // Keep the trigger in the editable document, even when the icon replaces it visually.
+          Decoration.mark({ class: 'mention-prefix' }).range(from, from + 1),
+        ]),
       ),
     ),
 })

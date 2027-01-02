@@ -27,3 +27,14 @@ export async function expandProject(page: Page, name: string) {
   await expanded.or(collapsed).waitFor()
   if (await collapsed.isVisible()) await collapsed.click()
 }
+
+export async function themeColor(page: Page, token: string) {
+  return page.evaluate((name) => {
+    const probe = document.createElement('span')
+    probe.style.color = 'var(--' + name + ')'
+    document.body.append(probe)
+    const color = getComputedStyle(probe).color
+    probe.remove()
+    return color
+  }, token)
+}

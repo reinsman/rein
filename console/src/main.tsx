@@ -6,18 +6,16 @@ import '@fontsource/inter/latin-600.css'
 import '@fontsource/noto-sans-sc/400.css'
 import '@fontsource/noto-sans-sc/500.css'
 import '@fontsource/jetbrains-mono/latin-400.css'
-import { CssBaseline, ThemeProvider } from '@mui/material'
-import { theme } from './theme'
+import './tokens.css'
 import App from './App.tsx'
 import { ChatDraftProvider } from './components/ChatDraftProvider'
 
+import './appearance.css'
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ThemeProvider theme={theme}>
-      <CssBaseline />
-      <ChatDraftProvider>
-        <App />
-      </ChatDraftProvider>
-    </ThemeProvider>
+    <ChatDraftProvider>
+      <App />
+    </ChatDraftProvider>
   </StrictMode>,
 )

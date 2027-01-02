@@ -1,14 +1,10 @@
 :root {
   font-family: Inter, 'Noto Sans SC', sans-serif;
-  color: #202632;
-  background: #fff;
+  color: var(--foreground);
+  background: var(--background);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  --border: #e5e8ef;
-  --secondary: #7a8190;
-  --primary: #0866ff;
-  --muted: #f3f4f6;
 }
 * {
   box-sizing: border-box;
@@ -53,14 +49,14 @@ strong {
   font-weight: 500;
 }
 ::selection {
-  background: #cde0ff;
+  background: var(--selected);
 }
 input,
 textarea {
   caret-color: var(--primary);
 }
 :focus-visible {
-  outline: 2px solid #0866ff;
+  outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
 ::-webkit-scrollbar {
@@ -68,7 +64,7 @@ textarea {
   height: 5px;
 }
 ::-webkit-scrollbar-thumb {
-  background: #d7dce5;
+  background: var(--input);
   border-radius: 4px;
 }
 ::-webkit-scrollbar-track {
@@ -129,7 +125,7 @@ textarea {
   flex: none;
   height: 100%;
   padding: 16px;
-  background: #f7f8fa;
+  background: var(--muted);
   border-right: 1px solid var(--border);
   gap: 8px;
 }
@@ -155,7 +151,7 @@ textarea {
   font-weight: 600;
   line-height: 22px;
   letter-spacing: -0.02em;
-  color: #202632;
+  color: var(--foreground);
 }
 .workspace-select > span:nth-child(2) {
   flex: 1;
@@ -239,10 +235,10 @@ textarea {
   height: 7px;
   border-radius: 50%;
   flex: none;
-  background: #7a8190;
+  background: var(--secondary);
 }
 .status-dot.running {
-  background: #0866ff;
+  background: var(--primary);
 }
 .status-dot.done {
   background: #08a56d;
@@ -317,7 +313,7 @@ textarea {
 }
 .connection-row:hover,
 .connection-row:focus-within {
-  background: #eef1f5;
+  background: var(--muted);
 }
 .connection-settings-action {
   margin-left: auto !important;
@@ -340,7 +336,7 @@ textarea {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #7a8190;
+  background: var(--secondary);
   margin-right: -2px;
 }
 .presence.online {
@@ -367,7 +363,7 @@ textarea {
 }
 .account-button:hover,
 .account-button:focus-visible {
-  background: #eceef2;
+  background: var(--accent);
 }
 .account-button-identity {
   flex: 1;
@@ -380,7 +376,7 @@ textarea {
   font-size: 13px;
   line-height: 17px;
   font-weight: 500;
-  color: #171717;
+  color: var(--foreground);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -412,7 +408,7 @@ textarea {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: white;
+  background: var(--background);
 }
 .chat-panes {
   display: grid;
@@ -437,7 +433,7 @@ textarea {
   display: grid;
   gap: 16px;
   min-width: 0;
-  color: #596273;
+  color: var(--secondary);
 }
 .branch-context .hub-message-text {
   color: inherit;
@@ -451,7 +447,7 @@ textarea {
   min-height: 0;
 }
 .branch-context .own .message-bubble {
-  background: #f3f4f6 !important;
+  background: var(--muted) !important;
 }
 .branch-origin {
   display: flex;
@@ -459,7 +455,7 @@ textarea {
   align-items: center;
   justify-content: center;
   flex: none;
-  color: #596273;
+  color: var(--secondary);
   font-size: 12px;
 }
 .branch-origin::before,
@@ -524,7 +520,7 @@ textarea {
   height: 14px;
   border: 1px solid var(--border);
   border-radius: 50%;
-  background: white;
+  background: var(--background);
 }
 .runtime-message-badge img {
   width: 10px;
@@ -555,10 +551,10 @@ textarea {
   gap: 4px;
   height: 20px;
   padding: 0 7px;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--border);
   border-radius: 999px;
-  background: #f8fafc;
-  color: #525c6e;
+  background: var(--muted);
+  color: var(--secondary);
   font-size: 11px;
   font-weight: 500;
   line-height: 1;
@@ -582,7 +578,7 @@ textarea {
 }
 .message-bubble {
   border-radius: 8px !important;
-  background: #f3f4f6 !important;
+  background: var(--muted) !important;
   max-width: 100%;
   width: 100%;
   padding: 9px 12px;
@@ -623,7 +619,7 @@ textarea {
 }
 .own .message-bubble {
   width: fit-content;
-  background: #eaf2ff !important;
+  background: var(--selected) !important;
 }
 .message-task-actions {
   display: flex;
@@ -654,7 +650,7 @@ textarea {
   height: 48px;
   width: 100%;
   padding: 0 12px;
-  background: white;
+  background: var(--background);
   border: 0;
   text-align: left;
 }
@@ -672,7 +668,7 @@ textarea {
   flex: none;
 }
 .assignment-row:hover {
-  background: #f7f9fc;
+  background: var(--muted);
 }
 .empty-message {
   color: var(--secondary);
@@ -681,7 +677,7 @@ textarea {
   font-size: 12px;
 }
 .empty-message p {
-  color: #202632;
+  color: var(--foreground);
   margin: 8px 0;
 }
 .composer-dock {
@@ -693,18 +689,18 @@ textarea {
   display: flex;
   flex-direction: column;
   border-radius: 14px !important;
-  border-color: #dce2ec !important;
-  background: #ffffff !important;
+  border-color: var(--input) !important;
+  background: var(--background) !important;
   padding: 0;
   overflow: visible;
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 .composer:hover {
-  border-color: #c6d0e0 !important;
+  border-color: var(--input) !important;
 }
 .composer:focus-within {
   border-color: var(--primary) !important;
-  box-shadow: 0 0 0 3px rgba(8, 102, 255, 0.09);
+  box-shadow: 0 0 0 3px var(--selected);
 }
 .composer > .MuiInputBase-root {
   flex: 1 1 auto;
@@ -719,7 +715,7 @@ textarea {
   line-height: 21px;
 }
 .composer textarea::placeholder {
-  color: #6b7485;
+  color: var(--secondary);
   opacity: 1;
 }
 .composer-actions {
@@ -742,7 +738,7 @@ textarea {
 .composer-active-hint {
   margin-top: 0;
   padding: 0 14px 4px;
-  color: #64748b;
+  color: var(--secondary);
   font-size: 11px;
   line-height: 16px;
 }
@@ -770,25 +766,25 @@ textarea {
   padding: 0 !important;
   border-radius: 999px !important;
   background: var(--primary) !important;
-  color: #ffffff !important;
+  color: var(--primary-foreground) !important;
   transition: background-color 140ms ease, color 140ms ease, transform 100ms ease !important;
 }
 .send-button:hover:not(.Mui-disabled) {
-  background: #0055e5 !important;
+  background: color-mix(in srgb, var(--primary), var(--primary-foreground) 9%) !important;
 }
 .send-button:active:not(.Mui-disabled) {
   transform: scale(0.94);
 }
 .send-button.Mui-disabled {
-  background: #e8ecf3 !important;
-  color: #94a0b4 !important;
+  background: var(--border) !important;
+  color: var(--secondary) !important;
   opacity: 1 !important;
 }
 .attachment-chip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  color: var(--primary);
+  color: var(--primary-text);
   font-size: 11px;
 }
 .split-divider {
@@ -817,12 +813,12 @@ textarea {
   border-radius: 6px;
   left: -5px;
   top: 38.2%;
-  background: #f3f4f6;
+  background: var(--muted);
 }
 .split-divider:hover,
 .split-divider:focus-visible,
 .is-resizing .split-divider {
-  background: #0866ff;
+  background: var(--primary);
 }
 .is-resizing {
   cursor: col-resize;
@@ -859,7 +855,7 @@ textarea {
   padding: 16px;
 }
 .task-group {
-  background: #fff;
+  background: var(--background);
   border-radius: 0;
   min-width: 0;
   padding: 0 4px 16px;
@@ -885,14 +881,14 @@ textarea {
   transition: background 120ms ease;
 }
 .group-title-btn.is-toggleable:hover {
-  background: #f3f4f6;
+  background: var(--muted);
 }
 .group-title-btn:disabled {
   cursor: default;
 }
 .group-title-chevron {
   display: none;
-  color: #8b93a2;
+  color: var(--secondary);
   flex: none;
   transition: transform 160ms ease, opacity 140ms ease;
 }
@@ -917,30 +913,30 @@ textarea {
     min-height: 160px;
     height: 100%;
     padding: 10px 0 14px;
-    border: 1px solid #eef0f4;
+    border: 1px solid var(--accent);
     border-radius: 8px;
-    background: #fafbfc;
-    color: #596273;
+    background: var(--muted);
+    color: var(--secondary);
     transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
   }
   .task-group.is-collapsed > .group-collapsed-rail:hover {
-    background: #f3f5f9;
-    border-color: #d5dbe6;
-    color: #202632;
+    background: var(--muted);
+    border-color: var(--input);
+    color: var(--foreground);
   }
   .task-group.is-collapsed.drop-active > .group-collapsed-rail {
-    border-color: #0866ff;
-    background: #eff5ff;
+    border-color: var(--primary);
+    background: var(--selected);
   }
   .rail-expand-ico {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: #9aa2b1;
+    color: var(--secondary);
     transition: color 120ms ease, transform 120ms ease;
   }
   .group-collapsed-rail:hover .rail-expand-ico {
-    color: #202632;
+    color: var(--foreground);
     transform: translateX(1px);
   }
   .rail-title {
@@ -955,7 +951,7 @@ textarea {
   .rail-count {
     font-size: 11px;
     line-height: 16px;
-    color: #7a8190;
+    color: var(--secondary);
     font-variant-numeric: tabular-nums;
   }
   .rail-alert-dot {
@@ -1010,7 +1006,7 @@ textarea {
 .group-empty-inline {
   display: none;
   font-size: 12px;
-  color: #9aa2b1;
+  color: var(--secondary);
   margin-left: 4px;
   white-space: nowrap;
 }
@@ -1029,11 +1025,11 @@ textarea {
   transition: background 120ms ease, color 120ms ease;
 }
 .group-header-icon-btn:hover {
-  background: #f3f4f6;
-  color: #202632;
+  background: var(--muted);
+  color: var(--foreground);
 }
 .group-header-icon-btn.active-action {
-  color: #0866ff;
+  color: var(--primary-text);
 }
 .group-search-inline {
   display: inline-flex;
@@ -1059,13 +1055,13 @@ textarea {
   max-width: 100%;
   height: 26px;
   padding: 0 7px;
-  border: 1px solid #d5dbe6;
+  border: 1px solid var(--input);
   border-radius: 6px;
-  background: #ffffff;
+  background: var(--background);
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 .group-search-box:focus-within {
-  border-color: #0866ff;
+  border-color: var(--primary);
   box-shadow: 0 0 0 2px rgba(8, 102, 255, 0.12);
 }
 .group-search-box input {
@@ -1076,10 +1072,10 @@ textarea {
   background: transparent;
   font-size: 12px;
   line-height: 18px;
-  color: #202632;
+  color: var(--foreground);
 }
 .group-search-box input::placeholder {
-  color: #9aa2b1;
+  color: var(--secondary);
 }
 .group-search-clear {
   width: 16px;
@@ -1087,7 +1083,7 @@ textarea {
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: #7a8190;
+  color: var(--secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1095,8 +1091,8 @@ textarea {
   flex: none;
 }
 .group-search-clear:hover {
-  background: #eef0f4;
-  color: #202632;
+  background: var(--accent);
+  color: var(--foreground);
 }
 .group-search-chip {
   display: inline-flex;
@@ -1107,8 +1103,8 @@ textarea {
   padding: 0 6px;
   border: 0;
   border-radius: 999px;
-  background: #eaf2ff;
-  color: #0866ff;
+  background: var(--selected);
+  color: var(--primary-text);
   font-size: 11px;
   line-height: 16px;
   flex: none;
@@ -1132,11 +1128,11 @@ textarea {
 }
 .task-card.selected,
 .task-card.is-expanded {
-  border-color: #0866ff !important;
-  box-shadow: 0 0 0 1px #0866ff24;
+  border-color: var(--primary) !important;
+  box-shadow: 0 0 0 1px var(--selected);
 }
 .task-card:hover {
-  border-color: #a9b8d2;
+  border-color: var(--input);
 }
 .task-card-body {
   display: flex;
@@ -1157,7 +1153,7 @@ textarea {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: #596273;
+  color: var(--secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1166,8 +1162,8 @@ textarea {
   transition: background 120ms ease, color 120ms ease;
 }
 .task-card-type-btn:hover {
-  background: #eef1f6;
-  color: #202632;
+  background: var(--muted);
+  color: var(--foreground);
 }
 .task-card-type-btn.is-review {
   color: #31725a;
@@ -1185,14 +1181,14 @@ textarea {
   padding: 0;
 }
 .task-card-title-btn:hover .task-card-title {
-  color: #0866ff;
+  color: var(--primary-text);
 }
 .task-card-title {
   display: block;
   font-size: 13px;
   line-height: 20px;
   font-weight: 500;
-  color: #202632;
+  color: var(--foreground);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1226,7 +1222,7 @@ textarea {
 .task-card-blocked-ico {
   display: inline-flex;
   align-items: center;
-  color: #7a8190;
+  color: var(--secondary);
 }
 .task-card-row-bottom {
   display: flex;
@@ -1252,7 +1248,7 @@ textarea {
   cursor: default;
 }
 .task-card-agent-name {
-  color: #596273;
+  color: var(--secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1294,7 +1290,7 @@ textarea {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: #7a8190;
+  color: var(--secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1303,14 +1299,14 @@ textarea {
   transition: background 120ms ease, color 120ms ease;
 }
 .task-card-icon-btn:hover {
-  background: #eef1f6;
-  color: #202632;
+  background: var(--muted);
+  color: var(--foreground);
 }
 .task-card-icon-btn.is-sdd {
-  color: #5273aa;
+  color: var(--secondary);
 }
 .task-card-icon-btn.handoff-compact-btn:hover {
-  color: #0866ff;
+  color: var(--primary-text);
 }
 .handoff-compact-icons {
   display: inline-flex;
@@ -1336,7 +1332,7 @@ textarea {
   flex-direction: column;
   gap: 6px;
   font-size: 12px;
-  color: #596273;
+  color: var(--secondary);
 }
 .task-card-drawer-grid {
   display: grid;
@@ -1350,12 +1346,12 @@ textarea {
   min-width: 0;
 }
 .task-card-drawer-kv .drawer-label {
-  color: #8b93a2;
+  color: var(--secondary);
   font-size: 11px;
   flex: none;
 }
 .task-card-drawer-kv .drawer-value {
-  color: #202632;
+  color: var(--foreground);
   font-size: 11px;
   min-width: 0;
   overflow: hidden;
@@ -1370,7 +1366,7 @@ textarea {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .task-card-drawer-kv .drawer-mono:hover {
-  color: #0866ff;
+  color: var(--primary-text);
   text-decoration: underline;
 }
 .drawer-spec-link {
@@ -1380,7 +1376,7 @@ textarea {
   border: 0;
   background: transparent;
   padding: 0;
-  color: #5273aa;
+  color: var(--secondary);
   max-width: 100%;
 }
 .drawer-spec-link span {
@@ -1389,7 +1385,7 @@ textarea {
   white-space: nowrap;
 }
 .drawer-spec-link:hover {
-  color: #0866ff;
+  color: var(--primary-text);
   text-decoration: underline;
 }
 @container tasks (min-width: 561px) {
@@ -1472,7 +1468,7 @@ textarea {
   color: var(--secondary);
 }
 .task-state.executing {
-  color: #0866ff;
+  color: var(--primary-text);
 }
 .task-state.waiting {
   color: #f59b00;
@@ -1484,7 +1480,7 @@ textarea {
   padding: 16px 0;
 }
 .active-action {
-  background: #eaf2ff !important;
+  background: var(--selected) !important;
 }
 .compact-toolbar {
   height: 45px;
@@ -1494,7 +1490,7 @@ textarea {
   padding: 0 12px;
   gap: 10px;
   border-bottom: 1px solid var(--border);
-  background: #f7f8fa;
+  background: var(--muted);
 }
 .compact-account {
   border: 0;
@@ -1542,7 +1538,7 @@ textarea {
   align-items: center;
   gap: 8px;
   min-width: 96px;
-  color: #0866ff;
+  color: var(--primary-text);
 }
 .detail-status.waiting {
   color: #f59b00;
@@ -1590,7 +1586,7 @@ textarea {
 }
 .detail-resize-handle:hover,
 .detail-resize-handle:focus-visible {
-  background: #0866ff18;
+  background: var(--selected);
 }
 @container detail (max-width: 480px) {
   .detail-tabs {
@@ -1661,7 +1657,7 @@ textarea {
   color: #81d4da;
 }
 .terminal-lines .muted {
-  color: #a0a9b6;
+  color: var(--secondary);
 }
 .terminal-input {
   display: flex;
@@ -1704,10 +1700,10 @@ textarea {
 }
 .detail-controls .MuiButton-root {
   padding: 3px 0;
-  color: #202632;
+  color: var(--foreground);
 }
 .simulation-label {
-  color: #7a8190;
+  color: var(--secondary);
 }
 .activity-list {
   width: 100%;
@@ -1727,7 +1723,7 @@ textarea {
 .activity-dot {
   width: 6px;
   height: 6px;
-  background: #0866ff;
+  background: var(--primary);
   border-radius: 50%;
   flex: none;
 }
@@ -1798,7 +1794,7 @@ textarea {
   padding: 8px 10px;
 }
 .settings-nav .Mui-selected {
-  background: #f3f4f6 !important;
+  background: var(--muted) !important;
 }
 .settings-nav > small {
   color: var(--secondary);
@@ -2121,7 +2117,7 @@ textarea {
   }
   .task-group {
     padding: 8px 0 12px;
-    border-bottom: 1px solid #eef0f4;
+    border-bottom: 1px solid var(--accent);
     gap: 8px;
   }
   .task-group:last-child {
@@ -2560,7 +2556,7 @@ textarea {
   font-size: 12px;
 }
 .show-more-projects:hover {
-  background: #eef0f4;
+  background: var(--accent);
   border-radius: 6px;
 }
 .sidebar-rail {
@@ -2573,7 +2569,7 @@ textarea {
   height: 100dvh;
   padding: 12px 0;
   border-right: 1px solid var(--border);
-  background: #f7f8fa;
+  background: var(--muted);
 }
 .sidebar-rail > .MuiIconButton-root {
   width: 32px;
@@ -2589,7 +2585,7 @@ textarea {
   height: 32px;
 }
 .sidebar-rail .rail-active {
-  background: #eaf2ff;
+  background: var(--selected);
 }
 .rail-account {
   margin-top: auto;
@@ -2606,7 +2602,7 @@ textarea {
 }
 .rail-account:hover,
 .rail-account:focus-visible {
-  background: #eceef2;
+  background: var(--accent);
 }
 .entity-fields {
   display: flex;
@@ -2659,7 +2655,7 @@ textarea {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: #fff;
+  background: var(--background);
 }
 .memory-tabs.MuiTabs-root {
   flex-shrink: 0;
@@ -2676,7 +2672,7 @@ textarea {
 .memory-activity-panel {
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  background: #f7f8fa;
+  background: var(--muted);
 }
 .memory-activity-panel:focus-visible {
   outline-offset: -2px;
@@ -2689,13 +2685,13 @@ textarea {
   padding: 18px 20px;
 }
 .memory-activity-entry {
-  --activity-tone: #596273;
+  --activity-tone: var(--secondary);
   position: relative;
   min-width: 0;
   padding-inline-start: 22px;
 }
 .memory-activity-entry[data-tone='active'] {
-  --activity-tone: #064caf;
+  --activity-tone: var(--primary-text);
 }
 .memory-activity-entry[data-tone='waiting'] {
   --activity-tone: #8a5600;
@@ -2713,7 +2709,7 @@ textarea {
   bottom: -34px;
   left: 4px;
   width: 1px;
-  background: #d7dee8;
+  background: var(--input);
 }
 .memory-activity-entry::after {
   content: '';
@@ -2724,7 +2720,7 @@ textarea {
   height: 9px;
   border: 2px solid var(--activity-tone);
   border-radius: 50%;
-  background: #fff;
+  background: var(--background);
 }
 .memory-activity-card {
   display: grid;
@@ -2732,7 +2728,7 @@ textarea {
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: #fff;
+  background: var(--background);
 }
 .memory-activity-meta {
   display: flex;
@@ -2745,7 +2741,7 @@ textarea {
 }
 .memory-activity-meta time,
 .memory-activity-scope {
-  color: #596273;
+  color: var(--secondary);
   font-size: 12px;
 }
 .memory-activity-meta time {
@@ -2764,7 +2760,7 @@ textarea {
   text-align: start;
 }
 .memory-activity-task:hover {
-  color: var(--primary);
+  color: var(--primary-text);
 }
 .memory-activity-task svg {
   flex: none;
@@ -2802,20 +2798,20 @@ textarea {
   padding: 2px 0;
   border: 0;
   background: transparent;
-  color: #6b7280;
+  color: var(--secondary);
   font-size: 12px;
   font-weight: 500;
   transition: color 150ms ease;
 }
 .branch-filter-btn:hover {
-  color: #202632;
+  color: var(--foreground);
 }
 .branch-filter-btn.is-active {
-  color: #161b26;
+  color: var(--foreground);
   font-weight: 600;
 }
 .branch-filter-count {
-  color: #7a8190;
+  color: var(--secondary);
   font-variant-numeric: tabular-nums;
 }
 .branch-filter-count.is-error {
@@ -2863,19 +2859,19 @@ textarea {
   min-width: 24px;
   height: 18px;
   padding: 0 6px;
-  border: 1px solid #cbd5e1;
+  border: 1px solid var(--input);
   border-radius: 999px;
-  background: #ffffff;
-  color: #475569;
+  background: var(--background);
+  color: var(--secondary);
   font-family: 'JetBrains Mono', monospace;
   font-size: 10.5px;
   line-height: 1;
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 .branch-sub-pill:hover {
-  border-color: #64748b;
-  background: #f1f5f9;
-  color: #0f172a;
+  border-color: var(--secondary);
+  background: var(--muted);
+  color: var(--foreground);
 }
 .branch-timeline-card {
   display: grid;
@@ -2883,11 +2879,11 @@ textarea {
   padding: 9px 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: #ffffff;
+  background: var(--background);
   transition: border-color 150ms ease;
 }
 .branch-timeline-row:hover .branch-timeline-card {
-  border-color: #cfd7e3;
+  border-color: var(--input);
 }
 .branch-timeline-head {
   display: flex;
@@ -2902,7 +2898,7 @@ textarea {
   font-size: 13px;
   font-weight: 600;
   line-height: 1.4;
-  color: #161b26;
+  color: var(--foreground);
 }
 .branch-timeline-title {
   display: block;
@@ -2912,18 +2908,18 @@ textarea {
 }
 .branch-timeline-head time {
   flex: none;
-  color: #7a8190;
+  color: var(--secondary);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 .branch-timeline-scope {
-  color: #6b7280;
+  color: var(--secondary);
   font-size: 11.5px;
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
 .branch-timeline-body {
-  color: #374151;
+  color: var(--foreground);
   font-size: 12.5px;
   line-height: 1.55;
   display: -webkit-box;
@@ -2957,13 +2953,13 @@ textarea {
   color: #dc2626;
 }
 .branch-timeline-status.tone-muted {
-  color: #6b7280;
+  color: var(--secondary);
 }
 .branch-jump-btn {
   padding: 0;
   border: 0;
   background: transparent;
-  color: #6b7280;
+  color: var(--secondary);
   font-size: 11.5px;
   transition: color 150ms ease;
 }
@@ -2973,13 +2969,13 @@ textarea {
 .branch-sub-items {
   margin: 4px 0 0;
   padding: 4px 0 2px 12px;
-  border-inline-start: 2px solid #e2e8f0;
+  border-inline-start: 2px solid var(--border);
   list-style: none;
   display: grid;
   gap: 3px;
 }
 .branch-sub-items li {
-  color: #475569;
+  color: var(--secondary);
   font-family: 'JetBrains Mono', 'Noto Sans SC', monospace;
   font-size: 11.5px;
   line-height: 1.45;
@@ -2987,7 +2983,7 @@ textarea {
 }
 .branch-sub-items li::before {
   content: '• ';
-  color: #94a3b8;
+  color: var(--secondary);
 }
 .memory-canvas {
   flex: 1;
@@ -2995,7 +2991,7 @@ textarea {
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  background: #f8fafc;
+  background: var(--muted);
 }
 .memory-graph {
   background: transparent;
@@ -3020,7 +3016,7 @@ textarea {
   gap: 2px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: #fff;
+  background: var(--background);
 }
 .memory-bubble-canvas {
   display: grid;
@@ -3091,8 +3087,8 @@ textarea {
   padding: 3px 10px;
   border: 1px solid #d8e1ed;
   border-radius: 18px;
-  background: #fff;
-  color: #202632;
+  background: var(--background);
+  color: var(--foreground);
   text-align: start;
   white-space: nowrap;
 }
@@ -3130,7 +3126,7 @@ textarea {
   padding: 6px 10px;
   border: 1px solid #d8e2ee;
   border-radius: 8px;
-  background: #fff;
+  background: var(--background);
   pointer-events: none;
 }
 .memory-bubble-inspection-meta {
@@ -3143,7 +3139,7 @@ textarea {
   flex: none;
 }
 .memory-bubble-source {
-  color: #5d687a;
+  color: var(--secondary);
   font-size: 11px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3181,8 +3177,8 @@ textarea {
   gap: 8px;
   min-width: 0;
   padding-inline: 9px 3px;
-  color: #5d687a;
-  background: #fff;
+  color: var(--secondary);
+  background: var(--background);
   border: 1px solid var(--border);
   border-radius: 6px;
 }
@@ -3193,7 +3189,7 @@ textarea {
   width: 100%;
   min-width: 0;
   min-height: 32px;
-  color: #202632;
+  color: var(--foreground);
   background: transparent;
   border: 0;
   font: inherit;
@@ -3217,7 +3213,7 @@ textarea {
   border-top: 1px solid var(--border);
 }
 .memory-search-results header > span {
-  color: #5d687a;
+  color: var(--secondary);
   font-size: 12px;
 }
 .memory-card-grid {
@@ -3239,15 +3235,15 @@ textarea {
   padding: 3px 8px 5px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: #f7f8fa;
+  background: var(--muted);
 }
 .memory-card:has(button):hover,
 .memory-card:focus-within {
-  border-color: #c8d6eb;
+  border-color: var(--border);
 }
 .memory-card[data-selected] {
   border-color: var(--primary);
-  background: #eaf2ff;
+  background: var(--selected);
 }
 .memory-card-meta {
   display: flex;
@@ -3257,7 +3253,7 @@ textarea {
   min-height: 18px;
   grid-area: 1 / 1;
   white-space: nowrap;
-  color: #5d687a;
+  color: var(--secondary);
   font-size: 11px;
 }
 .memory-card-meta .memory-category {
@@ -3323,10 +3319,10 @@ button.memory-card-title {
   outline-offset: -2px;
 }
 button.memory-card-title:hover {
-  color: #064caf;
+  color: var(--primary-text);
 }
 .memory-card-excerpt {
-  color: #4e5b6f;
+  color: var(--secondary);
   font-size: 12px;
   line-height: 16px;
 }
@@ -3371,7 +3367,7 @@ button.memory-card-title:hover {
   overflow-wrap: anywhere;
 }
 .memory-file-path {
-  color: #5d687a;
+  color: var(--secondary);
   font-size: 12px;
 }
 .memory-editor-dialog .MuiDialog-paper {
@@ -3397,7 +3393,7 @@ button.memory-card-title:hover {
 .memory-editor-file .memory-file-path {
   overflow: hidden;
   margin: 4px 0 0;
-  color: #52637a;
+  color: var(--secondary);
   font-family: 'JetBrains Mono', 'Noto Sans SC', monospace;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3407,7 +3403,7 @@ button.memory-card-title:hover {
   gap: 2px;
   padding: 3px;
   border-radius: 8px;
-  background: #f0f3f8;
+  background: var(--muted);
 }
 .markdown-view-switch .MuiToggleButtonGroup-grouped.MuiToggleButton-root {
   gap: 6px;
@@ -3416,13 +3412,13 @@ button.memory-card-title:hover {
   padding: 4px 9px;
   border: 0;
   border-radius: 5px;
-  color: #52637a;
+  color: var(--secondary);
   white-space: nowrap;
 }
 .markdown-view-switch .MuiToggleButton-root.Mui-selected,
 .markdown-view-switch .MuiToggleButton-root.Mui-selected:hover {
-  background: #fff;
-  color: #064caf;
+  background: var(--background);
+  color: var(--primary-text);
   box-shadow: 0 1px 2px #20304a20;
 }
 .markdown-view-switch .MuiToggleButton-root:focus-visible {
@@ -3469,7 +3465,7 @@ button.memory-card-title:hover {
 .markdown-editor-preview {
   overflow: auto;
   overscroll-behavior: contain;
-  background: #fff;
+  background: var(--background);
 }
 .markdown-editor-preview:focus-visible {
   outline-offset: -2px;
@@ -3478,7 +3474,7 @@ button.memory-card-title:hover {
   max-width: 74ch;
   margin: 0 auto;
   padding: 24px 28px 32px;
-  color: #202632;
+  color: var(--foreground);
   font-size: 14px;
   line-height: 1.75;
   overflow-wrap: anywhere;
@@ -3511,20 +3507,20 @@ button.memory-card-title:hover {
   font-size: 17px;
 }
 .markdown-preview-content a {
-  color: #064caf;
+  color: var(--primary-text);
   text-underline-offset: 2px;
 }
 .markdown-preview-content blockquote {
   margin-inline: 0;
   padding-inline-start: 12px;
   border-inline-start: 1px solid #b6c4d8;
-  color: #52637a;
+  color: var(--secondary);
 }
 .markdown-preview-content code {
   padding: 0.12em 0.3em;
   border-radius: 4px;
-  background: #eef2f8;
-  color: #842e57;
+  background: var(--muted);
+  color: var(--primary-text);
   font-family: 'JetBrains Mono', 'Noto Sans SC', monospace;
   font-size: 0.9em;
 }
@@ -3532,7 +3528,7 @@ button.memory-card-title:hover {
   overflow: auto;
   padding: 12px 14px;
   border-radius: 6px;
-  background: #f0f3f8;
+  background: var(--muted);
 }
 .markdown-preview-content pre code {
   padding: 0;
@@ -3551,7 +3547,7 @@ button.memory-card-title:hover {
   text-align: start;
 }
 .markdown-preview-content th {
-  background: #f0f3f8;
+  background: var(--muted);
 }
 .markdown-preview-content img {
   max-width: 100%;
@@ -3562,7 +3558,7 @@ button.memory-card-title:hover {
   border-top: 1px solid var(--border);
 }
 .markdown-editor-status {
-  color: #52637a;
+  color: var(--secondary);
   margin: 0;
   padding: 18px 20px;
 }
@@ -3576,7 +3572,7 @@ button.memory-card-title:hover {
 }
 .memory-editor-dirty {
   margin-inline-end: auto;
-  color: #52637a;
+  color: var(--secondary);
   font-size: 12px;
 }
 @media (max-width: 600px) {
@@ -3621,14 +3617,14 @@ button.memory-card-title:hover {
   white-space: nowrap;
 }
 .memory-branches button[aria-pressed='true'] {
-  background: #eaf2ff;
-  color: #064caf;
+  background: var(--selected);
+  color: var(--primary-text);
 }
 .memory-branches button:hover {
-  border-color: #c8d6eb;
+  border-color: var(--border);
 }
 .memory-branches span {
-  color: #5d687a;
+  color: var(--secondary);
   font-variant-numeric: tabular-nums;
 }
 .memory-records {
@@ -3644,7 +3640,7 @@ button.memory-card-title:hover {
 .memory-status,
 .memory-records p {
   padding: 8px 20px;
-  color: #5d687a;
+  color: var(--secondary);
 }
 .memory-records .memory-card-grid {
   max-height: min(192px, 25vh);
@@ -3744,7 +3740,7 @@ button.memory-card-title:hover {
   line-height: 18px;
 }
 .agent-role-label {
-  background: #eaf2ff;
+  background: var(--selected);
 }
 .workflow-agent-row {
   display: flex;
@@ -3901,13 +3897,13 @@ button.memory-card-title:hover {
 .agent-memory-settings .settings-description,
 .agent-memory-settings .setting-row p,
 .agent-memory-actions > span {
-  color: #5d687a;
+  color: var(--secondary);
 }
 .openviking-settings .setting-control {
   width: min(344px, 48%);
 }
 .openviking-settings .MuiInputBase-input::placeholder {
-  color: #5d687a;
+  color: var(--secondary);
   opacity: 1;
 }
 .memory-provider-settings {
@@ -3935,7 +3931,7 @@ button.memory-card-title:hover {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  color: #5d687a;
+  color: var(--secondary);
   font-size: 12px;
   white-space: nowrap;
 }
@@ -3983,7 +3979,7 @@ button.memory-card-title:hover {
   max-height: 8rem;
   margin: 6px 0 0;
   overflow: auto;
-  color: #5d687a;
+  color: var(--secondary);
   font:
     11px/1.55 'JetBrains Mono',
     'Noto Sans SC',
@@ -4009,7 +4005,7 @@ button.memory-card-title:hover {
 .decision-headers-head p {
   margin: 2px 0 0;
   font-size: 12px;
-  color: #5d687a;
+  color: var(--secondary);
 }
 .decision-headers-list {
   display: grid;
@@ -4039,7 +4035,7 @@ button.memory-card-title:hover {
   margin: 0;
   font-size: 12px;
   line-height: 1.55;
-  color: #5d687a;
+  color: var(--secondary);
 }
 .agent-type-list {
   border-top: 1px solid var(--border);
@@ -4086,7 +4082,7 @@ button.memory-card-title:hover {
   flex: 0 0 28px;
   border-radius: 7px;
   background: var(--muted);
-  color: #4b5563;
+  color: var(--foreground);
 }
 .agent-type-name-group {
   display: flex;
@@ -4112,21 +4108,21 @@ button.memory-card-title:hover {
   padding: 0 5px;
   border-radius: 4px;
   background: var(--muted);
-  color: #526075;
+  color: var(--secondary);
 }
 .agent-type-unsaved {
   font-size: 11px;
   line-height: 16px;
   padding: 0 5px;
   border-radius: 4px;
-  background: #eff5ff;
-  color: var(--primary);
+  background: var(--selected);
+  color: var(--primary-text);
   font-weight: 500;
 }
 .agent-type-agents {
   font-size: 12px;
   line-height: 17px;
-  color: #5d687a;
+  color: var(--secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4142,7 +4138,7 @@ button.memory-card-title:hover {
 .agent-type-summary {
   font-size: 12px;
   line-height: 18px;
-  color: #5d687a;
+  color: var(--secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4153,7 +4149,7 @@ button.memory-card-title:hover {
 }
 .agent-type-chevron {
   flex: 0 0 auto;
-  color: #5d687a;
+  color: var(--secondary);
   transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .agent-type-item.is-open .agent-type-chevron {
@@ -4162,7 +4158,7 @@ button.memory-card-title:hover {
 .agent-type-editor {
   display: block;
   padding: 4px 12px 12px 44px;
-  background: #fafbfc;
+  background: var(--muted);
   border-top: 1px solid var(--border);
 }
 .agent-type-editor .setting-row:last-of-type {
@@ -4257,7 +4253,7 @@ button.memory-card-title:hover {
   flex: none;
 }
 .header-member:hover {
-  background: #eaf2ff;
+  background: var(--selected);
 }
 .author-mention {
   font-size: inherit;
@@ -4266,7 +4262,7 @@ button.memory-card-title:hover {
   border-radius: 3px;
 }
 .author-mention:hover {
-  color: var(--primary);
+  color: var(--primary-text);
 }
 .task-group-todo {
   background: var(--task-todo);
@@ -4377,7 +4373,7 @@ button.memory-card-title:hover {
 .spec-progress .MuiLinearProgress-root {
   height: 4px;
   border-radius: 4px;
-  background: #f3f4f6;
+  background: var(--muted);
 }
 .spec-phase {
   padding: 8px 0 6px;
@@ -4415,8 +4411,8 @@ button.memory-card-title:hover {
 }
 .spec-phase summary > small {
   margin-left: auto;
-  color: #0866ff;
-  background: #eaf2ff;
+  color: var(--primary-text);
+  background: var(--selected);
   border-radius: 10px;
   padding: 0 8px;
   font-size: 11px;
@@ -4486,7 +4482,7 @@ button.memory-card-title:hover {
   background: none;
   border: 0;
   padding: 0;
-  color: #0866ff;
+  color: var(--primary-text);
   font: inherit;
   text-align: left;
   cursor: pointer;
@@ -4503,13 +4499,13 @@ button.memory-card-title:hover {
 }
 
 .task-group + .task-group {
-  border-left: 1px solid #eceef2;
+  border-left: 1px solid var(--accent);
 }
 .task-card {
-  background: #fcfcfd !important;
+  background: var(--muted) !important;
 }
 .task-card.selected {
-  background: #fff !important;
+  background: var(--background) !important;
 }
 .task-card[draggable='true'] {
   cursor: grab;
@@ -4532,7 +4528,7 @@ button.memory-card-title:hover {
   border-top: 2px solid var(--primary);
 }
 .task-group.drop-active .group-header {
-  background: #eaf2ff;
+  background: var(--selected);
   border-radius: 6px;
 }
 .task-group.drop-active:not(:has(.drop-before)) .group-cards::after {
@@ -4546,7 +4542,7 @@ button.memory-card-title:hover {
 @container tasks (max-width: 560px) {
   .task-group + .task-group {
     border-left: 0;
-    border-top: 1px solid #eceef2;
+    border-top: 1px solid var(--accent);
     padding-top: 8px;
   }
 }
@@ -4618,7 +4614,7 @@ button.memory-card-title:hover {
   display: none;
 }
 .result-section summary > svg {
-  color: #656b75;
+  color: var(--secondary);
   flex: none;
 }
 .result-section summary > div {
@@ -4659,7 +4655,7 @@ button.memory-card-title:hover {
 .result-code-row svg,
 .result-pr-link svg {
   flex: none;
-  color: #656b75;
+  color: var(--secondary);
 }
 .result-pr-link {
   border: 0;
@@ -4672,7 +4668,7 @@ button.memory-card-title:hover {
   cursor: pointer;
 }
 .result-pr-link:hover {
-  color: var(--primary);
+  color: var(--primary-text);
 }
 .result-document h3 {
   font-size: 14px;
@@ -4709,7 +4705,7 @@ button.memory-card-title:hover {
 }
 .hub-session-history-content > .MuiButton-root {
   margin-inline-start: -10px;
-  color: #596273;
+  color: var(--secondary);
 }
 .hub-session-history h2 {
   margin: 6px 0 16px;
@@ -4724,7 +4720,7 @@ button.memory-card-title:hover {
   padding-inline-start: 0;
 }
 .hub-session-history input::placeholder {
-  color: #596273;
+  color: var(--secondary);
   opacity: 1;
 }
 .hub-session-history ul {
@@ -4750,7 +4746,7 @@ button.memory-card-title:hover {
   text-align: left;
 }
 .hub-session-history li:hover {
-  background: #f5f8fd;
+  background: var(--muted);
 }
 .hub-session-history-actions {
   grid-area: 1 / 2;
@@ -4789,7 +4785,7 @@ button.memory-card-title:hover {
   padding: 7px 8px 7px 12px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: #fff;
+  background: var(--background);
   animation: hub-session-delete-reveal 180ms ease-out both;
 }
 .hub-session-delete-details {
@@ -4858,7 +4854,7 @@ button.memory-card-title:hover {
 .hub-session-history-row > time,
 .hub-session-history-preview,
 .hub-session-history-empty {
-  color: #596273;
+  color: var(--secondary);
 }
 .hub-session-history-label {
   flex: 1;
@@ -4883,8 +4879,8 @@ button.memory-card-title:hover {
 .hub-session-history-label small {
   padding: 1px 5px;
   border-radius: 4px;
-  color: #0755cc;
-  background: #eaf2ff;
+  color: var(--primary-text);
+  background: var(--selected);
   white-space: nowrap;
 }
 .hub-session-history-preview {
@@ -4912,13 +4908,13 @@ button.memory-card-title:hover {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 8px;
-  color: #596273;
+  color: var(--secondary);
   font-size: 12px;
 }
 .hub-state-label,
 .hub-placeholder,
 .hub-connection-note {
-  color: #596273;
+  color: var(--secondary);
   font-size: 12px;
 }
 .hub-tool,
@@ -4928,7 +4924,7 @@ button.memory-card-title:hover {
   max-width: 100%;
   width: 100%;
   min-width: 0;
-  color: #596273;
+  color: var(--secondary);
 }
 .hub-activity-summary {
   display: flex;
@@ -4942,7 +4938,7 @@ button.memory-card-title:hover {
   display: none;
 }
 .hub-activity-summary:hover {
-  color: #202632;
+  color: var(--foreground);
 }
 .hub-activity-label,
 .hub-activity-chevron {
@@ -4980,8 +4976,8 @@ button.memory-card-title:hover {
 }
 .hub-terminal {
   border-radius: 6px;
-  background: #f8fafc;
-  color: #202632;
+  background: var(--muted);
+  color: var(--foreground);
   border: 1px solid var(--border);
   overflow: hidden;
   font-family: 'JetBrains Mono', 'Noto Sans SC', monospace;
@@ -4993,12 +4989,12 @@ button.memory-card-title:hover {
   align-items: baseline;
   gap: 6px;
   padding: 6px 10px;
-  background: #f1f4f8;
+  background: var(--muted);
   border-bottom: 1px solid var(--border);
   min-width: 0;
 }
 .hub-terminal-prompt {
-  color: #7a8190;
+  color: var(--secondary);
   font-weight: 600;
   flex: none;
   user-select: none;
@@ -5006,7 +5002,7 @@ button.memory-card-title:hover {
 .hub-terminal-cmd code {
   flex: 1 1 auto;
   min-width: 0;
-  color: #161b26;
+  color: var(--foreground);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-family: inherit;
@@ -5018,7 +5014,7 @@ button.memory-card-title:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #7a8190;
+  color: var(--secondary);
   font-size: 10.5px;
 }
 .hub-terminal-params,
@@ -5032,21 +5028,21 @@ button.memory-card-title:hover {
   font-family: inherit;
   font-size: 11px;
   line-height: 1.5;
-  color: #374151;
+  color: var(--foreground);
 }
 .hub-terminal-params {
   border-bottom: 1px dashed var(--border);
-  color: #596273;
+  color: var(--secondary);
 }
 .hub-terminal-meta {
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 4px 10px;
-  background: #f4f6f9;
+  background: var(--muted);
   border-top: 1px solid var(--border);
   font-size: 10.5px;
-  color: #7a8190;
+  color: var(--secondary);
 }
 .hub-terminal-meta .is-err {
   color: #c62828;
@@ -5057,14 +5053,14 @@ button.memory-card-title:hover {
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: #f8fafc;
+  background: var(--muted);
 }
 .hub-tool-section {
   display: grid;
   gap: 3px;
 }
 .hub-tool-section-label {
-  color: #6b7280;
+  color: var(--secondary);
   font-size: 10.5px;
   font-weight: 600;
 }
@@ -5072,7 +5068,7 @@ button.memory-card-title:hover {
   margin: 0;
   max-height: 240px;
   overflow: auto;
-  color: #202632;
+  color: var(--foreground);
 }
 .hub-tool-error .hub-activity-label {
   color: #db2e32;
@@ -5093,7 +5089,7 @@ button.memory-card-title:hover {
 .hub-reasoning p {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: #596273;
+  color: var(--secondary);
 }
 .hub-progress,
 .hub-final-answer {
@@ -5125,7 +5121,7 @@ button.memory-card-title:hover {
 }
 .hub-progress > summary,
 .hub-duration {
-  color: #596273;
+  color: var(--secondary);
   font-size: 12px;
 }
 .hub-progress-content {
@@ -5140,7 +5136,7 @@ button.memory-card-title:hover {
 .hub-message-text {
   width: 100%;
   min-width: 0;
-  color: #202632;
+  color: var(--foreground);
   font-size: 13.5px;
   line-height: 1.7;
   overflow-wrap: anywhere;
@@ -5158,7 +5154,7 @@ button.memory-card-title:hover {
   margin: 14px 0 6px;
   font-weight: 600;
   line-height: 1.4;
-  color: #161b26;
+  color: var(--foreground);
 }
 .hub-message-text h1 {
   font-size: 18px;
@@ -5194,7 +5190,7 @@ button.memory-card-title:hover {
   margin-bottom: 0;
 }
 .hub-message-text a {
-  color: #064caf;
+  color: var(--primary-text);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -5202,13 +5198,13 @@ button.memory-card-title:hover {
   margin: 8px 0 10px;
   padding: 2px 0 2px 12px;
   border-inline-start: 3px solid #b6c4d8;
-  color: #52637a;
+  color: var(--secondary);
 }
 .hub-message-text code {
   padding: 0.12em 0.35em;
   border-radius: 4px;
-  background: #eef2f8;
-  color: #842e57;
+  background: var(--muted);
+  color: var(--primary-text);
   font-family: 'JetBrains Mono', 'Noto Sans SC', monospace;
   font-size: 0.88em;
 }
@@ -5218,30 +5214,30 @@ button.memory-card-title:hover {
   margin: 12px 0;
 }
 .hub-message-text del {
-  color: #6b7280;
+  color: var(--secondary);
 }
 .chat-mention {
   display: inline-block;
   max-width: 100%;
   overflow-wrap: anywhere;
-  color: #394a61;
-  background: #e9edf4;
+  color: var(--foreground);
+  background: var(--muted);
   border-radius: 4px;
   padding: 1px 4px;
   font-weight: 500;
 }
 .chat-mention-user {
-  color: #0654c7;
-  background: #eaf2ff;
+  color: var(--primary-text);
+  background: var(--selected);
 }
 .node-mention {
-  color: #0866ff;
+  color: var(--primary-text);
 }
 .chat-file-link {
   padding: 0;
   border: 0;
   background: none;
-  color: #0866ff;
+  color: var(--primary-text);
   text-align: start;
   text-decoration: underline;
   overflow-wrap: anywhere;
@@ -5252,7 +5248,7 @@ button.memory-card-title:hover {
   white-space: pre;
 }
 .chat-file-preview mark {
-  background: #eaf2ff;
+  background: var(--selected);
   color: inherit;
 }
 .hub-message-text :is(pre, table) {
@@ -5274,7 +5270,7 @@ button.memory-card-title:hover {
   vertical-align: top;
 }
 .hub-message-text th {
-  background: #f0f3f8;
+  background: var(--muted);
   font-weight: 600;
 }
 .hub-message-text img {
@@ -5284,7 +5280,7 @@ button.memory-card-title:hover {
 .hub-message-text pre {
   margin: 8px 0 10px;
   padding: 12px 14px;
-  background: #f0f3f8;
+  background: var(--muted);
   border-radius: 6px;
   font-size: 12px;
   line-height: 1.6;
@@ -5301,7 +5297,7 @@ button.memory-card-title:hover {
   gap: 2px;
   opacity: 0;
   pointer-events: none;
-  color: #596273;
+  color: var(--secondary);
 }
 .hub-message-footer {
   display: flex;
@@ -5314,11 +5310,11 @@ button.memory-card-title:hover {
   min-width: 32px;
   padding: 0 7px;
   gap: 5px;
-  color: var(--primary);
+  color: var(--primary-text);
   font-size: 12px;
 }
 .side-chat-marker [aria-pressed='true'] {
-  background: #eaf2ff;
+  background: var(--selected);
 }
 .hub-changes {
   margin-top: 16px;
@@ -5369,7 +5365,7 @@ button.memory-card-title:hover {
   width: min(420px, calc(100vw - 32px));
   padding: 16px;
   margin: 0;
-  color: #596273;
+  color: var(--secondary);
 }
 .hub-run-reference dl {
   display: grid;
@@ -5427,7 +5423,7 @@ button.memory-card-title:hover {
 }
 .hub-interaction-details summary {
   cursor: pointer;
-  color: #596273;
+  color: var(--secondary);
 }
 @media (max-width: 899px) {
   .hub-composer-dock {
@@ -5439,7 +5435,7 @@ button.memory-card-title:hover {
   padding: 8px 12px;
   font-size: 12px;
   line-height: 1.6;
-  color: #596273;
+  color: var(--secondary);
   overflow-wrap: anywhere;
 }
 .hub-roster-error {
@@ -5449,7 +5445,7 @@ button.memory-card-title:hover {
   display: block;
   margin-top: 6px;
   border: 0;
-  color: #0866ff;
+  color: var(--primary-text);
   background: transparent;
   cursor: pointer;
   font: inherit;
@@ -5540,9 +5536,9 @@ button.memory-card-title:hover {
   flex-direction: column;
   gap: 6px;
   padding: 12px 14px;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--border);
   border-radius: 10px;
-  background: #f8fafc;
+  background: var(--muted);
 }
 .project-managed-workspace-header {
   display: flex;
@@ -5552,13 +5548,13 @@ button.memory-card-title:hover {
 .project-managed-workspace-header strong {
   font-size: 12.5px;
   font-weight: 600;
-  color: #1e293b;
+  color: var(--foreground);
 }
 .project-managed-workspace-header span {
   padding: 1px 7px;
   border-radius: 999px;
-  background: #eaf2ff;
-  color: var(--primary);
+  background: var(--selected);
+  color: var(--primary-text);
   font-size: 10.5px;
   font-weight: 500;
   line-height: 16px;
@@ -5566,10 +5562,10 @@ button.memory-card-title:hover {
 .project-managed-workspace code {
   display: block;
   padding: 6px 9px;
-  border: 1px solid #e5e8ef;
+  border: 1px solid var(--border);
   border-radius: 6px;
-  background: #ffffff;
-  color: #334155;
+  background: var(--background);
+  color: var(--foreground);
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11.5px;
   line-height: 1.45;
@@ -5579,7 +5575,7 @@ button.memory-card-title:hover {
   margin: 0;
   font-size: 11.5px;
   line-height: 1.5;
-  color: #64748b;
+  color: var(--secondary);
 }
 
 /* Typed SDD tasks reuse the Todo board and the existing floating drawer. */
@@ -5588,7 +5584,7 @@ button.memory-card-title:hover {
   align-items: center;
   gap: 5px;
   flex: none;
-  color: #596273;
+  color: var(--secondary);
   font-size: 12px;
   white-space: nowrap;
 }
@@ -5600,16 +5596,16 @@ button.memory-card-title:hover {
   white-space: nowrap;
 }
 .task-card-progress {
-  color: #596273;
+  color: var(--secondary);
   font-size: 12px;
   line-height: 18px;
 }
 .task-state.blocked {
-  color: #596273;
+  color: var(--secondary);
   align-items: flex-start;
 }
 .task-card.is-blocked {
-  background: #fafbfc;
+  background: var(--muted);
 }
 .task-card-main .task-state,
 .task-card-main .task-assignee {
@@ -5617,7 +5613,7 @@ button.memory-card-title:hover {
   overflow-wrap: anywhere;
 }
 .sdd-participants {
-  color: #596273;
+  color: var(--secondary);
 }
 .sdd-task-status {
   display: inline-flex;
@@ -5634,9 +5630,9 @@ button.memory-card-title:hover {
   gap: 8px;
   margin: 4px 20px 12px;
   padding: 10px 12px;
-  border: 1px solid #e6ebf2;
+  border: 1px solid var(--border);
   border-radius: 8px;
-  background: #f8fafc;
+  background: var(--muted);
 }
 .task-acp-config-row {
   display: flex;
@@ -5648,7 +5644,7 @@ button.memory-card-title:hover {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: #475569;
+  color: var(--secondary);
   font-size: 12px;
   font-weight: 500;
 }
@@ -5673,12 +5669,12 @@ button.memory-card-title:hover {
   overflow: visible;
 }
 .task-acp-config-controls .composer-pill {
-  background: #ffffff;
-  border-color: #e2e8f0;
+  background: var(--background);
+  border-color: var(--border);
 }
 .task-acp-config-controls .composer-pill:hover:not(.is-disabled) {
-  background: #f1f5f9;
-  border-color: #cbd5e1;
+  background: var(--muted);
+  border-color: var(--input);
 }
 .sdd-dependencies {
   display: flex;
@@ -5689,7 +5685,7 @@ button.memory-card-title:hover {
   padding: 8px 10px;
   border-radius: 6px;
   background: var(--muted);
-  color: #596273;
+  color: var(--secondary);
   font-size: 12px;
 }
 .sdd-dependencies .MuiButton-root {
@@ -5758,7 +5754,7 @@ button.memory-card-title:hover {
 }
 .task-session-header > span:last-child {
   margin-left: auto;
-  color: #596273;
+  color: var(--secondary);
 }
 .task-run-history {
   container-type: size;
@@ -5780,7 +5776,7 @@ button.memory-card-title:hover {
 }
 .task-session-note {
   margin-top: 8px;
-  color: #596273;
+  color: var(--secondary);
   font-size: 11px;
   line-height: 18px;
 }
@@ -5794,17 +5790,17 @@ button.memory-card-title:hover {
 }
 .sdd-document-toolbar {
   justify-content: space-between;
-  color: #596273;
+  color: var(--secondary);
   font-size: 12px;
 }
 .sdd-view-switch {
   gap: 2px;
 }
 .sdd-view-switch [aria-pressed='true'] {
-  background: #eaf2ff;
+  background: var(--selected);
 }
 .sdd-document {
-  color: #202632;
+  color: var(--foreground);
   line-height: 22px;
   overflow-wrap: anywhere;
 }
@@ -5848,7 +5844,7 @@ button.memory-card-title:hover {
 .sdd-section-heading > span:not(.spacer),
 .sdd-section-note {
   font-size: 12px;
-  color: #596273;
+  color: var(--secondary);
 }
 .sdd-section-note {
   margin-bottom: 12px;
@@ -5862,7 +5858,7 @@ button.memory-card-title:hover {
   border-bottom: 1px solid var(--border);
 }
 .sdd-item-id {
-  color: var(--primary);
+  color: var(--primary-text);
   font-size: 12px;
   line-height: 28px;
   white-space: nowrap;
@@ -5888,7 +5884,7 @@ button.memory-card-title:hover {
   padding: 5px;
 }
 .sdd-subtask-row.is-complete > p {
-  color: #596273;
+  color: var(--secondary);
 }
 .sdd-verification-row {
   padding: 16px 0;
@@ -5907,7 +5903,7 @@ button.memory-card-title:hover {
 .sdd-check-evidence {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: #596273;
+  color: var(--secondary);
 }
 .sdd-history-row {
   display: grid;
@@ -5917,7 +5913,7 @@ button.memory-card-title:hover {
   border-bottom: 1px solid var(--border);
 }
 .sdd-history-row time {
-  color: #596273;
+  color: var(--secondary);
   font-size: 12px;
 }
 .sdd-history-row span {
@@ -5925,7 +5921,7 @@ button.memory-card-title:hover {
 }
 .sdd-detail-footer .readonly-status {
   align-items: flex-start;
-  color: #596273;
+  color: var(--secondary);
 }
 .sdd-detail-footer .detail-controls {
   flex-wrap: wrap;
@@ -5934,7 +5930,7 @@ button.memory-card-title:hover {
   padding: 4px 10px;
 }
 .sdd-detail-footer .detail-controls .MuiButton-contained {
-  color: #fff;
+  color: var(--primary-foreground);
 }
 .create-task-type {
   display: flex;
@@ -6004,7 +6000,7 @@ button.memory-card-title:hover {
   flex-shrink: 0;
 }
 .spec-phase-status {
-  color: #596273;
+  color: var(--secondary);
   font-size: 11px;
   white-space: nowrap;
 }
@@ -6023,7 +6019,7 @@ button.memory-card-title:hover {
   background: none;
   border: 0;
   border-bottom: 2px solid transparent;
-  color: #596273;
+  color: var(--secondary);
   cursor: pointer;
 }
 .spec-document-state {
@@ -6044,7 +6040,7 @@ button.memory-card-title:hover {
 }
 .spec-document-state.current,
 .spec-document-state.running {
-  color: var(--primary);
+  color: var(--primary-text);
 }
 .spec-document-state.waiting {
   color: #f59b00;
@@ -6053,8 +6049,8 @@ button.memory-card-title:hover {
   color: var(--secondary);
 }
 .spec-stage-tabs button[aria-selected='true'] {
-  color: #0866ff;
-  border-bottom-color: #0866ff;
+  color: var(--primary-text);
+  border-bottom-color: var(--primary);
 }
 .spec-document-toolbar {
   display: flex;
@@ -6063,7 +6059,7 @@ button.memory-card-title:hover {
   gap: 7px;
   padding: 9px 20px;
   border-bottom: 1px solid var(--border);
-  color: #596273;
+  color: var(--secondary);
   font-size: 12px;
   flex-shrink: 0;
 }
@@ -6106,7 +6102,7 @@ button.memory-card-title:hover {
   align-items: center;
   gap: 12px;
   padding: 50px 8px;
-  color: #596273;
+  color: var(--secondary);
   text-align: center;
 }
 .spec-empty span {
@@ -6126,13 +6122,13 @@ button.memory-card-title:hover {
   margin-bottom: 10px;
 }
 .spec-progress-heading span {
-  color: #596273;
+  color: var(--secondary);
   font-size: 12px;
 }
 .spec-panel progress {
   width: 100%;
   height: 5px;
-  accent-color: #0866ff;
+  accent-color: var(--primary);
   border: 0;
   margin-bottom: 20px;
 }
@@ -6146,13 +6142,13 @@ button.memory-card-title:hover {
   gap: 10px;
 }
 .spec-task-main > span:first-child {
-  color: #596273;
+  color: var(--secondary);
   font-size: 12px;
 }
 .spec-task-main > button:not(.node-status-dismiss) {
   border: 0;
   background: none;
-  color: #202632;
+  color: var(--foreground);
   text-align: left;
   padding: 0;
   flex: 1;
@@ -6171,7 +6167,7 @@ button.memory-card-title:hover {
 }
 .spec-task-label {
   font-size: 11px;
-  color: #596273;
+  color: var(--secondary);
   flex-shrink: 0;
 }
 .spec-task-controls {
@@ -6182,7 +6178,7 @@ button.memory-card-title:hover {
 }
 .spec-task-item > p {
   font-size: 12px;
-  color: #596273;
+  color: var(--secondary);
   margin: 10px 0 0;
   white-space: pre-wrap;
 }
@@ -6201,7 +6197,7 @@ button.memory-card-title:hover {
   padding: 5px 11px;
 }
 .spec-footer .detail-controls .MuiButton-contained {
-  color: #fff;
+  color: var(--primary-foreground);
 }
 .queue-task-card .task-card-meta {
   display: grid;
@@ -6249,14 +6245,14 @@ button.memory-card-title:hover {
   align-items: center;
   border: 0;
   background: none;
-  color: #596273;
+  color: var(--secondary);
   padding: 3px 0;
   text-align: left;
   font-size: 11px;
   cursor: pointer;
 }
 .handoff-links button:hover {
-  color: #0866ff;
+  color: var(--primary-text);
 }
 .task-handoffs .handoff-links {
   gap: 0;
@@ -6316,18 +6312,18 @@ button.memory-card-title:hover {
   display: flex;
   align-items: center;
   gap: 5px;
-  color: #596273;
+  color: var(--secondary);
   font-size: 11px;
 }
 .queue-sdd-mark {
   display: inline-flex;
   gap: 3px;
   align-items: center;
-  color: #5273aa;
+  color: var(--secondary);
   font-size: 10px;
 }
 .task-card.sdd-task-card {
-  background: #f7faff;
+  background: var(--muted);
   border-left: 2px solid #b6cef4;
 }
 .task-card.queue-review {
@@ -6337,7 +6333,7 @@ button.memory-card-title:hover {
   color: #31725a;
 }
 .queue-source {
-  color: #596273;
+  color: var(--secondary);
   font-size: 11px;
   overflow-wrap: anywhere;
   margin-top: 4px;
@@ -6346,7 +6342,7 @@ button.memory-card-title:hover {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: #5273aa;
+  color: var(--secondary);
   border: 0;
   background: none;
   padding: 0;
@@ -6377,7 +6373,7 @@ button.memory-card-title:hover {
   border-bottom: 1px solid var(--border);
 }
 .spec-builder-intro {
-  color: #596273;
+  color: var(--secondary);
   line-height: 21px;
 }
 .spec-builder-dialog .MuiDialog-paper {
@@ -6385,7 +6381,7 @@ button.memory-card-title:hover {
 }
 .spec-planning-status {
   margin-bottom: 16px;
-  color: #596273;
+  color: var(--secondary);
   font-size: 12px;
   line-height: 20px;
 }
@@ -6412,7 +6408,7 @@ button.memory-card-title:hover {
 }
 .spec-kind-options > label.selected {
   border-color: var(--primary);
-  background: #eaf2ff;
+  background: var(--selected);
 }
 .spec-kind-options > label:focus-within {
   outline: 2px solid var(--primary);
@@ -6497,7 +6493,7 @@ button.memory-card-title:hover {
 .node-status {
   display: inline-flex;
   flex: none;
-  color: #596273;
+  color: var(--secondary);
 }
 .node-status-dismiss {
   align-items: center;
@@ -6513,7 +6509,7 @@ button.memory-card-title:hover {
   background: var(--muted);
 }
 .node-status-running {
-  color: #0866ff;
+  color: var(--primary-text);
 }
 .node-status-waiting,
 .node-status-paused {
@@ -6560,7 +6556,7 @@ button.memory-card-title:hover {
   font-weight: 500;
 }
 .hub-question-option > span {
-  color: #596273;
+  color: var(--secondary);
   font-size: 12px;
   line-height: 20px;
 }
@@ -6650,7 +6646,7 @@ button.memory-card-title:hover {
   padding: 0;
 }
 .group-compose-editor .cm-placeholder {
-  color: #6b7485;
+  color: var(--secondary);
 }
 .group-mention {
   display: inline-flex;
@@ -6659,10 +6655,10 @@ button.memory-card-title:hover {
   max-width: 100%;
   padding: 1px 6px;
   margin: 0 2px;
-  border: 0;
+  border: 1px solid color-mix(in srgb, var(--reference) 38%, transparent);
   border-radius: 5px;
-  background: #e5efff;
-  color: #1246a0;
+  background: transparent;
+  color: var(--reference);
   font: inherit;
   font-size: 12.5px;
   line-height: 18px;
@@ -6679,8 +6675,7 @@ button.memory-card-title:hover {
   transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 .group-mention.is-clickable:hover {
-  filter: brightness(0.95);
-  box-shadow: inset 0 0 0 1px rgba(49, 84, 99, 0.22);
+  text-decoration: underline;
 }
 .agent-avatar-hover {
   display: inline-flex;
@@ -6706,7 +6701,7 @@ button.memory-card-title:hover {
   padding: 10px 12px;
   border: 0;
   border-radius: 10px !important;
-  background: #fff;
+  background: var(--background);
   box-shadow:
     0 12px 28px -6px rgba(15, 23, 42, 0.16),
     0 2px 6px -1px rgba(15, 23, 42, 0.06) !important;
@@ -6722,13 +6717,13 @@ button.memory-card-title:hover {
 }
 .avatar-config-header strong {
   font-weight: 500;
-  color: #202632;
+  color: var(--foreground);
 }
 .avatar-config-scope {
   margin-left: auto;
   font-size: 11px;
   color: var(--secondary);
-  background: #f3f5f8;
+  background: var(--muted);
   padding: 1px 6px;
   border-radius: 999px;
 }
@@ -6750,8 +6745,8 @@ button.memory-card-title:hover {
   align-items: center;
   padding: 0 5px;
   border-radius: 4px;
-  background: #f0f3f8;
-  color: #515d70;
+  background: var(--muted);
+  color: var(--secondary);
   font-size: 11px;
   line-height: 16px;
   font-weight: 500;
@@ -6770,8 +6765,8 @@ button.memory-card-title:hover {
   padding: 2px 7px;
   border: 0;
   border-radius: 5px;
-  background: #f4f6f9;
-  color: #5b6577;
+  background: var(--muted);
+  color: var(--secondary);
   font: inherit;
   font-size: 12px;
   line-height: 17px;
@@ -6782,8 +6777,8 @@ button.memory-card-title:hover {
   transition: background-color 120ms ease, color 120ms ease;
 }
 .group-reply-quote:hover {
-  background: #e8edf5;
-  color: #202632;
+  background: var(--accent);
+  color: var(--foreground);
 }
 .group-reply-quote-icon {
   flex: none;
@@ -6792,7 +6787,7 @@ button.memory-card-title:hover {
 .group-reply-quote-author {
   flex: none;
   font-weight: 500;
-  color: #394558;
+  color: var(--foreground);
 }
 .group-reply-quote-text {
   min-width: 0;
@@ -6829,20 +6824,20 @@ button.memory-card-title:hover {
   padding: 7px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: #fafbfc;
-  color: #394558;
+  background: var(--muted);
+  color: var(--foreground);
   font-size: 12px;
   font-weight: 500;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 .message-handoff-row > .handoff-links button:hover {
-  background: #f1f5f9;
-  border-color: #cbd5e1;
-  color: #0866ff;
+  background: var(--muted);
+  border-color: var(--input);
+  color: var(--primary-text);
 }
 .message[data-task-message] .message-bubble {
   border-inline-start: 3px solid #9ca3af;
-  background: #f7f8fa !important;
+  background: var(--muted) !important;
   padding: 7px 11px;
   border-radius: 0 8px 8px 0;
 }
@@ -6850,30 +6845,30 @@ button.memory-card-title:hover {
 .message[data-task-message='stopped'][data-task-state='done'] .message-bubble,
 .message[data-task-message='completed'] .message-bubble {
   border-inline-start-color: #08a56d;
-  background: #f3fbf7 !important;
+  background: var(--completed-surface) !important;
 }
 .message[data-task-message='started'][data-task-state='error'] .message-bubble,
 .message[data-task-message='stopped'][data-task-state='error'] .message-bubble,
 .message[data-task-message='dispatch_failed'] .message-bubble {
   border-inline-start-color: #d94a4e;
-  background: #fdf5f5 !important;
+  background: var(--failed-surface) !important;
 }
 .message[data-task-message='started'][data-task-running='true'] .message-bubble,
 .message[data-task-message='started'][data-task-state='running'] .message-bubble {
-  border-inline-start-color: #0866ff;
-  background: #f5f9ff !important;
+  border-inline-start-color: var(--primary);
+  background: var(--running-surface) !important;
 }
 .message[data-task-message='waiting'] .message-bubble,
 .message[data-task-message='update_waiting'] .message-bubble,
 .message[data-task-message][data-task-state='waiting'] .message-bubble {
   border-inline-start-color: #b88627;
-  background: #fff9eb !important;
+  background: var(--waiting-surface) !important;
 }
 .task-artifact-strip {
   width: 100%;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: #fafbfc;
+  background: var(--muted);
   overflow: hidden;
 }
 .task-artifact-summary {
@@ -6884,7 +6879,7 @@ button.memory-card-title:hover {
   font-size: 12px;
   line-height: 18px;
   font-weight: 500;
-  color: #394558;
+  color: var(--foreground);
   cursor: pointer;
   list-style: none;
   user-select: none;
@@ -6894,7 +6889,7 @@ button.memory-card-title:hover {
   display: none;
 }
 .task-artifact-summary:hover {
-  background: #f1f5f9;
+  background: var(--muted);
 }
 .task-artifact-label {
   flex: 1;
@@ -6905,7 +6900,7 @@ button.memory-card-title:hover {
 }
 .task-artifact-chevron {
   flex: none;
-  color: #64748b;
+  color: var(--secondary);
   transition: transform 150ms ease;
 }
 .task-artifact-strip[open] .task-artifact-summary {
@@ -6940,7 +6935,7 @@ button.memory-card-title:hover {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #394558;
+  color: var(--foreground);
   font: inherit;
   font-size: 12px;
   line-height: 18px;
@@ -6953,15 +6948,15 @@ button.memory-card-title:hover {
   flex: none;
 }
 .task-artifact-row:hover {
-  background: #eef2f6;
-  color: #0866ff;
+  background: var(--accent);
+  color: var(--primary-text);
 }
 .task-artifact-row.is-static {
   cursor: default;
 }
 .task-artifact-row.is-static:hover {
-  background: #f3f5f8;
-  color: #394558;
+  background: var(--muted);
+  color: var(--foreground);
 }
 .task-artifact-path {
   flex: 1;
@@ -6992,7 +6987,7 @@ button.memory-card-title:hover {
 }
 @keyframes quote-flash {
   0% {
-    background-color: #e6f0ff;
+    background-color: var(--selected);
     border-radius: 8px;
   }
   100% {
@@ -7007,8 +7002,8 @@ button.memory-card-title:hover {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: #ffffff;
-  border: 1px solid #dce2ec;
+  background: var(--background);
+  border: 1px solid var(--input);
   border-radius: 12px;
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
 }
@@ -7028,14 +7023,14 @@ button.memory-card-title:hover {
 .group-mention-group + .group-mention-group {
   margin-top: 4px;
   padding-top: 6px;
-  border-top: 1px solid #eef2f7;
+  border-top: 1px solid var(--muted);
 }
 .group-mention-group-header {
   display: flex;
   align-items: center;
   gap: 5px;
   padding: 4px 8px 3px;
-  color: #64748b;
+  color: var(--secondary);
   font-size: 11px;
   font-weight: 600;
   line-height: 1.3;
@@ -7045,8 +7040,8 @@ button.memory-card-title:hover {
   margin-inline-start: auto;
   padding: 0 5px;
   border-radius: 999px;
-  background: #f1f5f9;
-  color: #64748b;
+  background: var(--muted);
+  color: var(--secondary);
   font-size: 10px;
   font-weight: 500;
   line-height: 16px;
@@ -7058,15 +7053,15 @@ button.memory-card-title:hover {
   gap: 8px;
   padding: 6px 8px !important;
   border-radius: 8px !important;
-  color: #202632;
+  color: var(--foreground);
   text-align: start;
   transition: background-color 110ms ease, color 110ms ease;
 }
 .group-mention-item:hover,
 .group-mention-item.is-selected,
 .group-mention-item[aria-selected='true'] {
-  background: #eaf2ff;
-  color: #0f172a;
+  background: var(--selected);
+  color: var(--foreground);
 }
 .group-mention-item-main {
   display: flex;
@@ -7085,7 +7080,7 @@ button.memory-card-title:hover {
 }
 .group-mention-item-meta {
   font-size: 11px;
-  color: #64748b;
+  color: var(--secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -7094,15 +7089,15 @@ button.memory-card-title:hover {
   margin-inline-start: auto;
   padding: 1px 6px;
   border-radius: 999px;
-  background: #f1f5f9;
-  color: #64748b;
+  background: var(--muted);
+  color: var(--secondary);
   font-size: 10px;
   line-height: 1.4;
   flex-shrink: 0;
 }
 .group-mention-enter {
   flex-shrink: 0;
-  color: var(--primary);
+  color: var(--primary-text);
   opacity: 0.85;
 }
 .group-mention-footer {
@@ -7110,9 +7105,9 @@ button.memory-card-title:hover {
   align-items: center;
   gap: 10px;
   padding: 5px 10px;
-  border-top: 1px solid #eef2f7;
-  background: #f8fafc;
-  color: #64748b;
+  border-top: 1px solid var(--muted);
+  background: var(--muted);
+  color: var(--secondary);
   font-size: 10.5px;
   line-height: 1.4;
 }
@@ -7127,19 +7122,19 @@ button.memory-card-title:hover {
   border: 1px solid transparent;
   border-radius: 999px;
   background: transparent;
-  color: #525c6e;
+  color: var(--secondary);
   cursor: pointer;
   flex-shrink: 0;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 .composer-plus-btn:hover:not(.is-disabled) {
-  background: #f1f4f9;
-  color: #161b26;
+  background: var(--muted);
+  color: var(--foreground);
 }
 .composer-plus-btn.is-open {
-  background: #eaf2ff;
+  background: var(--selected);
   border-color: transparent;
-  color: var(--primary);
+  color: var(--primary-text);
 }
 .composer-plus-btn.is-disabled {
   opacity: 0.45;
@@ -7160,7 +7155,7 @@ button.memory-card-title:hover {
 .composer-plus-divider {
   height: 1px;
   margin: 4px 6px;
-  background: #eef2f7;
+  background: var(--muted);
 }
 .composer-plus-item {
   display: flex;
@@ -7171,13 +7166,13 @@ button.memory-card-title:hover {
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: #202632;
+  color: var(--foreground);
   text-align: start;
   cursor: pointer;
   transition: background-color 120ms ease;
 }
 .composer-plus-item:hover {
-  background: #eef3fb;
+  background: var(--muted);
 }
 .composer-plus-item-icon {
   display: inline-flex;
@@ -7186,13 +7181,13 @@ button.memory-card-title:hover {
   width: 24px;
   height: 24px;
   border-radius: 6px;
-  background: #f1f5f9;
-  color: #475569;
+  background: var(--muted);
+  color: var(--secondary);
   flex-shrink: 0;
 }
 .composer-plus-item:hover .composer-plus-item-icon {
-  background: #dbeafe;
-  color: #1d4ed8;
+  background: var(--selected);
+  color: var(--primary-text);
 }
 .composer-plus-item-body {
   display: flex;
@@ -7204,19 +7199,19 @@ button.memory-card-title:hover {
   font-size: 12px;
   font-weight: 500;
   line-height: 1.3;
-  color: #1e293b;
+  color: var(--foreground);
 }
 .composer-plus-item-desc {
   font-size: 10.5px;
   line-height: 1.35;
-  color: #64748b;
+  color: var(--secondary);
 }
 .composer-plus-soon {
   flex-shrink: 0;
   padding: 1px 6px;
   border-radius: 999px;
-  background: #f1f5f9;
-  color: #64748b;
+  background: var(--muted);
+  color: var(--secondary);
   font-size: 10px;
   line-height: 1.5;
 }
@@ -7241,7 +7236,7 @@ button.memory-card-title:hover {
   border: 1px solid transparent;
   border-radius: 999px;
   background: transparent;
-  color: #525c6e;
+  color: var(--secondary);
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
@@ -7265,8 +7260,8 @@ button.memory-card-title:hover {
   white-space: nowrap;
   padding: 1.5px 6px;
   border-radius: 999px;
-  background: #eef2f7;
-  color: #525c6e;
+  background: var(--muted);
+  color: var(--secondary);
   font-size: 10.5px;
   font-weight: 500;
   line-height: 1.25;
@@ -7316,7 +7311,7 @@ button.memory-card-title:hover {
   position: relative;
   display: flex;
   align-items: stretch;
-  background: #ffffff;
+  background: var(--background);
   border-radius: 10px;
 }
 /* Reserve both columns before hover so Popover can keep the entire menu
@@ -7350,7 +7345,7 @@ button.memory-card-title:hover {
   padding: 6px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: #fff;
+  background: var(--background);
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
   display: flex;
   flex-direction: column;
@@ -7417,14 +7412,14 @@ button.memory-card-title:hover {
   padding: 8px 11px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: #ffffff;
+  background: var(--background);
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
   display: flex;
   flex-direction: column;
   gap: 3px;
 }
 .composer-perm-hint-native {
-  color: #1d4ed8;
+  color: var(--primary-text);
   font-size: 12px;
   font-weight: 600;
   line-height: 1.35;
@@ -7432,7 +7427,7 @@ button.memory-card-title:hover {
 }
 .composer-perm-hint-desc {
   margin: 0;
-  color: #475569;
+  color: var(--secondary);
   font-size: 11px;
   line-height: 1.45;
 }
@@ -7441,7 +7436,7 @@ button.memory-card-title:hover {
   align-items: center;
   gap: 4px;
   padding: 4px 8px 6px;
-  color: #7a8190;
+  color: var(--secondary);
   font-size: 11px;
   font-weight: 600;
 }
@@ -7452,7 +7447,7 @@ button.memory-card-title:hover {
 }
 .composer-cascade-group-label {
   padding: 6px 8px 2px;
-  color: #94a3b8;
+  color: var(--secondary);
   font-size: 10.5px;
   font-weight: 500;
 }
@@ -7465,7 +7460,7 @@ button.memory-card-title:hover {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #202632;
+  color: var(--foreground);
   font-size: 12px;
   line-height: 1.3;
   text-align: start;
@@ -7474,11 +7469,11 @@ button.memory-card-title:hover {
 }
 .composer-cascade-item:hover,
 .composer-cascade-item.is-hovered {
-  background: #eef3fb;
-  color: #0f172a;
+  background: var(--muted);
+  color: var(--foreground);
 }
 .composer-cascade-item.is-selected {
-  color: #0866ff;
+  color: var(--primary-text);
   font-weight: 500;
 }
 .composer-cascade-check {
@@ -7487,7 +7482,7 @@ button.memory-card-title:hover {
   justify-content: center;
   width: 14px;
   flex-shrink: 0;
-  color: #0866ff;
+  color: var(--primary-text);
 }
 .composer-cascade-name {
   flex: 1;
@@ -7498,26 +7493,26 @@ button.memory-card-title:hover {
 }
 .composer-cascade-arrow {
   flex-shrink: 0;
-  color: #94a3b8;
+  color: var(--secondary);
 }
 .composer-pill:hover:not(.is-disabled) {
-  background: #f1f4f9;
-  color: #161b26;
+  background: var(--muted);
+  color: var(--foreground);
 }
 .composer-pill.is-open,
 .composer-pill:focus-within {
   border-color: transparent;
-  background: #eaf2ff;
-  color: var(--primary);
+  background: var(--selected);
+  color: var(--primary-text);
 }
 .composer-pill.is-open .composer-pill-icon,
 .composer-pill.is-open .composer-pill-chevron,
 .composer-pill:focus-within .composer-pill-icon {
-  color: var(--primary);
+  color: var(--primary-text);
 }
 .composer-pill.is-open .composer-pill-thought {
-  background: #dbeafe;
-  color: #1d4ed8;
+  background: var(--selected);
+  color: var(--primary-text);
 }
 .composer-pill.is-disabled {
   opacity: 0.55;
@@ -7531,12 +7526,12 @@ button.memory-card-title:hover {
 .composer-pill-icon {
   display: inline-flex;
   align-items: center;
-  color: #6b7280;
+  color: var(--secondary);
   flex-shrink: 0;
   pointer-events: none;
 }
 .composer-pill:hover:not(.is-disabled) .composer-pill-icon {
-  color: #374151;
+  color: var(--foreground);
 }
 .composer-pill-label {
   flex: 1 1 auto;
@@ -7551,7 +7546,7 @@ button.memory-card-title:hover {
 }
 .composer-pill-chevron {
   flex-shrink: 0;
-  color: #7a8190;
+  color: var(--secondary);
   pointer-events: none;
 }
 .composer-pill.MuiSelect-root {
@@ -7584,7 +7579,7 @@ button.memory-card-title:hover {
   }
 }
 .composer-config-note {
-  color: #7a8190;
+  color: var(--secondary);
   font-size: 11px;
   padding-inline: 4px;
 }
@@ -7607,21 +7602,21 @@ button.memory-card-title:hover {
   border: 1px solid transparent;
   border-radius: 999px;
   background: transparent;
-  color: #596273;
+  color: var(--secondary);
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   line-height: 1;
   transition: background-color 140ms ease, color 140ms ease;
 }
 .session-usage-trigger:hover {
-  background: #f1f4f9;
-  color: #161b26;
+  background: var(--muted);
+  color: var(--foreground);
 }
 .session-usage-bar {
   width: 22px;
   height: 4px;
   border-radius: 999px;
-  background: #e2e8f0;
+  background: var(--border);
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -7656,80 +7651,10 @@ button.memory-card-title:hover {
 .group-mention-row { display: flex; align-items: center; }
 .group-mention-row > .group-mention-item { flex: 1; min-width: 0; }
 
-.group-mention-agent {
-  background: #dceaff;
-  color: #0c4a9c;
-  box-shadow: inset 0 0 0 1px rgba(18, 70, 160, 0.14);
-  transition: background-color 120ms ease, box-shadow 120ms ease;
-}
-.group-mention-agent:hover {
-  background: #cfe2ff;
-  box-shadow: inset 0 0 0 1px rgba(18, 70, 160, 0.28);
-}
-.group-mention-task { background: #eef1f5; color: #394558; }
-.group-mention-task.is-done { background: #e9f7f0; color: #06764c; }
 .group-mention-task.is-done .group-mention-icon { color: #08a56d; }
-.group-mention-task.is-done.is-clickable:hover { box-shadow: inset 0 0 0 1px rgba(8, 165, 109, 0.28); }
-.group-mention-task.is-running {
-  position: relative;
-  overflow: hidden;
-  background: #eaf2ff;
-  color: #0654c7;
-  box-shadow: inset 0 0 0 1px rgba(8, 102, 255, 0.16);
-}
-.group-mention-task.is-running::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    105deg,
-    transparent 18%,
-    rgba(255, 255, 255, 0.72) 50%,
-    transparent 82%
-  );
-  transform: translateX(-110%);
-  animation: task-chip-sheen 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  pointer-events: none;
-}
-.group-mention-task.is-running .group-mention-icon {
-  color: #0866ff;
-  animation: task-chip-icon-pulse 1.8s ease-in-out infinite;
-}
-.group-mention-task.is-running.is-clickable:hover {
-  box-shadow: inset 0 0 0 1px rgba(8, 102, 255, 0.34);
-}
-@keyframes task-chip-sheen {
-  0% {
-    transform: translateX(-110%);
-  }
-  55%,
-  100% {
-    transform: translateX(110%);
-  }
-}
-@keyframes task-chip-icon-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .group-mention-task.is-running::after,
-  .group-mention-task.is-running .group-mention-icon {
-    animation: none;
-  }
-}
-.group-mention-task.is-error { background: #fdf0f0; color: #a62b2f; }
 .group-mention-task.is-error .group-mention-icon { color: #d94a4e; }
-.group-mention-task.is-error.is-clickable:hover { box-shadow: inset 0 0 0 1px rgba(217, 74, 78, 0.28); }
-.group-mention-task.is-waiting { background: #fff5d6; color: #8a5600; }
 .group-mention-task.is-waiting .group-mention-icon { color: #b88627; }
-.group-mention-task.is-waiting.is-clickable:hover { box-shadow: inset 0 0 0 1px rgba(184, 134, 39, 0.32); }
-.group-mention-task.is-todo { background: #eef1f5; color: #394558; }
-.group-mention-spec { background: #eee9f8; color: #684a8e; }
+.group-mention-task.is-running .group-mention-icon { color: var(--primary-text); }
 .group-discussion-bar, .group-route-status {
   display: flex;
   align-items: center;
@@ -7738,7 +7663,7 @@ button.memory-card-title:hover {
   font-size: 12px;
   color: var(--secondary);
 }
-.group-discussion-bar { padding: 5px 12px; border-bottom: 1px solid var(--border-color, #dce2ec); }
+.group-discussion-bar { padding: 5px 12px; border-bottom: 1px solid var(--border-color, var(--input)); }
 .group-discussion-bar > span { flex: 1; }
 .group-route-status { margin-top: 4px; }
 
@@ -7748,7 +7673,7 @@ button.memory-card-title:hover {
   padding: 6px;
   border: 1px solid rgba(15, 23, 42, 0.08);
   border-radius: 16px !important;
-  background: #fff;
+  background: var(--background);
   box-shadow:
     0 10px 30px -6px rgba(15, 23, 42, 0.12),
     0 2px 8px -2px rgba(15, 23, 42, 0.05) !important;
@@ -7768,7 +7693,7 @@ button.memory-card-title:hover {
 }
 .account-menu-header:hover,
 .account-menu-header:focus-visible {
-  background: #f3f4f6;
+  background: var(--muted);
 }
 .account-menu-identity {
   display: flex;
@@ -7781,7 +7706,7 @@ button.memory-card-title:hover {
   font-size: 13.5px;
   line-height: 18px;
   font-weight: 500;
-  color: #171717;
+  color: var(--foreground);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -7789,11 +7714,11 @@ button.memory-card-title:hover {
 .account-menu-identity span {
   font-size: 12px;
   line-height: 16px;
-  color: #6b7280;
+  color: var(--secondary);
 }
 .account-menu-divider {
   height: 1px;
-  background: #eceef2;
+  background: var(--accent);
   margin: 6px 10px;
 }
 .account-menu-divider-inner {
@@ -7811,7 +7736,7 @@ button.memory-card-title:hover {
   border-radius: 10px !important;
   font-size: 13.5px !important;
   line-height: 20px !important;
-  color: #171717 !important;
+  color: var(--foreground) !important;
   gap: 11px !important;
   transition: background-color 120ms ease;
 }
@@ -7829,33 +7754,33 @@ button.memory-card-title:hover {
   font:
     500 11px/18px Inter,
     sans-serif;
-  color: #6b7280;
+  color: var(--secondary);
   min-width: 20px;
   text-align: center;
   padding: 0 4px;
-  background: #fafbfc;
-  border: 1px solid #dce0e7;
-  box-shadow: 0 1px #dce0e7;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px var(--border);
   border-radius: 4px;
 }
 .account-menu-icon {
   flex: none;
-  color: #1f2430;
+  color: var(--foreground);
 }
 .account-menu-chevron {
   margin-left: auto;
   flex: none;
-  color: #8c95a6;
+  color: var(--secondary);
   transition: color 120ms ease, transform 120ms ease;
 }
 .account-menu-item:hover,
 .account-menu-item.Mui-focusVisible {
-  background: #f3f4f6 !important;
+  background: var(--muted) !important;
 }
 .account-menu-header:hover .account-menu-chevron,
 .account-menu-item:hover .account-menu-chevron,
 .account-menu-item.Mui-focusVisible .account-menu-chevron {
-  color: #4b5563;
+  color: var(--foreground);
   transform: translateX(1px);
 }
 
@@ -7871,13 +7796,13 @@ button.memory-card-title:hover {
 .group-delivery-tooltip.MuiTooltip-tooltip {
   max-width: min(310px, calc(100vw - 32px));
   padding: 12px 14px;
-  background: #fff;
+  background: var(--background);
   border: 1px solid var(--border);
   box-shadow: 0 6px 24px rgb(15 23 42 / 15%);
   border-radius: 10px;
   font-size: 12px;
   line-height: 1.55;
-  color: #475569;
+  color: var(--secondary);
 }
 .group-delivery-details {
   min-width: min(215px, 60vw);
@@ -7888,7 +7813,7 @@ button.memory-card-title:hover {
 .group-delivery-details strong {
   display: block;
   margin-bottom: 4px;
-  color: #172033;
+  color: var(--foreground);
 }
 .group-delivery-row {
   display: flex;

@@ -3,7 +3,7 @@
   --sidebar-width: 296px;
   position: relative;
   padding-top: var(--titlebar-height);
-  background: #f7f8fa;
+  background: var(--muted);
 }
 .desktop-mac > .sidebar,
 .desktop-mac > .sidebar-rail {
@@ -16,7 +16,7 @@
   display: none;
 }
 .desktop-mac > .main-workspace {
-  background: white;
+  background: var(--background);
   border-radius: 12px 0 0;
   overflow: hidden;
   box-shadow: 0 0 0 1px var(--border);
@@ -50,10 +50,10 @@
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #424956;
+  color: var(--secondary);
 }
 .desktop-titlebar button:hover:enabled {
-  background: #e9ebef;
+  background: var(--border);
 }
 .desktop-titlebar button:disabled {
   opacity: 0.32;
@@ -81,7 +81,7 @@
   text-overflow: ellipsis;
 }
 .desktop-slash {
-  color: #969ca7;
+  color: var(--secondary);
   flex: none;
 }
 .desktop-mac:has(> .sidebar-rail) .desktop-controls {

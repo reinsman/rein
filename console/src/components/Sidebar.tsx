@@ -1,3 +1,6 @@
+import { Moon, Sun } from 'lucide-react'
+import { Button } from './ui/button'
+import type { Decoration, Mode } from '../appearance'
 import { ReinLogo } from './ReinLogo'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { sseHub } from '../services/sseHub'
@@ -11,6 +14,9 @@ import { NodeMention, NodeStatus } from './NodeStatus'
 import { reinService } from '../services/reinService'
 
 interface Props {
+  mode: Mode
+  onToggleMode: () => void
+  decoration?: Decoration
   data: AppData
   scope: ChatScope
   currentProjectId: string
@@ -164,6 +170,9 @@ function PendingActions({ data, onScope, onTask }: Pick<Props, 'data' | 'onScope
 }
 
 export function Sidebar({
+  mode,
+  onToggleMode,
+  decoration,
   data,
   scope,
   currentProjectId,
@@ -187,9 +196,33 @@ export function Sidebar({
   const visibleProjects = data.projects.filter(
     (project, index) => index < visibleCount || project.id === currentProjectId,
   )
+  const modeLabel = mode === 'dark' ? '切换到浅色模式' : '切换到深色模式'
+  const art = decoration ? 'url("' + decoration.image + '")' : undefined
   const showConnectionNotice = () => notify('正在设计')
   return (
     <aside className="sidebar" aria-label="项目导航">
+      {decoration && (
+        <div
+          aria-hidden="true"
+          className="sidebar-art"
+          style={{
+            opacity: decoration.opacity / 100,
+            ...(decoration.tint === 'original'
+              ? {
+                  backgroundImage: art,
+                  backgroundSize: decoration.size + '% auto',
+                  backgroundPosition: decoration.position,
+                }
+              : {
+                  maskImage: art,
+                  maskSize: decoration.size + '% auto',
+                  maskPosition: decoration.position,
+                  backgroundColor:
+                    decoration.tint === 'primary' ? 'var(--primary)' : 'var(--rein-accent)',
+                }),
+          }}
+        />
+      )}
       <div className="workspace-header">
         <div className="workspace-select">
           <ReinLogo />
@@ -428,18 +461,29 @@ export function Sidebar({
       </div>
       <div className="account-footer">
         <Divider />
-        <button
-          className="account-button"
-          aria-label="个人菜单"
-          onClick={(e) => onAccount(e.currentTarget)}
-        >
-          <AgentAvatar size={28} />
-          <span className="account-button-identity">
-            <strong>{userName}</strong>
-            <small>本机用户</small>
-          </span>
-          <Icon name="more" />
-        </button>
+        <div className="account-row">
+          <button
+            className="account-button"
+            aria-label="个人菜单"
+            onClick={(e) => onAccount(e.currentTarget.parentElement!)}
+          >
+            <AgentAvatar size={28} />
+            <span className="account-button-identity">
+              <strong>{userName}</strong>
+              <small>本机用户</small>
+            </span>
+          </button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="mode-toggle"
+            aria-label={modeLabel}
+            title={modeLabel}
+            onClick={onToggleMode}
+          >
+            {mode === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+          </Button>
+        </div>
       </div>
     </aside>
   )
