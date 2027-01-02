@@ -132,7 +132,7 @@ export function tokens(p: Palette, mode: Mode) {
     foreground,
     primary,
     sidebar,
-    'primary-foreground': readable('#231429', primary),
+    'primary-foreground': monochrome && !dark ? '#ffffff' : readable('#231429', primary),
     'primary-text': readable(primary, background),
     'active-line': primary + '12',
     'rein-accent': accent,
