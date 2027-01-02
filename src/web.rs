@@ -207,6 +207,10 @@ pub fn router(
             "/api/agent-type-defaults",
             get(agent_type_defaults).put(save_agent_type_defaults),
         )
+        .route(
+            "/api/agent-type-defaults/{provider}/refresh",
+            post(refresh_agent_type_defaults),
+        )
         .route("/api/agents/{name}/events", get(events))
         .route("/api/agents/{name}/quota", get(agent_quota))
         .route(
@@ -1438,8 +1442,10 @@ fn agent_views(local: &LocalRuntime) -> Result<Vec<Value>> {
         .list()?
         .into_iter()
         .map(|agent| {
+            let resolved = local.resolve_agent_config(&agent);
             let mut value = serde_json::to_value(agent.clone().redacted())?;
-            value["skills"] = json!(crate::agents::skills::status(&agent, &local.directory));
+            value["command"] = json!(resolved.command);
+            value["skills"] = json!(crate::agents::skills::status(&resolved, &local.directory));
             Ok(value)
         })
         .collect()
@@ -1653,6 +1659,14 @@ async fn save_agent_type_defaults(
     Json(body): Json<crate::agents::type_defaults::StoredDefaults>,
 ) -> ApiResult {
     Ok(Json(s.local.save_agent_type_defaults(body.defaults).await?))
+}
+async fn refresh_agent_type_defaults(
+    State(s): State<WebState>,
+    Path(provider): Path<String>,
+) -> ApiResult {
+    Ok(Json(
+        s.local.refresh_agent_type_defaults(&provider).await?,
+    ))
 }
 async fn test_decision_connection(
     State(s): State<WebState>,

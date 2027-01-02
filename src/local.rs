@@ -196,37 +196,47 @@ impl SessionInstructions {
     }
 }
 
-// Session modes and thought levels can be dynamic. Refresh only the model
-// catalog for a disconnected worker, without mutating its execution history.
+// Refresh model and thought_level catalogs from agent-type-defaults.json / capabilities
+// without mutating execution history or spawning the native agent.
 fn session_options(effective: &Value, capabilities: &Value, detached: bool) -> Value {
     let catalog = &capabilities["config_options"];
     if effective.as_array().is_none_or(Vec::is_empty) {
         return catalog.clone();
     }
     let mut available = effective.clone();
-    if !detached || capabilities["stale"] != false {
+    let catalog_from_type_defaults = capabilities["catalog_source"] == "type_defaults";
+    if (!detached && !catalog_from_type_defaults) || capabilities["stale"] != false {
         return available;
     }
-    let Some(model) = catalog.as_array().and_then(|options| {
-        options.iter().find(|option| option["category"] == "model")
-    }) else {
+    let Some(catalog_list) = catalog.as_array() else {
         return available;
     };
     let options = available.as_array_mut().unwrap();
-    if let Some(old) = options.iter_mut().find(|o| o["category"] == "model") {
-        let mut fresh = model.clone();
-        let current = &old["currentValue"];
-        let matches = |item: &Value| item["value"] == *current;
-        if model["options"].as_array().is_some_and(|choices| {
-            choices.iter().any(|choice| {
-                matches(choice) || choice["options"].as_array().is_some_and(|group| group.iter().any(matches))
-            })
-        }) {
-            fresh["currentValue"] = current.clone();
+    for category in ["model", "thought_level"] {
+        let Some(fresh_option) = catalog_list
+            .iter()
+            .find(|option| option["category"] == category)
+        else {
+            continue;
+        };
+        if let Some(old) = options.iter_mut().find(|o| o["category"] == category) {
+            let mut fresh = fresh_option.clone();
+            let current = &old["currentValue"];
+            let matches = |item: &Value| item["value"] == *current;
+            if fresh_option["options"].as_array().is_some_and(|choices| {
+                choices.iter().any(|choice| {
+                    matches(choice)
+                        || choice["options"]
+                            .as_array()
+                            .is_some_and(|group| group.iter().any(matches))
+                })
+            }) {
+                fresh["currentValue"] = current.clone();
+            }
+            *old = fresh;
+        } else {
+            options.push(fresh_option.clone());
         }
-        *old = fresh;
-    } else {
-        options.push(model.clone());
     }
     available
 }
@@ -450,12 +460,29 @@ impl LocalRuntime {
             .await?;
             runtime.save_run(&mut run).await?;
         }
+        let _ = crate::agents::type_defaults::ensure_seeded_from_agents(
+            &runtime.directory,
+            &runtime.agents,
+        );
         Ok(runtime)
     }
+
+    pub(crate) fn resolve_agent_config(&self, config: &AgentConfig) -> AgentConfig {
+        let defaults =
+            crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider);
+        crate::agents::type_defaults::apply_launch_defaults(config, defaults.as_ref())
+    }
+
     pub async fn add_agent(&self, mut config: AgentConfig) -> Result<AgentConfig> {
         let _guard = self.operations.lock().await;
         config.enabled = false;
         config.memory = memory::configure(&config.name, config.memory, None);
+        let resolved = self.resolve_agent_config(&config);
+        ensure!(
+            !resolved.command.as_os_str().is_empty(),
+            "请先在系统设置 → Agent 配置中为该类型配置 ACP 启动命令"
+        );
+        resolved.validate()?;
         config.validate()?;
         self.agents.add(&config)?;
         self.touch();
@@ -483,7 +510,7 @@ impl LocalRuntime {
     ) -> Result<Value> {
         let (config, fingerprint, mut launch) = {
             let _guard = self.operations.lock().await;
-            let config = self.agents.get(name)?;
+            let config = self.resolve_agent_config(&self.agents.get(name)?);
             let fingerprint = self.agent_probe_fingerprint(&config)?;
             let mut launch = match config.probe_launch(&self.directory) {
                 Ok(launch) => launch,
@@ -578,6 +605,14 @@ impl LocalRuntime {
                         quota_outcome,
                     )
                     .await;
+                    if let Ok(options_json) = serde_json::to_value(&outcome.options) {
+                        let _ = crate::agents::type_defaults::update_catalog(
+                            &self.directory,
+                            &config.provider,
+                            config.command.to_str(),
+                            &options_json,
+                        );
+                    }
                     self.touch();
                 } else if !cacheable || stale_write {
                     return Ok(json!({
@@ -665,6 +700,7 @@ impl LocalRuntime {
     }
 
     pub(crate) fn agent_probe_fingerprint(&self, config: &AgentConfig) -> Result<String> {
+        let config = self.resolve_agent_config(config);
         let environment = config.environment().unwrap_or_default();
         let working_directory = config
             .directory
@@ -720,12 +756,24 @@ impl LocalRuntime {
                 ))
             })
             .collect();
-        let defaults = crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider);
-        let bytes = serde_json::to_vec(&(config, defaults, self.agent_auth_scope(config), files))?;
+        let defaults = crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider)
+            .map(|mut d| {
+                d.discovered_models.clear();
+                d.discovered_thought_levels.clear();
+                d.permission_modes.clear();
+                d.catalog_synced_at = None;
+                if d.timeouts.as_ref() == Some(&crate::agents::Timeouts::default()) {
+                    d.timeouts = None;
+                }
+                d
+            })
+            .filter(|d| !d.is_empty());
+        let bytes = serde_json::to_vec(&(&config, defaults, self.agent_auth_scope(&config), files))?;
         Ok(format!("{:x}", Sha256::digest(bytes)))
     }
 
     pub fn agent_auth_scope(&self, config: &AgentConfig) -> String {
+        let config = self.resolve_agent_config(config);
         let environment = config.environment().ok().map(|values| {
             values
                 .into_iter()
@@ -862,7 +910,7 @@ impl LocalRuntime {
     }
 
     pub async fn agent_capabilities(&self, name: &str) -> Result<Value> {
-        let config = self.agents.get(name)?;
+        let config = self.resolve_agent_config(&self.agents.get(name)?);
         let fingerprint = self.agent_probe_fingerprint(&config)?;
         let row = sqlx::query("SELECT *, COALESCE(julianday(probed_at) <= julianday('now', '-5 minutes'), 1) AS expired FROM acp_agent_capabilities WHERE agent_id=?")
             .bind(name)
@@ -900,12 +948,38 @@ impl LocalRuntime {
             diagnostic["directory"] = json!(config.directory.clone().unwrap_or_else(|| self.directory.join("workspaces").join(name)));
         }
         result["diagnostic"] = diagnostic;
+        let type_default =
+            crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider);
+        let has_stored_catalog = type_default.as_ref().is_some_and(|td| {
+            !td.discovered_models.is_empty() || !td.discovered_thought_levels.is_empty()
+        });
+        if let Some(td) = type_default.as_ref().filter(|_| has_stored_catalog) {
+            let stored_options = crate::agents::type_defaults::catalog_config_options(td);
+            let mut merged = result["config_options"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            for stored in stored_options {
+                let category = stored["category"].as_str().unwrap_or_default();
+                if let Some(existing) = merged.iter_mut().find(|o| o["category"] == category) {
+                    if matches!(category, "model" | "thought_level") {
+                        *existing = stored;
+                    }
+                } else {
+                    merged.push(stored);
+                }
+            }
+            result["config_options"] = json!(merged);
+            result["stale"] = json!(false);
+            result["catalog_source"] = json!("type_defaults");
+        }
         result["capabilities"] = crate::acp::presentation::capabilities(
             &result["initialized"],
             &result["config_options"],
         );
-        let type_default =
-            crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider);
+        if has_stored_catalog {
+            result["capabilities"]["known"] = json!(true);
+        }
         let baseline = crate::agents::type_defaults::resolve_new_session_baseline(
             type_default.as_ref(),
             &config,
@@ -1660,9 +1734,25 @@ impl LocalRuntime {
         Ok(updated)
     }
 
-    pub async fn update_agent(&self, name: &str, config: AgentConfig) -> Result<AgentConfig> {
+    pub async fn update_agent(&self, name: &str, mut config: AgentConfig) -> Result<AgentConfig> {
         let _guard = self.operations.lock().await;
         self.ensure_idle(name).await?;
+        if let Some(type_default) =
+            crate::agents::type_defaults::get_for_provider(&self.directory, &config.provider)
+            && !config.command.as_os_str().is_empty()
+            && config.command.to_str() == type_default.command.as_deref()
+            && config.args.is_empty()
+            && config.env.is_empty()
+            && config.env_passthrough.is_empty()
+        {
+            config.command = PathBuf::new();
+        }
+        let resolved = self.resolve_agent_config(&config);
+        ensure!(
+            !resolved.command.as_os_str().is_empty(),
+            "请先在系统设置 → Agent 配置中为该类型配置 ACP 启动命令"
+        );
+        resolved.validate()?;
         self.acp_pool.close_agent(name).await?;
         let updated = self.agents.update(name, config)?;
         self.touch();
@@ -1793,7 +1883,7 @@ impl LocalRuntime {
             }
         }
 
-        let discovered_options: BTreeMap<String, Value> = discovered_map
+        let mut discovered_options: BTreeMap<String, Value> = discovered_map
             .into_iter()
             .map(|(provider, item)| {
                 (
@@ -1807,12 +1897,115 @@ impl LocalRuntime {
             })
             .collect();
 
+        for (provider, entry) in &defaults {
+            if !entry.discovered_models.is_empty() || !entry.discovered_thought_levels.is_empty() {
+                let existing_modes = discovered_options
+                    .get(provider)
+                    .and_then(|v| v.get("modes"))
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                discovered_options.insert(
+                    provider.clone(),
+                    json!({
+                        "models": entry.discovered_models,
+                        "thought_levels": entry.discovered_thought_levels,
+                        "modes": existing_modes,
+                    }),
+                );
+            }
+        }
+
         Ok(json!({
             "builtin_types": crate::agents::type_defaults::BUILTIN_TYPES,
             "defaults": defaults,
             "configured_agents": configured_agents,
             "discovered_options": discovered_options,
         }))
+    }
+
+    pub(crate) async fn refresh_agent_type_defaults(&self, provider: &str) -> Result<Value> {
+        let key = crate::agents::type_defaults::normalize_provider_key(provider)?;
+        let existing_agent = self.agents.list()?.into_iter().find(|agent| {
+            crate::agents::type_defaults::normalize_provider_key(&agent.provider)
+                .ok()
+                .as_deref()
+                == Some(key.as_str())
+        });
+        if let Some(agent) = existing_agent {
+            self.probe_agent(&agent.name).await?;
+        } else {
+            let defaults = crate::agents::type_defaults::load(&self.directory)?;
+            let entry = defaults
+                .get(&key)
+                .cloned()
+                .or_else(|| crate::agents::type_defaults::builtin_default(&key))
+                .with_context(|| format!("unknown agent type '{key}'"))?;
+            let synthetic = crate::agents::type_defaults::apply_launch_defaults(
+                &AgentConfig {
+                    name: format!("_type_probe_{key}"),
+                    provider: key.clone(),
+                    enabled: false,
+                    command: PathBuf::new(),
+                    args: vec![],
+                    directory: None,
+                    env: Default::default(),
+                    env_passthrough: vec![],
+                    secret_refs: Default::default(),
+                    model: None,
+                    reasoning_effort: None,
+                    mode: None,
+                    read_only_mode: None,
+                    mcp_servers: vec![],
+                    config_options: Default::default(),
+                    personalization: None,
+                    memory: None,
+                    permissions: None,
+                    timeouts: Default::default(),
+                },
+                Some(&entry),
+            );
+            ensure!(
+                !synthetic.command.as_os_str().is_empty(),
+                "请先为此 Agent 类型配置 ACP 启动命令"
+            );
+            let mut launch = synthetic.probe_launch(&self.directory)?;
+            let selected = crate::agents::type_defaults::resolve_new_session_baseline(
+                Some(&entry),
+                &synthetic,
+            );
+            let bypass =
+                crate::agents::type_defaults::sandbox_bypass_args(Some(&entry), &synthetic);
+            let plan = crate::agents::permissions::ExecutionPlan::resolve(
+                &synthetic,
+                &selected,
+                "probe",
+                bypass.as_deref(),
+                &Value::Null,
+            );
+            if let Some(reason) = plan.blocked_reason {
+                anyhow::bail!("{reason}");
+            }
+            launch.args = plan.launch_args;
+            let fingerprint = self.agent_probe_fingerprint(&synthetic)?;
+            let agent_scope = self.agent_auth_scope(&synthetic);
+            let probe_key = crate::acp::pool::ProbeKey {
+                agent_id: synthetic.name.clone(),
+                cwd: launch.cwd.clone(),
+                config_fingerprint: fingerprint,
+                auth_scope: format!("type-refresh:{agent_scope}"),
+            };
+            let outcome = self.probe_pool.probe(probe_key, launch).await?;
+            let options_json = serde_json::to_value(&outcome.options)?;
+            let _guard = self.operations.lock().await;
+            crate::agents::type_defaults::update_catalog(
+                &self.directory,
+                &key,
+                synthetic.command.to_str(),
+                &options_json,
+            )?;
+            self.touch();
+        }
+        self.agent_type_defaults().await
     }
 
     pub(crate) async fn save_agent_type_defaults(
@@ -1824,6 +2017,13 @@ impl LocalRuntime {
     ) -> Result<Value> {
         let _guard = self.operations.lock().await;
         crate::agents::type_defaults::save(&self.directory, entries)?;
+        if let Ok(agents) = self.agents.list() {
+            for agent in agents {
+                if self.ensure_idle(&agent.name).await.is_ok() {
+                    let _ = self.acp_pool.close_agent(&agent.name).await;
+                }
+            }
+        }
         self.touch();
         self.agent_type_defaults().await
     }
@@ -2173,7 +2373,11 @@ impl LocalRuntime {
             );
             return Ok(serde_json::from_str(row.get("snapshot"))?);
         }
-        let mut config = self.agents.get(&agent_id)?;
+        let mut config = self.resolve_agent_config(&self.agents.get(&agent_id)?);
+        ensure!(
+            !config.command.as_os_str().is_empty(),
+            "请先在系统设置 → Agent 配置中为该类型配置 ACP 启动命令"
+        );
         config.validate()?;
         let directory = fork_directory
             .or(context.directory)

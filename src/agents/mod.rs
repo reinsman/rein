@@ -31,6 +31,7 @@ pub struct AgentConfig {
     pub provider: String,
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
     pub command: PathBuf,
     #[serde(default)]
     pub args: Vec<String>,
@@ -67,7 +68,7 @@ pub struct AgentConfig {
     pub timeouts: Timeouts,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Timeouts {
     pub startup_seconds: u64,
@@ -148,11 +149,17 @@ impl AgentConfig {
                     .all(|c| c.is_alphanumeric() || c == '-' || c == '_'),
             "agent name must contain 1–64 letters, digits, '-' or '_'"
         );
-        ensure!(
-            !self.command.as_os_str().is_empty()
-                && (self.command.components().count() == 1 || self.command.is_absolute()),
-            "command must be a command name or absolute executable path"
-        );
+        if self.command.as_os_str().is_empty() {
+            ensure!(
+                !self.provider.trim().is_empty(),
+                "command must be a command name or absolute executable path"
+            );
+        } else {
+            ensure!(
+                self.command.components().count() == 1 || self.command.is_absolute(),
+                "command must be a command name or absolute executable path"
+            );
+        }
         ensure!(
             self.directory
                 .as_ref()

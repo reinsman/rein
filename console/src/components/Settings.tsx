@@ -54,7 +54,7 @@ const shortcutsCategory = { name: '快捷键', icon: 'keyboard', description: ''
 const agentCategory = {
   name: 'Agent 配置',
   icon: 'flow',
-  description: '为 Rein 创建的新会话设置默认模型、思考强度、权限模式和沙箱策略。',
+  description: '为每种 Agent 类型配置启动参数、模型参数、思考强度、权限模式和绕过沙箱策略。',
 }
 const roleCategory = {
   name: 'Agent 角色',

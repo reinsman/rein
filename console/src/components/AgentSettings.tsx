@@ -10,7 +10,7 @@ import {
   Select,
   TextField,
 } from '@mui/material'
-import { Ban, Database } from 'lucide-react'
+import { Ban, Bot, Database } from 'lucide-react'
 import type { Agent, AgentConfiguration } from '../types'
 import type { AgentPermissions, AgentSkills } from '../localTypes'
 import {
@@ -18,6 +18,8 @@ import {
   permissionLabels,
 } from '../services/agentConfigService'
 import {
+  AGENT_PROVIDER_META,
+  BUILTIN_AGENT_TYPES,
   agentTypeDefaultsService,
   type AgentTypeDefault,
 } from '../services/agentTypeDefaults'
@@ -40,7 +42,7 @@ const memoryCategory = {
   description: '设置此 Agent 的记忆来源、搜索路径和同步。',
 }
 const categories = [
-  { name: '基本设置', icon: 'settings', description: '设置此 Agent 的身份与 ACP 启动类型。' },
+  { name: '基本设置', icon: 'settings', description: '设置此 Agent 的身份、类型与工作目录。' },
   {
     name: '权限配置',
     icon: 'shield',
@@ -52,7 +54,6 @@ const categories = [
     description: '设置新会话默认模型、思考强度与模式。',
   },
   { name: 'SKILL 配置', icon: 'doc', description: '查看和更新 Rein 内置技能。' },
-  { name: '本地配置', icon: 'computer', description: '配置工作目录、ACP 启动命令和环境变量。' },
   memoryCategory,
   personalizationCategory,
 ]
@@ -106,15 +107,32 @@ export function AgentSettings({
   const [skillError, setSkillError] = useState('')
   const [loadingSkills, setLoadingSkills] = useState(false)
   const [installing, setInstalling] = useState(false)
+  const [builtinTypes, setBuiltinTypes] = useState<string[]>([...BUILTIN_AGENT_TYPES])
   const [typeDefaults, setTypeDefaults] = useState<Record<string, AgentTypeDefault>>({})
   const navRef = useRef<HTMLElement>(null)
-  const typeDefault = typeDefaults[value.provider.trim().toLowerCase()]
+  const normalizedProvider = value.provider.trim().toLowerCase()
+  const typeDefault = typeDefaults[normalizedProvider]
+  const providerOptions = (() => {
+    const ordered: string[] = []
+    const seen = new Set<string>()
+    const push = (provider: string) => {
+      if (seen.has(provider)) return
+      seen.add(provider)
+      ordered.push(provider)
+    }
+    for (const provider of builtinTypes) push(provider)
+    for (const provider of Object.keys(typeDefaults).sort()) push(provider)
+    if (!creating && !seen.has(value.provider)) push(value.provider)
+    return ordered
+  })()
   useEffect(() => {
     const controller = new AbortController()
     void agentTypeDefaultsService
       .get(controller.signal)
       .then((res) => {
-        if (!controller.signal.aborted) setTypeDefaults(res.defaults)
+        if (controller.signal.aborted) return
+        if (res.builtin_types.length > 0) setBuiltinTypes(res.builtin_types)
+        setTypeDefaults(res.defaults)
       })
       .catch(() => {})
     return () => controller.abort()
@@ -183,7 +201,7 @@ export function AgentSettings({
     }
   }
   function input(
-    key: 'name' | 'model' | 'directory' | 'command' | 'provider' | 'mode' | 'read_only_mode' | 'reasoning_effort',
+    key: 'name' | 'model' | 'directory' | 'mode' | 'read_only_mode' | 'reasoning_effort',
     label: string,
     placeholder?: string,
   ) {
@@ -193,7 +211,7 @@ export function AgentSettings({
         value={value[key] ?? ''}
         placeholder={placeholder}
         disabled={saving || (key === 'name' && !creating)}
-        onChange={(e) => update({ [key]: e.target.value || (['name', 'provider', 'command'].includes(key) ? '' : null) })}
+        onChange={(e) => update({ [key]: e.target.value || (key === 'name' ? '' : null) })}
         slotProps={{ htmlInput: { 'aria-label': label, maxLength: 2000 } }}
       />
     )
@@ -294,8 +312,40 @@ export function AgentSettings({
                 >
                   {input('name', '名称')}
                 </Row>
-                <Row label="Agent 类型" description="可选类型标识，影响新会话默认配置和全权限下的绕过参数。">
-                  {input('provider', 'Agent 类型')}
+                <Row
+                  label="Agent 类型"
+                  description="从系统设置已接入的 Agent 类型中选择，启动参数与默认配置统一在「系统设置 → Agent 配置」维护。"
+                >
+                  <Select
+                    fullWidth
+                    displayEmpty
+                    value={value.provider}
+                    disabled={saving}
+                    inputProps={{ 'aria-label': 'Agent 类型' }}
+                    onChange={(event) => update({ provider: String(event.target.value) })}
+                  >
+                    {providerOptions.map((provider) => {
+                      const meta = AGENT_PROVIDER_META[provider.trim().toLowerCase()]
+                      return (
+                        <MenuItem key={provider} value={provider}>
+                          <span className="agent-memory-option">
+                            {meta ? (
+                              <img src={meta.icon} alt="" width={16} height={16} aria-hidden />
+                            ) : (
+                              <Bot size={16} aria-hidden />
+                            )}
+                            {meta?.label ?? (provider || '未指定 (ACP)')}
+                          </span>
+                        </MenuItem>
+                      )
+                    })}
+                  </Select>
+                </Row>
+                <Row
+                  label="工作目录"
+                  description="独立对话留空使用 Agent 工作目录。项目内的任务和对话使用项目的首选工作目录。"
+                >
+                  {input('directory', '工作目录', `<REIND_HOME>/workspaces/${value.name.trim() || '{Agent 名称}'}/`)}
                 </Row>
                 {!creating && agent && (
                   <>
@@ -470,25 +520,6 @@ export function AgentSettings({
                 {!creating && <Row label="更新内置技能" description="保留已有的用户自定义文件。">
                   <Button variant="outlined" disabled={installing} onClick={() => void refreshSkills(true)}>{installing ? '正在更新…' : '更新 rein-spec'}</Button>
                 </Row>}
-              </>
-            )}
-            {category === 4 && (
-              <>
-                <Row
-                  label="工作目录"
-                  description="独立对话留空使用 Agent 类型目录。项目内的任务和对话使用项目的首选工作目录。"
-                >
-                  {input('directory', '工作目录', `<REIND_HOME>/agents/${value.provider}/`)}
-                </Row>
-                <Row label="ACP 启动命令" description="此命令在本机运行，可访问本机进程有权读取的文件。请核对路径、参数和审批策略。">
-                  {input('command', 'ACP 启动命令')}
-                </Row>
-                <Row label="启动参数" description="每行一个参数，保留参数边界。">
-                  <TextField fullWidth multiline value={(value.args ?? []).join('\n')} onChange={(event) => update({ args: event.target.value.split('\n') })} slotProps={{ htmlInput: { 'aria-label': '启动参数' } }} />
-                </Row>
-                <Row label="环境变量白名单" description="每行一个环境变量名。">
-                  <TextField fullWidth multiline value={(value.env_passthrough ?? []).join('\n')} onChange={(event) => update({ env_passthrough: event.target.value.split('\n').filter(Boolean) })} slotProps={{ htmlInput: { 'aria-label': '环境变量白名单' } }} />
-                </Row>
               </>
             )}
             {activeCategory === memoryCategory && (

@@ -50,7 +50,7 @@ fn explicit_bypass(args: &[String]) -> bool {
     })
 }
 
-fn supports_mode(options: &Value, id: &str) -> bool {
+pub(crate) fn supports_mode(options: &Value, id: &str) -> bool {
     options
         .as_array()
         .into_iter()
@@ -80,7 +80,7 @@ fn mode_candidates(policy: Permissions) -> &'static [&'static str] {
     }
 }
 
-fn native_mode(options: &Value, policy: Permissions) -> Option<String> {
+pub(crate) fn native_mode(options: &Value, policy: Permissions) -> Option<String> {
     mode_candidates(policy)
         .iter()
         .find(|id| supports_mode(options, id))

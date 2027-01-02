@@ -15,7 +15,7 @@ export const agentConfigService = {
       provider: agent?.provider ?? 'codex',
       enabled: agent?.enabled ?? false,
       directory: agent?.directory ?? null,
-      command: agent?.command ?? "codex-acp",
+      command: agent?.command ?? '',
       args: agent?.args ?? [],
       env: agent?.env ?? {},
       env_passthrough: agent?.env_passthrough ?? [],

@@ -50,6 +50,7 @@ test('unprobed new Agent auto-loads config on open, discovers extra options, dyn
         data: {
           ...base,
           name: 'unprobed-extra',
+          provider: 'unprobed-extra',
           env: { ...(base.env ?? {}), REIN_FAKE_EXTRA_OPTIONS: '1' },
         },
       })
@@ -66,6 +67,7 @@ test('unprobed new Agent auto-loads config on open, discovers extra options, dyn
         data: {
           ...base,
           name: 'no-mode-agent',
+          provider: 'no-mode-agent',
           env: { ...(base.env ?? {}), REIN_FAKE_NO_MODE: '1' },
         },
       })
@@ -82,6 +84,8 @@ test('unprobed new Agent auto-loads config on open, discovers extra options, dyn
         data: {
           ...base,
           name: 'legacy-modes-only',
+          provider: 'legacy-modes-only',
+          env_passthrough: ['REIN_FAKE_CONSOLE', 'REIN_FAKE_TRACE'],
           env: { ...(base.env ?? {}), REIN_FAKE_LEGACY_MODES_ONLY: '1' },
         },
       })
@@ -157,11 +161,25 @@ test('generic ACP command without provider shows registration, negotiation and f
   const { agents } = await (await request.get('/api/agents')).json()
   const base = agents.find((a: { name: string }) => a.name === 'pi')
   await page.goto('/')
+  await page.getByRole('button', { name: '个人菜单' }).click()
+  await page.getByRole('menuitem', { name: '设置', exact: true }).click()
+  await page
+    .getByRole('navigation', { name: '配置分类' })
+    .getByRole('button', { name: 'Agent 配置' })
+    .click()
+  await page.getByRole('button', { name: '添加自定义 Agent 类型' }).click()
+  await page.getByRole('textbox', { name: '自定义 Agent 类型标识' }).fill('generic-acp')
+  await page.locator('.agent-type-add-inline').getByRole('button', { name: '添加', exact: true }).click()
+  await page.getByRole('textbox', { name: 'generic-acp ACP 启动命令', exact: true }).fill(base.command)
+  await page.getByRole('textbox', { name: 'generic-acp 启动参数', exact: true }).fill('two words')
+  await page.getByRole('button', { name: '保存配置', exact: true }).click()
+  await expect(page.getByText('Agent 类型新会话默认配置已保存')).toBeVisible()
+  await page.locator('.settings-dialog .settings-title button').click()
+
   await page.getByRole('button', { name: '新建 Agent', exact: true }).click()
   await page.getByRole('textbox', { name: '名称', exact: true }).fill('generic-ui')
-  await page.getByRole('button', { name: '本地配置', exact: true }).click()
-  await page.getByRole('textbox', { name: 'ACP 启动命令', exact: true }).fill(base.command)
-  await page.getByRole('textbox', { name: '启动参数', exact: true }).fill('two words')
+  await page.getByRole('combobox', { name: 'Agent 类型' }).click()
+  await page.getByRole('option', { name: 'generic-acp', exact: true }).click()
   await page.getByRole('button', { name: '创建 Agent', exact: true }).click()
   const settings = page.getByRole('button', { name: 'generic-ui设置', exact: true })
   await settings.click()

@@ -63,7 +63,7 @@ test('editable Agent defaults support discovered choices and custom IDs', async 
     .getByRole('navigation', { name: '配置分类' })
     .getByRole('button', { name: 'Agent 配置' })
     .click()
-  await page.locator('.agent-type-row').first().click()
+  await page.getByRole('tab', { name: /Codex/ }).click()
   const model = page.getByRole('combobox', { name: 'Codex 默认模型' })
   await model.click()
   await page.getByRole('option', { name: /First model/ }).click()
