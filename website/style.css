@@ -39,7 +39,6 @@ h2 {
 }
 h1 {
   font-size: clamp(26px, 3.3vw, 49px);
-  max-width: 19em;
   margin-bottom: 30px;
 }
 h2 {
@@ -57,7 +56,8 @@ p {
 }
 .stage {
   margin-top: 42px;
-  padding: 5% 7%;
+  container-type: inline-size;
+  padding: 2.3% 3.5% 3.5%;
   background: linear-gradient(155deg, #c1c9c7, #e3dfcf 58%, #baa992);
   border-radius: 6px;
   overflow: hidden;

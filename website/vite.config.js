@@ -25,6 +25,7 @@ export default {
         ".",
         fileURLToPath(new URL("../console/src/components", import.meta.url)),
         fileURLToPath(new URL("../console/public/providers", import.meta.url)),
+        fileURLToPath(new URL("../console/public/icons", import.meta.url)),
         fileURLToPath(new URL("../docs/images", import.meta.url)),
       ],
     },

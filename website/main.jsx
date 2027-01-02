@@ -1,4 +1,5 @@
 import { macRelease } from "./release.mjs";
+import WorkspacePreview from "./WorkspacePreview";
 import Memory from "./Memory";
 import { Terminal, Direction } from "./Showcase";
 import { TopHub, HubPreview } from "./TopHub";
@@ -9,6 +10,7 @@ import { createRoot } from "react-dom/client";
 import { motion, MotionConfig } from "motion/react";
 import "@fontsource-variable/inter";
 import "./style.css";
+import "./workspace-preview.css";
 
 const repo = "https://github.com/reinsman/rein";
 
@@ -17,7 +19,6 @@ const shots = import.meta.glob(
   { eager: true, import: "default" },
 );
 const shotMeta = {
-  "todo-list": { file: "todo", w: 2400, h: 1432 },
   group: { file: "todo", w: 2400, h: 1432 },
   "side-chat": { file: "side-chat", w: 2216, h: 2146 },
   "task-session": { file: "work-session", w: 1510, h: 2108 },
@@ -40,7 +41,6 @@ const zh = {
   Settings: "设置",
   Agents: "智能体",
   "Role settings": "角色设置",
-  "Task overview": "任务总览",
   "System settings": "系统设置",
   CLI: "命令行",
 };
@@ -114,7 +114,7 @@ const panels = [
     { "System settings": "system1" },
   ],
 ];
-function Shot({ cn, name, label, hero = false }) {
+function Shot({ cn, name, label }) {
   const meta = shotMeta[name];
   const ref = useRef(null);
   const [centered, setCentered] = useState(false);
@@ -138,13 +138,13 @@ function Shot({ cn, name, label, hero = false }) {
     >
       <motion.img
         key={name}
-        initial={hero ? false : { opacity: 0.75 }}
+        initial={{ opacity: 0.75 }}
         whileInView={{ opacity: 1 }}
         viewport={{ once: true }}
         transition={{ duration: 0.55 }}
         width={meta.w}
         height={meta.h}
-        loading={hero ? "eager" : "lazy"}
+        loading="lazy"
         src={shots[`./screenshot/${meta.file}.jpg`]}
         alt={"Rein · " + (cn ? zh[label] : label)}
       />
@@ -269,16 +269,15 @@ function App() {
       </header>
       <main id="top">
         <section className="wrap hero">
-          <h1>
-            {cn ? (
-              <>
-                Rein 是您的编程工作台，
-                <br />
-                让多个智能体协作开发软件。
-              </>
-            ) : (
-              "Rein is a workspace for coordinating coding agents to build software together."
-            )}
+          <h1 lang={cn ? "zh-CN" : "en"}>
+            <strong className="block font-semibold">
+              {cn ? "Rein 是您的软件工厂，" : "Rein is your software factory,"}
+            </strong>
+            <span className="block font-normal leading-[1.2]">
+              {cn
+                ? "让多个智能体协作交付软件。"
+                : "where multiple agents collaborate to build and ship software."}
+            </span>
           </h1>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <a href={download} className="pill">
@@ -305,9 +304,7 @@ function App() {
               {release && (cn ? " · 发版于 " : " · Released ") + release.date}
             </span>
           </div>
-          <div className="stage">
-            <Shot cn={cn} hero name="todo-list" label="Task overview" />
-          </div>
+          <WorkspacePreview cn={cn} />
         </section>
         {panels.map((data, index) => (
           <Fragment key={data[0]}>
